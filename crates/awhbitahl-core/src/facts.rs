@@ -6,11 +6,11 @@
 use std::collections::BTreeSet;
 use std::mem::take;
 
-use crate::access::Accesses;
-use crate::bus::Bus;
+use jennings_core::access::Accesses;
+use jennings_core::bus::Bus;
 use crate::census::Census;
-use crate::cpu::Cpu;
-use crate::run::{run_to_rts, AddrSet, Stop};
+use jennings_core::cpu::Cpu;
+use jennings_core::run::{run_to_rts, AddrSet, Stop};
 use crate::taint::FxSet;
 
 /// Per-opcode facts the fetch replay takes: instruction length, and whether its operand
@@ -670,8 +670,8 @@ fn one<B: Bus>(
 mod tests {
     use super::{stored_calls, Placed, Slots, Stored};
     use crate::census::Census;
-    use crate::cpu::Cpu;
-    use crate::run::{AddrSet, Stop};
+    use jennings_core::cpu::Cpu;
+    use jennings_core::run::{AddrSet, Stop};
 
     /// INC $20 ; LDX #1 ; LDA #7 ; STA $30,X ; ASL $31 ; STA $1100 ; RTS, from $1000.
     fn writer() -> Box<[u8; 0x10000]> {

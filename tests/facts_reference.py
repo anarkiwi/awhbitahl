@@ -1,13 +1,13 @@
-"""Test-only references for jennings.coverage.facts' native replays: the numpy path that
+"""Test-only references for awhbitahl.facts' native replays: the numpy path that
 batched calls' fetches and split each call's access log, the per-call loop before it, and
 the separate native replays the one pass (``facts.valued``) replaced."""
 
 import numpy as np
 from tqdm import tqdm
 
-from jennings.coverage import components as C
-from jennings.coverage import facts as F
-from jennings.coverage.facts import (
+from awhbitahl import components as C
+from awhbitahl import facts as F
+from awhbitahl.facts import (
     ADDRESSING,
     INDEXES,
     LENGTH,

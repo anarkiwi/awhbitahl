@@ -5,12 +5,12 @@ instruction's data accesses take over them are exact. Where memory as a whole do
 soon, :func:`cover` stops where jennings' components say every access and edge has been seen."""
 
 import numpy as np
-from jennings.coverage import components
-from jennings.devices.mpu6502 import NativeMPU, Remap
+from awhbitahl import components
+from awhbitahl.native import Remap, mpu_of
 from jennings.memory import NativeMemory
 from jennings.opcodes import OPCODES
 
-from . import masks
+from cloudchaymber import masks
 
 #: The calls :func:`cover` follows an entry for at most.
 COVER_LIMIT = 2_000_000
@@ -44,7 +44,7 @@ def walk(image, pc, volatile, limit, sites=(), max_cycles=10_000_000):
     reads a ``volatile`` address (``"volatile"``), jams (``"jam"``), leaves its frame other
     than by its own ``RTS`` (``"left"``) or does not return within ``max_cycles``
     (``"cycles"``), that call included: one native run
-    (:meth:`~jennings.devices.mpu6502.NativeMPU.orbit`)."""
+    (:meth:`~awhbitahl.native.MPU.orbit`)."""
     vol = masks.mask(volatile)
     return _walk(image, pc, vol, limit, _remap(sites, vol), max_cycles)
 
@@ -53,7 +53,7 @@ def cover(image, pc, volatile, limit=COVER_LIMIT, sites=(), max_cycles=10_000_00
     """``(calls, accesses, successors)`` of the calls of ``pc`` from ``image`` up to jennings'
     cover point under the overrun ``sites`` (as :func:`orbit`): the calls after which every data
     access and control edge has been seen, the feed cells' first repeat
-    (:func:`jennings.coverage.components.cover_calls`, its components learned and widened until
+    (:func:`awhbitahl.components.cover_calls`, its components learned and widened until
     autonomous, their periods checked over as many calls again), the accesses and edges those
     calls first take in the census that checks them; None where they do not repeat within
     ``limit`` calls or a call reads a ``volatile`` address or does not return."""
@@ -65,7 +65,7 @@ def cover(image, pc, volatile, limit=COVER_LIMIT, sites=(), max_cycles=10_000_00
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
 def _cover(image, pc, vol, limit, remap, max_cycles, start=None):
     """:func:`cover` under the volatile mask ``vol`` and ``remap``, with the
-    :class:`~jennings.coverage.components.Calls` it ended on: ``start(cells)`` gives the first
+    :class:`~awhbitahl.components.Calls` it ended on: ``start(cells)`` gives the first
     such calls recording ``cells`` where they can be taken on from another run's (None to run
     them anew)."""
     kw = {"max_cycles": max_cycles, "remap": remap}
@@ -155,7 +155,7 @@ def _diverges(ran, a, b):
 def _walk(image, pc, vol, limit, remap, max_cycles, cells=None):
     """:func:`walk` under the volatile mask ``vol`` and ``remap``, its state the ``cells``
     (locations as jennings names them) where given, else all of memory."""
-    mpu = NativeMPU(memory=NativeMemory(bytes(image)))
+    mpu = mpu_of(NativeMemory(bytes(image)))
     keep = None if cells is not None else _spans(~vol)
     how, frames, got, edges = mpu.orbit(
         pc,
@@ -189,7 +189,7 @@ def _groups(keys):
 
 
 def _remap(sites, vol):
-    """The :class:`~jennings.devices.mpu6502.Remap` of the overrun ``sites``' rule (a volatile
+    """The :class:`~awhbitahl.native.Remap` of the overrun ``sites``' rule (a volatile
     address read as it is, the pointer bytes of an indirect instruction too); None for none."""
     at = _tables(sites, vol)
     if not at:

@@ -14,7 +14,7 @@ from pathlib import Path
 
 from tqdm import tqdm
 
-from jennings.coverage import components as C
+from awhbitahl import components as C
 
 #: The learners timed: by data and control, and explicit.
 MODES = (("learn", False), ("explicit", True))

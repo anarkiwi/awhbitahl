@@ -1,0 +1,19 @@
+[workspace]
+members = ["crates/awhbitahl-core", "crates/awhbitahl-py"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["Josh Bailey <josh@overlyspecific.com>"]
+repository = "https://github.com/anarkiwi/awhbitahl"
+
+[workspace.dependencies]
+jennings-core = { path = "/scratch/claude/anarkiwi/re/jennings/.claude/worktrees/jn-iface/crates/jennings-core" }
+jennings-machine = { path = "/scratch/claude/anarkiwi/re/jennings/.claude/worktrees/jn-iface/crates/jennings-machine" }
+di-sem = { git = "https://github.com/anarkiwi/deity-informant", rev = "f99f2af508395bd84de2e86e7157a56116fe9d20" }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1

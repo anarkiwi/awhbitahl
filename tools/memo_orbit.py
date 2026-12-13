@@ -1,12 +1,12 @@
-"""Time :func:`jennings.memo.orbit` on 64 KiB images and check it: with ``--brute`` against
-:meth:`~jennings.devices.mpu6502.NativeMPU.orbit`, each ``--fibre`` against it without one.
+"""Time :func:`awhbitahl.memo.orbit` on 64 KiB images and check it: with ``--brute`` against
+:meth:`~awhbitahl.native.MPU.orbit`, each ``--fibre`` against it without one.
 
     python tools/memo_orbit.py --pc 0x1003 --volatile 0xb000:0xc000 [--grain split]
         [--limit N] [--brute] [--fibre 0x1b17,0x1aff|auto]... IMAGE...
 
 One row per image and fibre: the end and calls, the memo's counts, its bytes and the seconds
 taken; the host's load average heads the rows. The state is all RAM outside ``--volatile`` and
-no registers, not :func:`jennings.coverage.certificate.closure`'s (the registers a call hands
+no registers, not :func:`awhbitahl.certificate.closure`'s (the registers a call hands
 the next, the stack page and the memory stored to, volatile or not).
 """
 
@@ -18,8 +18,8 @@ import time
 import numpy as np
 from tqdm import tqdm
 
-from jennings import memo
-from jennings.devices.mpu6502 import NativeMPU
+from awhbitahl import memo
+from awhbitahl.native import mpu_of
 from jennings.memory import NativeMemory
 
 MAX_CYCLES = 10_000_000
@@ -51,7 +51,7 @@ def _timed(image, orbit):
     """``(found, rest, seconds)`` of ``orbit`` on a machine of ``image``: what it found and
     left, what else it returned and the seconds it took."""
     t = time.perf_counter()
-    mpu = NativeMPU(memory=NativeMemory(image))
+    mpu = mpu_of(NativeMemory(image))
     end, states, acc, edges, *rest = orbit(mpu)
     seconds = time.perf_counter() - t
     return (end, states, bytes(acc), bytes(edges), *left(mpu)), rest, seconds

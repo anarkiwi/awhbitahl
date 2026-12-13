@@ -6,10 +6,11 @@ import dataclasses
 import pytest
 
 from helpers import image
-from jennings import kept, memo
+from awhbitahl import kept, memo
 from jennings import machine as M
-from jennings.coverage import certificate as V
-from jennings.coverage import facts as F
+from awhbitahl import reference as R
+from awhbitahl import certificate as V
+from awhbitahl import facts as F
 from jennings.devices.mpu6502 import HOME
 from jennings.memory import NATIVE
 from test_memo import PLAY, machine
@@ -198,7 +199,7 @@ def test_the_machine_paths_end_at_the_call(src, states, end):
     mach = M.Machine([M.Latch(0xB020)], 1000)
     want = machine(ram).orbit(PLAY, 0, MAX_CYCLES, 1000, volatile=IO, machine=mach)
     assert want[:2] == (end, states)
-    ref = M.reference_orbit(ram, PLAY, 0, MAX_CYCLES, 1000, mach, IO)
+    ref = R.reference_orbit(ram, PLAY, 0, MAX_CYCLES, 1000, mach, IO)
     assert ref == (want[0], want[1], list(want[2]), list(want[3]))
     got = memo.orbit(machine(ram), PLAY, 0, MAX_CYCLES, 1000, volatile=IO, machine=mach)
     assert got[:2] == want[:2]

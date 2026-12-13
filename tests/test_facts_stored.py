@@ -1,4 +1,4 @@
-"""jennings.coverage.facts: the values bytes hold as an entry's calls write them, against py65."""
+"""awhbitahl.facts: the values bytes hold as an entry's calls write them, against py65."""
 
 import random
 
@@ -7,9 +7,10 @@ import pytest
 
 import helpers as H
 from test_memo import _soup
-from jennings.coverage import components as C
-from jennings.coverage import facts as F
-from jennings.devices.mpu6502 import Census, NativeMPU, Stored
+from awhbitahl import components as C
+from awhbitahl import facts as F
+from awhbitahl.native import mpu_of
+from awhbitahl.native import Census, Stored
 from jennings.memory import NATIVE, NativeMemory
 
 py65 = pytest.importorskip("py65.devices.mpu6502")
@@ -139,7 +140,7 @@ def test_the_core_refuses_a_census_of_other_calls_and_bad_sizes():
     """A census that has run other calls than the observer, or a mask or start of another
     size, is refused; an empty mask observes no byte."""
     image, play, _ = _writer()
-    mpu = NativeMPU(memory=NativeMemory(image))
+    mpu = mpu_of(NativeMemory(image))
     got = Stored(bytes(0x10000), image)
     cen = Census([])
     mpu.census(cen, play, 0, F.MAX_CYCLES, 2)
@@ -175,7 +176,7 @@ def test_data_values_bound_the_feed_and_the_code_play_loads():
 
 
 def test_data_values_in_the_shared_pass_are_those_of_their_own():
-    """Asked of a :class:`~jennings.coverage.facts.Passes` before its first pass, the stored
+    """Asked of a :class:`~awhbitahl.facts.Passes` before its first pass, the stored
     values are observed in that pass, with its census, and equal those of a pass of their own;
     asked after, they take a pass of their own."""
     image, play, _ = _writer()

@@ -1,7 +1,7 @@
 """A cover claim as a certificate, and its check by replay (``docs/coverage.md``).
 
-:func:`certify` records what :func:`~jennings.coverage.components.cover_calls` claims, or
-where the feed locations do not repeat what :func:`~jennings.coverage.segments.propose` finds;
+:func:`certify` records what :func:`~awhbitahl.components.cover_calls` claims, or
+where the feed locations do not repeat what :func:`~awhbitahl.segments.propose` finds;
 :func:`verify` checks either from the certificate alone and :func:`closure` runs on to the
 first repeat of the whole state.
 """
@@ -13,13 +13,13 @@ from dataclasses import dataclass, field, fields, replace
 import numpy as np
 from tqdm import tqdm
 
-from jennings import memo
-from jennings.coverage import components as C
-from jennings.coverage import driven as D
-from jennings.coverage import inputs as I
-from jennings.coverage import segments as S
-from jennings.coverage import taints as T
-from jennings.devices.mpu6502 import REG, periods_of
+from awhbitahl import memo
+from awhbitahl import components as C
+from awhbitahl import driven as D
+from awhbitahl import inputs as I
+from awhbitahl import segments as S
+from awhbitahl import taints as T
+from awhbitahl.native import REG, periods_of
 
 __all__ = [
     "Certificate",
@@ -95,8 +95,8 @@ class Certificate(_Claim):
         feed: the locations every address and control transfer is a function of, ascending.
         preperiod: the first call whose entry the feed locations repeat at.
         period: the calls from it to that repeat.
-        accesses: ``(pc, kind)`` (:data:`~jennings.coverage.components.LOAD` or
-            :data:`~jennings.coverage.components.STORE`) to the addresses the instruction's
+        accesses: ``(pc, kind)`` (:data:`~awhbitahl.components.LOAD` or
+            :data:`~awhbitahl.components.STORE`) to the addresses the instruction's
             data accesses take, ascending, as it names them (before any remap).
         edges: ``(pc, next)`` of consecutive instructions within a call, ascending.
         inputs: ``(lo, hi)`` ranges whose every load returns any byte, as from hardware.
@@ -246,7 +246,7 @@ class Verdict:
             where they read back what was stored. Of either, every other volatile address a
             call loads that is not an input: the claim holds where it reads what flat RAM holds.
         reads: ``(pc, address)`` of the replayed loads of inputs, ascending.
-        dependent: a :class:`~jennings.coverage.inputs.Dependent` per such load site shown
+        dependent: a :class:`~awhbitahl.inputs.Dependent` per such load site shown
             to reach more than stores to volatile addresses.
         reached: ``(pc, address, volatile)``: a volatile address a load's value is left in.
         forks: the runs made again with other bytes of the loads of inputs.
@@ -271,7 +271,7 @@ class Closure:
 
     Attributes:
         end: ``"closed"`` where the whole state repeated, else as
-            :meth:`~jennings.devices.mpu6502.NativeMPU.orbit` ends (``"open"`` at the limit).
+            :meth:`~awhbitahl.native.MPU.orbit` ends (``"open"`` at the limit).
         calls: the calls run.
         accesses: ``(pc, kind)`` to the addresses taken that the certificate lacks.
         edges: the edges taken that the certificate lacks.
@@ -289,14 +289,14 @@ class Closure:
 
 
 def state_digest(state):
-    """The SHA-256 (hex) of ``state`` (see :func:`~jennings.coverage.components.machine`): its
+    """The SHA-256 (hex) of ``state`` (see :func:`~awhbitahl.components.machine`): its
     RAM, X, Y, SP and P."""
     m = C.machine(state)
     return hashlib.sha256(bytes(m.memory) + bytes([m.x, m.y, m.sp, m.p])).hexdigest()
 
 
 def remap_digest(tables, pointer_opcodes=()):
-    """The SHA-256 (hex) of the arguments of a :class:`~jennings.devices.mpu6502.Remap`."""
+    """The SHA-256 (hex) of the arguments of a :class:`~awhbitahl.native.Remap`."""
     h = hashlib.sha256()
     for pc in sorted(tables):
         h.update(int(pc).to_bytes(2, "little"))
@@ -411,12 +411,12 @@ def by_segments(
     inputs=(),
 ):
     """``(certificate, found)``: the :class:`Segmented` of the cuts
-    :func:`~jennings.coverage.segments.propose` finds for ``pc`` called from ``state``, and
-    their :class:`~jennings.coverage.segments.Found`; ``afford`` as ``propose`` takes it, the
+    :func:`~awhbitahl.segments.propose` finds for ``pc`` called from ``state``, and
+    their :class:`~awhbitahl.segments.Found`; ``afford`` as ``propose`` takes it, the
     rest as :func:`certify` takes them.
 
     Raises:
-        jennings.coverage.segments.Refused: no cuts are found within ``limit`` calls.
+        awhbitahl.segments.Refused: no cuts are found within ``limit`` calls.
     """
     remap_id, volatile = _remap_id(remap, remap_id), _volatile(_spans(exclude))
     kw, inputs = {"acc": acc, "max_cycles": max_cycles}, _spans(inputs)
@@ -464,12 +464,12 @@ def _segmented(state, pc, remap_id, volatile, kw, got):
 
 def by_driven(state, pc, limit, *, comps=None, **kw):
     """``(certificate, found)``: the :class:`Segmented` of the driven groups, cuts and tuples
-    :func:`~jennings.coverage.driven.propose` finds for ``pc`` called from ``state``, and
-    their :class:`~jennings.coverage.segments.Found`; ``comps`` the components to propose
+    :func:`~awhbitahl.driven.propose` finds for ``pc`` called from ``state``, and
+    their :class:`~awhbitahl.segments.Found`; ``comps`` the components to propose
     from (learned over ``learn`` calls where None), ``kw`` as :func:`by_segments` takes them.
 
     Raises:
-        jennings.coverage.segments.Refused: no driven groups are found within ``limit`` calls.
+        awhbitahl.segments.Refused: no driven groups are found within ``limit`` calls.
     """
     remap, learn = kw.get("remap"), kw.get("learn", C.CHUNK)
     remap_id, spans = _remap_id(remap, kw.get("remap_id")), _spans(kw.get("exclude", (C.STACK,)))
@@ -502,16 +502,16 @@ def certify(
     segments=True,
 ):
     """The :class:`Certificate` of the cover point of ``pc`` called from ``state``, as
-    :func:`~jennings.coverage.components.cover` finds it. Where the feed locations do not
+    :func:`~awhbitahl.components.cover` finds it. Where the feed locations do not
     repeat within ``limit`` calls, the :class:`Segmented` of the cuts
-    :func:`~jennings.coverage.segments.propose` finds, else an :class:`Open`; one of
+    :func:`~awhbitahl.segments.propose` finds, else an :class:`Open`; one of
     :data:`_DRIVEN` calls or more replaced by the :class:`Segmented` of :func:`by_driven` if
     shorter.
 
     Args:
-        state: as :func:`~jennings.coverage.components.machine` takes it.
+        state: as :func:`~awhbitahl.components.machine` takes it.
         acc, max_cycles, remap, exclude: as
-            :func:`~jennings.coverage.components.cover` takes them. For a :class:`Segmented`
+            :func:`~awhbitahl.components.cover` takes them. For a :class:`Segmented`
             the ranges of ``exclude`` outside the stack page are its ``volatile``.
         remap_id: the :func:`remap_digest` of ``remap``, given with it.
         learn: the calls the components are first learned over (``cover``'s ``first``).
@@ -890,7 +890,7 @@ def verify(
 
     Checked in the order :attr:`Verdict.failed` lists; the taint is by data alone, of every
     location some replayed call writes. A :class:`Segmented` is checked without a taint,
-    by :func:`~jennings.coverage.segments.examine` of its calls.
+    by :func:`~awhbitahl.segments.examine` of its calls.
 
     Args:
         remap, remap_id: the remap certified under and its :func:`remap_digest`, if any.
@@ -955,7 +955,7 @@ def verify(
 
 
 def _orbit(m, cert, limit, **state):
-    """:meth:`~jennings.devices.mpu6502.NativeMPU.orbit` of ``cert``'s calls on ``m``."""
+    """:meth:`~awhbitahl.native.MPU.orbit` of ``cert``'s calls on ``m``."""
     return memo.orbit(m, cert.pc, cert.acc, cert.max_cycles, limit, **state)[:4]
 
 
@@ -965,8 +965,8 @@ def closure(state, certificate, limit, *, remap=None, remap_id=None, inputs=None
     The state is every register a call hands the next, the stack page and the memory the calls
     store to. The calls run in stages, each from ``state`` over more calls than the last; a
     stage that stores to an address not yet in the state is run again with it. Each stage is
-    :func:`jennings.memo.orbit`, which gives what
-    :meth:`~jennings.devices.mpu6502.NativeMPU.orbit` gives; ``inputs`` as :func:`verify`
+    :func:`awhbitahl.memo.orbit`, which gives what
+    :meth:`~awhbitahl.native.MPU.orbit` gives; ``inputs`` as :func:`verify`
     takes them, the loads of inputs among what the certificate has."""
     cert = certificate
     why = _mismatch(state, cert, _remap_id(remap, remap_id), inputs)

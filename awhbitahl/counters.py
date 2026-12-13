@@ -10,9 +10,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from jennings.coverage import components as C
-from jennings.coverage import segments as S
-from jennings.devices.mpu6502 import REG
+from awhbitahl import components as C
+from awhbitahl import segments as S
+from awhbitahl.native import REG
 
 __all__ = ["Counter", "UNREAD", "READ", "COMPARED", "INDEX", "loose", "recognise", "progression"]
 
@@ -36,7 +36,7 @@ class Counter:
         steps: ``(pc, step)`` of each store site: what a store there adds, as a signed byte.
         use: :data:`UNREAD`, :data:`READ`, :data:`COMPARED` or :data:`INDEX`.
         sites: ``(pc, kind)`` of the instructions its value taints, other than its stores:
-            an address (:data:`~jennings.coverage.components.LOAD`, ``STORE``), where control
+            an address (:data:`~awhbitahl.components.LOAD`, ``STORE``), where control
             goes (``CONTROL``) or a byte stored (``VALUE``).
         period: the calls after which it holds what it held, where every store site runs a
             fixed number of times in every call; None where the calls differ in that.
@@ -55,7 +55,7 @@ class Counter:
 def loose(state, pc, calls=C.CHUNK, **kw):
     """The memory cells, ascending, that carry state over ``calls`` calls of ``pc`` from
     ``state`` and are outside the feed set: they taint no address and no control transfer
-    (``kw`` as :func:`~jennings.coverage.components.learn` takes it)."""
+    (``kw`` as :func:`~awhbitahl.components.learn` takes it)."""
     comps = C.learn(state, pc, calls, **kw)
     return tuple(c for c in comps.persistent if c < REG and c not in comps.feed)
 

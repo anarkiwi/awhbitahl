@@ -1,4 +1,4 @@
-"""The parts of jennings.coverage.certificate and segments that need no native core."""
+"""The parts of awhbitahl.certificate and segments that need no native core."""
 
 import hashlib
 from types import SimpleNamespace
@@ -6,10 +6,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from jennings.coverage import certificate as V
-from jennings.coverage import components as C
-from jennings.coverage import driven as D
-from jennings.coverage import segments as S
+from awhbitahl import certificate as V
+from awhbitahl import components as C
+from awhbitahl import driven as D
+from awhbitahl import segments as S
 
 RAM = bytes(0x10000)
 DIGEST = hashlib.sha256(RAM).hexdigest()

@@ -1,12 +1,14 @@
 """An entry's orbit without emulating what is already known.
 
-:func:`orbit` gives what :meth:`~jennings.devices.mpu6502.NativeMPU.orbit` gives, from
+:func:`orbit` gives what :meth:`~awhbitahl.native.MPU.orbit` gives, from
 determinism alone: calls are cut into units, each memoised on exactly the registers and written
 memory it read, so a unit whose reads match a stored one's is replayed rather than run, and a
 repeated state is confirmed by comparing the states (see ``docs/memo.md``).
 """
 
 import importlib
+
+from awhbitahl import native
 
 #: Where calls are cut into units: a whole call; at subroutine entries and returns; at those
 #: and backward branch targets; or at those and inside the units of a start PC that come to be
@@ -17,8 +19,8 @@ AUTO = "auto"
 
 
 def _loose(mpu, pc, **kw):
-    """:func:`jennings.coverage.counters.loose`, which needs the ``coverage`` extra, of ``mpu``."""
-    return importlib.import_module("jennings.coverage.counters").loose(mpu, pc, **kw)
+    """:func:`awhbitahl.counters.loose`, which needs the ``coverage`` extra, of ``mpu``."""
+    return importlib.import_module("awhbitahl.counters").loose(mpu, pc, **kw)
 
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
@@ -31,10 +33,11 @@ def orbit(mpu, pc, acc, max_cycles, limit, grain="split", fibre=None, **state):
     set apart (``docs/memo.md``), or :data:`AUTO` for those ``counters.loose`` finds (none where
     a call it learns from fails).
     """
+    mpu = native.mpu_of(mpu)
     core = mpu._core
     state["grain"] = GRAINS.index(grain)
     if state.get("machine") is not None:
-        state["machine"] = state["machine"].native()
+        state["machine"] = native.machine_of(state["machine"])
     if fibre == AUTO:
         try:
             fibre = list(_loose(mpu, pc, acc=acc, max_cycles=max_cycles, remap=state.get("remap")))
@@ -83,7 +86,7 @@ def _first_repeat(rows):
 
 
 class _Seen:  # pylint: disable=too-few-public-methods
-    """What :meth:`~jennings.coverage.components.Calls.seen` gives of ``ran``'s accesses and
+    """What :meth:`~awhbitahl.components.Calls.seen` gives of ``ran``'s accesses and
     edges, kept apart from its census so the census can go."""
 
     def __init__(self, ran):
@@ -105,7 +108,7 @@ def _learned(state, pc, calls, volatile, kw, cache, cells=()):
     were the last learned, else learned and kept there alone."""
     if calls not in cache:
         cache.clear()
-        C = importlib.import_module("jennings.coverage.components")
+        C = importlib.import_module("awhbitahl.components")
         ran = C.Calls(state, pc, cells, **kw)
         comps = C.learn(state, pc, calls, exclude=tuple(volatile), ran=ran, **kw)
         rows = {}
@@ -125,7 +128,7 @@ def _fed(mpu, pc, acc, max_cycles, calls, volatile, cache=None, cells=(), runs=N
     repeat within ``calls`` calls of the cells the calls' events depend on; else None. The
     learning goes in ``cache`` (see :func:`_learned`), its census recording ``cells``; the kept
     route may run ``runs`` situations at most (None: ``kept.RUNS``)."""
-    C = importlib.import_module("jennings.coverage.components")
+    C = importlib.import_module("awhbitahl.components")
     np = importlib.import_module("numpy")
     state, kw = C.machine(mpu), {"acc": acc, "max_cycles": max_cycles}
     cache = {} if cache is None else cache
@@ -139,7 +142,7 @@ def _fed(mpu, pc, acc, max_cycles, calls, volatile, cache=None, cells=(), runs=N
             rows = C.trajectory(state, pc, cells, calls, **kw)
         found = _first_repeat(rows) if cells else (0, 1)
         if found is None:
-            kept = importlib.import_module("jennings.kept")
+            kept = importlib.import_module("awhbitahl.kept")
             entry = (pc, acc, max_cycles)
             got = kept.kept_orbit(comps, entry, state, volatile, rows, ran=seen, runs=runs)
             return None if got is None else (got[0], got[1], {"route": "kept", **got[2]})
@@ -153,10 +156,10 @@ def _fed(mpu, pc, acc, max_cycles, calls, volatile, cache=None, cells=(), runs=N
 def calls_seen(state, pc, kw, volatile, calls, ran=None):
     """``(accesses, edges)``: the orbit keys of the data accesses and the sorted edge keys of
     the first ``calls`` calls of ``pc`` from ``state``; None where a call loads ``volatile``
-    memory. ``ran``, :class:`~jennings.coverage.components.Calls` (or :class:`_Seen`) of at
+    memory. ``ran``, :class:`~awhbitahl.components.Calls` (or :class:`_Seen`) of at
     least those calls, gives them, else a census of them does."""
     if ran is None or ran.calls < calls:
-        ran = importlib.import_module("jennings.coverage.components").Calls(state, pc, **kw)
+        ran = importlib.import_module("awhbitahl.components").Calls(state, pc, **kw)
         ran.run(calls)
     accesses = _orbit_keys(ran.seen("accesses", calls)[0], volatile)
     if accesses is None:
@@ -184,7 +187,7 @@ def _far(mpu, pc, acc, max_cycles, limit, learned, volatile, cache=None, runs=No
     repeat within ``limit`` calls, learned again over the calls to it until no call before
     the repeat adds a fed cell; None where they do not repeat. ``cache`` and ``runs`` as
     :func:`_fed` takes them."""
-    C = importlib.import_module("jennings.coverage.components")
+    C = importlib.import_module("awhbitahl.components")
     state, kw = C.machine(mpu), {"acc": acc, "max_cycles": max_cycles}
     cache = {} if cache is None else cache
     try:
@@ -213,10 +216,10 @@ def _kept_far(mpu, pc, run, comps, volatile, cache=None, runs=None):
     takes them)."""
     acc, max_cycles, limit, learned, tried = run
     taken = learned == tried
-    keep = importlib.import_module("jennings.kept").units(comps)[0]
+    keep = importlib.import_module("awhbitahl.kept").units(comps)[0]
     if not keep:
         return None
-    C = importlib.import_module("jennings.coverage.components")
+    C = importlib.import_module("awhbitahl.components")
     got = orbit(C.machine(mpu), pc, acc, max_cycles, limit, cells=keep, volatile=volatile)
     if got[0] != "closed" or (taken and got[1] <= learned):
         return None
@@ -238,7 +241,7 @@ def flow(mpu, pc, acc, max_cycles, limit, quick=QUICK, learn=QUICK, machine=None
     the memo's over the limit, or where that stays open a repeat within it of those cells. A
     ``machine`` answers the memo's reads; the rest run without it (``docs/devices.md``).
     """
-    C = importlib.import_module("jennings.coverage.components")
+    C = importlib.import_module("awhbitahl.components")
     given, keep = state.get("volatile", ()), state.get("keep", (range(0x10000),))
     held = given if machine is None else machine.volatile(given)
     if machine is not None:
@@ -287,7 +290,7 @@ def state_cells(keep=(range(0x10000),), volatile=()):
         mem[r.start : r.stop] = True
     for r in volatile:
         mem[r.start : r.stop] = False
-    REG = importlib.import_module("jennings.devices.mpu6502").REG
+    REG = importlib.import_module("awhbitahl.native").REG
     return np.flatnonzero(mem).tolist() + [REG + r for r in STATE_REGS]
 
 

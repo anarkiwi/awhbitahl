@@ -1,4 +1,4 @@
-"""jennings.memo: the memoising orbit against the brute-force orbit it must equal."""
+"""awhbitahl.memo: the memoising orbit against the brute-force orbit it must equal."""
 
 import random
 import sys
@@ -8,9 +8,10 @@ import numpy as np
 import pytest
 
 from helpers import COUNTERS, image
-from jennings import memo
+from awhbitahl import memo
 from jennings.coverage.elf import load_elf
-from jennings.devices.mpu6502 import REG, NativeMPU, Remap
+from awhbitahl.native import mpu_of
+from awhbitahl.native import REG, Remap
 from jennings.memory import NATIVE, NativeMemory
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
@@ -25,7 +26,7 @@ RAM = {"keep": [range(0xB000), range(0xC000, 0x10000)], "volatile": [range(0xB00
 
 
 def machine(ram):
-    return NativeMPU(memory=NativeMemory(bytes(ram)))
+    return mpu_of(NativeMemory(bytes(ram)))
 
 
 def found(mpu, got):
@@ -367,7 +368,7 @@ def test_memory_with_a_watch_is_refused():
     ram, _ = image(COUNTERS)
     mpu = machine(ram)
     mpu.memory.subscribe_to_read([0x10], lambda addr: None)
-    with pytest.raises(ValueError, match="nothing mapped"):
+    with pytest.raises(ValueError, match="watched"):
         memo.orbit(mpu, PLAY, 0, MAX_CYCLES, 10)
     with pytest.raises(ValueError):
         mpu._core.memo_orbit(PLAY, 0, MAX_CYCLES, 10, grain=4)

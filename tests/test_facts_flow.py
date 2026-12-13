@@ -1,4 +1,4 @@
-"""jennings.coverage.facts: run facts proven by the flow of an entry's calls."""
+"""awhbitahl.facts: run facts proven by the flow of an entry's calls."""
 
 import threading
 import time
@@ -8,9 +8,9 @@ import numpy as np
 import pytest
 
 import helpers as H
-from jennings import kept, memo
-from jennings.coverage import components as C
-from jennings.coverage import facts as F
+from awhbitahl import kept, memo
+from awhbitahl import components as C
+from awhbitahl import facts as F
 from jennings.memory import NATIVE
 
 pytestmark = pytest.mark.skipif(not NATIVE, reason="native core not built")

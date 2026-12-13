@@ -1,0 +1,94 @@
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "awhbitahl"
+version = "0.1.0"
+description = "Orbits and certificates of repeatedly called 6502/6510 routines: memoised orbits, components, segments, run facts and their verification over the jennings core."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Josh Bailey", email = "josh@overlyspecific.com" }]
+keywords = ["6502", "6510", "orbit", "certificate", "emulation", "static-analysis"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Rust",
+    "Operating System :: POSIX :: Linux",
+    "License :: OSI Approved :: Apache Software License",
+    "Topic :: System :: Emulators",
+]
+dependencies = ["jennings>=0.37.1", "cloudchaymber>=0.1.0", "numpy>=1.23", "tqdm>=4.60"]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "black", "pylint", "maturin", "py65", "pyelftools>=0.31", "coverage>=7.4", "networkx>=3.0", "pysayme>=0.6.0"]
+
+[project.urls]
+Homepage = "https://github.com/anarkiwi/awhbitahl"
+Repository = "https://github.com/anarkiwi/awhbitahl"
+
+[tool.maturin]
+manifest-path = "crates/awhbitahl-py/Cargo.toml"
+module-name = "awhbitahl._native"
+python-source = "."
+python-packages = ["awhbitahl"]
+features = ["pyo3/extension-module"]
+
+[tool.coverage.run]
+source = ["awhbitahl"]
+
+[tool.black]
+line-length = 100
+
+[tool.pylint.main]
+jobs = 0
+extension-pkg-allow-list = ["awhbitahl._native", "jennings._core", "cloudchaymber._native"]
+
+[tool.pylint.format]
+max-line-length = 100
+
+[tool.pylint.basic]
+good-names = ["a", "x", "y", "v", "p", "r", "d", "mn", "md", "op", "pc", "cb"]
+
+[tool.pylint."messages control"]
+disable = [
+    "missing-module-docstring",
+    "missing-class-docstring",
+    "missing-function-docstring",
+    "too-few-public-methods",
+    "too-many-locals",
+    "too-many-branches",
+    "too-many-statements",
+    "too-many-return-statements",
+    "invalid-name",
+    "consider-using-f-string",
+    "too-many-instance-attributes",
+    "too-many-arguments",
+    "too-many-positional-arguments",
+    "redefined-builtin",
+    "protected-access",
+    "unused-argument",
+    "duplicate-code",
+    "raise-missing-from",
+]
+
+[tool.pysayme]
+roots = ["awhbitahl", "tests", "tools"]
+behaviour = true
+strict-reasons = true
+strict-roots = true
+
+[tool.pysayme.allow]
+"tests/facts_reference.py:scratch -> awhbitahl/facts.py:scratch" = { reason = "the call by call loop the class replay of scratch is tested against, kept apart on purpose", claim = "reference" }
+
+[tool.pysayme.ignore-dists]
+pytest = "test runner: tests call it, they do not reimplement it"
+pytest-xdist = "test runner plugin"
+pytest-cov = "test runner plugin"
+pytest-timeout = "test runner plugin"
+black = "formatter, never imported"
+pylint = "linter, never imported"
+maturin = "native build tool, never imported"
+pysayme = "the gate itself"

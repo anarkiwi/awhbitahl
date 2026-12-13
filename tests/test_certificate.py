@@ -1,4 +1,4 @@
-"""jennings.coverage.certificate: a cover claim's certificate, its verifier and closure."""
+"""awhbitahl.certificate: a cover claim's certificate, its verifier and closure."""
 
 import dataclasses
 import json
@@ -10,11 +10,11 @@ import pytest
 
 import test_components as T
 from helpers import IO
-from jennings.coverage import certificate as V
+from awhbitahl import certificate as V
 from jennings.coverage.elf import load_elf
-from jennings.coverage import components as C
-from jennings.coverage import taints as TA
-from jennings.devices.mpu6502 import Learner, Remap
+from awhbitahl import components as C
+from awhbitahl import taints as TA
+from awhbitahl.native import Learner, Remap
 from jennings.memory import NATIVE
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))

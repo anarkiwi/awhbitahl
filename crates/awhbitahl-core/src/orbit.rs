@@ -3,11 +3,11 @@
 
 use std::collections::HashSet;
 
-use crate::access::Remap;
-use crate::bus::Bus;
+use jennings_core::access::Remap;
+use jennings_core::bus::Bus;
 use crate::census::Classes;
-use crate::cpu::Cpu;
-use crate::run::{AddrSet, Stop};
+use jennings_core::cpu::Cpu;
+use jennings_core::run::{AddrSet, Stop};
 use crate::taint::{observed_call, Observer, LOAD, STORE};
 
 const STEP: u32 = 1 << 31;
@@ -67,7 +67,7 @@ pub struct Orbit {
     pub end: End,
     /// The distinct states the calls started from.
     pub states: usize,
-    /// The distinct [`crate::access_key`]s of the calls' data accesses, ascending.
+    /// The distinct [`jennings_core::access_key`]s of the calls' data accesses, ascending.
     pub accesses: Vec<u64>,
     /// The distinct `pc << 16 | next` of consecutive instructions within a call, ascending.
     pub edges: Vec<u64>,
@@ -128,10 +128,10 @@ impl Keys {
     }
 }
 
-/// Call `pc` with `A = acc` (each call to its RTS or `max_cycles`, as [`crate::run_to_rts`])
+/// Call `pc` with `A = acc` (each call to its RTS or `max_cycles`, as [`jennings_core::run_to_rts`])
 /// from the state `cpu` and `bus` hold, again and again, until `digest` of the state a call
 /// would start from was seen before, `limit` calls ran, or a call loads an address in `volatile`,
-/// jams or does not return by its own RTS. `remap` redirects its instructions' accesses ([`crate::Accesses`]);
+/// jams or does not return by its own RTS. `remap` redirects its instructions' accesses ([`jennings_core::Accesses`]);
 /// `stopped` is polled after each instruction. A call whose instructions and accesses repeat an
 /// earlier call's, in order, adds nothing, so only new sequences are added to the sets.
 #[allow(clippy::too_many_arguments)]

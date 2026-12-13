@@ -10,7 +10,9 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from jennings.devices.mpu6502 import HOME, REG
+from jennings.devices.mpu6502 import HOME
+
+from awhbitahl.native import REG
 
 #: The most calls a unit is followed for.
 CHAIN = 1 << 24
@@ -36,10 +38,10 @@ class Unit:
 def gates(comps):
     """``{pc: locations}``: for each instruction of ``comps``' edges (none where it has none),
     each instruction that ended a call leading to the exit as in
-    :func:`~jennings.coverage.components.control`, the locations tainting the branches it is
+    :func:`~awhbitahl.components.control`, the locations tainting the branches it is
     control dependent on, directly or through other branches, so whether it runs at all
     depends on nothing else."""
-    C = importlib.import_module("jennings.coverage.components")
+    C = importlib.import_module("awhbitahl.components")
     edges = getattr(comps, "edges", ())
     if not edges:
         return {}
@@ -61,12 +63,12 @@ def gates(comps):
 
 
 def units(comps):
-    """``(kept, units, depth)`` of :class:`~jennings.coverage.components.Components` ``comps``:
+    """``(kept, units, depth)`` of :class:`~awhbitahl.components.Components` ``comps``:
     the fed cells less their sink groups, those groups joined where a site depends on two, and
     the longest chain of groups among the fed cells. A site depends on what taints its address
     or condition and on what decides whether it runs (:func:`gates`)."""
     fed = set(comps.feed)
-    C = importlib.import_module("jennings.coverage.components")
+    C = importlib.import_module("awhbitahl.components")
     g = C.Graph(comps.deps, fed)
     sinks = [set(g.members[n]) for n in g.sinks()]
     sinks.sort(key=C.closure_order)
@@ -94,7 +96,7 @@ class Machine:
     ``REG`` + a register index) set and read in bulk."""
 
     def __init__(self, state, cells):
-        C = importlib.import_module("jennings.coverage.components")
+        C = importlib.import_module("awhbitahl.components")
         self.m, self.base = C.machine(state), np.frombuffer(bytes(state.memory), np.uint8)
         self.ram = np.frombuffer(self.m.memory, np.uint8)
         self.regs = state.a, state.x, state.y, state.sp, state.p
@@ -238,7 +240,7 @@ def follow(cycle, unit, col, events, runs=None):
 def _core():
     """The native core's module, None without it."""
     try:
-        return importlib.import_module("jennings._core")
+        return importlib.import_module("awhbitahl._native")
     except ImportError:
         return None
 
@@ -304,7 +306,7 @@ def kept_orbit(comps, entry, state, volatile, fed, engine="native", ran=None, ru
     order = {c: i for i, c in enumerate(sorted(comps.feed))}
     rows = np.asarray(fed)[:, [order[c] for c in cells]]
     calls = len(rows) - 1
-    memo = importlib.import_module("jennings.memo")
+    memo = importlib.import_module("awhbitahl.memo")
     rep = memo._first_repeat(rows[:, : len(kept)]) if kept else (0, 1)
     if rep is None:
         return None

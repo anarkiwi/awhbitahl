@@ -1,4 +1,4 @@
-"""The data-only taints :func:`jennings.coverage.certificate.verify` checks a certificate by:
+"""The data-only taints :func:`awhbitahl.certificate.verify` checks a certificate by:
 every certified call, or each class's first call of a census of them, checked against the
 replay (docs/coverage.md).
 """
@@ -10,9 +10,9 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from tqdm import tqdm
 
-from jennings import memo
-from jennings.coverage import components as C
-from jennings.devices.mpu6502 import Census, Learner
+from awhbitahl import memo
+from awhbitahl import components as C
+from awhbitahl.native import Census, Learner
 
 #: The element type of each array of a learner's result that is a union over its calls.
 LEARNED = {
@@ -64,7 +64,7 @@ class Learned:  # pylint: disable=too-few-public-methods
 
 
 def taint_calls(state, cert, written, remap):
-    """Data-only :class:`~jennings.devices.mpu6502.Learner` results over every certified call.
+    """Data-only :class:`~awhbitahl.native.Learner` results over every certified call.
 
     The calls are cut into one run per processor, each tainted from the entry a plain replay
     reaches it at: a call's taint starts from its own entry, so the runs share nothing."""
@@ -93,7 +93,7 @@ def taint_calls(state, cert, written, remap):
 
 
 def classes_of(state, cert, remap=None):
-    """A :class:`~jennings.devices.mpu6502.Census` of ``cert``'s calls from ``state``."""
+    """A :class:`~awhbitahl.native.Census` of ``cert``'s calls from ``state``."""
     cen, m = Census([]), C.machine(state)
     C.drive(
         lambda n: m.census(cen, cert.pc, cert.acc, cert.max_cycles, n, remap),

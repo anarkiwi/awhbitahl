@@ -14,8 +14,8 @@ import numpy as np
 
 from jennings.coverage._core import EXEC, RETURN, TAKEN
 from jennings.coverage.plugin import save_sidecar
-from jennings.coverage.vsa import TOP8, TOP16, bits, from_bool, from_values, is_single
-from jennings.coverage.vsa import rot, step, template, word, writes
+from cloudchaymber.vsa import TOP8, TOP16, bits, from_bool, from_values, is_single
+from cloudchaymber.vsa import rot, step, template, word, writes
 from jennings.opcodes import MEM_MODES, MODE_LEN, OPCODES
 
 __all__ = [

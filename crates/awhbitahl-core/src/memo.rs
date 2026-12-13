@@ -16,12 +16,12 @@
 
 mod fibre;
 
-use crate::access::{Accesses, Redirect, Remap};
-use crate::bus::Bus;
-use crate::cpu::Cpu;
+use jennings_core::access::{Accesses, Redirect, Remap};
+use jennings_core::bus::Bus;
+use jennings_core::cpu::Cpu;
 use crate::flow::{Kind, FLOW};
 use crate::orbit::{End, Keys, Orbit};
-use crate::run::{returned, AddrSet, Stop};
+use jennings_core::run::{returned, AddrSet, Stop};
 use crate::taint::{Fx, FxMap, FxSet, REG};
 use fibre::{Fibre, Notes};
 
@@ -1104,7 +1104,7 @@ impl<'a, B: Bus, const T: bool> Memo<'a, B, T> {
 }
 
 impl<B: Bus, const T: bool> Bus for Memo<'_, B, T> {
-    crate::forward_devices!(B, bus);
+    jennings_core::forward_devices!(B, bus);
 
     #[inline(always)]
     fn read(&mut self, addr: u16) -> u8 {
@@ -1205,7 +1205,7 @@ impl Recent {
     }
 }
 
-/// `inner` with each data access noted as the instruction named it: its [`crate::access_key`]
+/// `inner` with each data access noted as the instruction named it: its [`jennings_core::access_key`]
 /// and whether it loads a volatile address.
 struct Tap<'t, I: Bus> {
     inner: &'t mut I,
@@ -1216,7 +1216,7 @@ struct Tap<'t, I: Bus> {
 }
 
 impl<I: Bus> Bus for Tap<'_, I> {
-    crate::forward_devices!(I, inner);
+    jennings_core::forward_devices!(I, inner);
 
     #[inline(always)]
     fn read(&mut self, addr: u16) -> u8 {
@@ -1326,7 +1326,7 @@ impl<'a, I: Bus, S: FnMut() -> bool> Run<'_, '_, I, S> {
         }
     }
 
-    /// One call from `cpu`, as [`crate::run_to_rts`] runs it.
+    /// One call from `cpu`, as [`jennings_core::run_to_rts`] runs it.
     fn call<B: Bus + 'a, const T: bool>(&mut self, cpu: &mut Cpu) -> Stop
     where
         I: Over<'a, B, T>,
@@ -1595,7 +1595,7 @@ fn cutting() -> [u8; 256] {
 }
 
 /// Calls of one entry, each from a state the caller sets, run through one memo: each call
-/// as [`crate::run_to_rts`] runs it, the accesses and edges of all of them gathered.
+/// as [`jennings_core::run_to_rts`] runs it, the accesses and edges of all of them gathered.
 pub struct Calls<'t, 'r, 'a, B: Bus> {
     run: Run<'t, 'r, Memo<'a, B, false>, fn() -> bool>,
 }
@@ -2261,9 +2261,9 @@ mod tests {
     ) -> (Vec<u8>, [u8; 16], Vec<u64>, Vec<u64>) {
         let mut ram = Box::new(*m);
         set.iter().for_each(|&(a, v)| ram[a as usize] = v);
-        let (mut cpu, mut trace) = (cpu.clone(), crate::run::Trace::new(false));
+        let (mut cpu, mut trace) = (cpu.clone(), jennings_core::run::Trace::new(false));
         let mut acc = Accesses::new(&mut *ram, None);
-        let stop = crate::run_to_rts(
+        let stop = jennings_core::run_to_rts(
             &mut cpu,
             &mut acc,
             PLAY,

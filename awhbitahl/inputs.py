@@ -15,8 +15,8 @@ from dataclasses import dataclass
 import numpy as np
 from tqdm import tqdm
 
-from jennings.coverage import components as C
-from jennings.devices.mpu6502 import MAX_FORKS, Inputs
+from awhbitahl import components as C
+from awhbitahl.native import MAX_FORKS, Inputs
 
 __all__ = [
     "Dependent",

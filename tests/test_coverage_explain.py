@@ -5,14 +5,14 @@ import pytest
 from jennings.coverage import FALLTHRU, TAKEN, CoverageMPU, call
 from jennings.coverage.cfg import LEN
 from jennings.coverage.elf import load_elf
-from jennings.coverage.explain import (
+from awhbitahl.explain import (
     Constant,
     TraceMPU,
     explain,
     format_explanations,
     slice_of,
 )
-from jennings.coverage.smc import analyze
+from awhbitahl.smc import analyze
 from jennings.dataflow import flow
 from helpers import assemble_image
 

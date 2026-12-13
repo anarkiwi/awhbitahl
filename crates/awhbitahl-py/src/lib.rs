@@ -1,37 +1,31 @@
-//! `jennings._core`: the native 6510 core and memory for Python.
+//! `awhbitahl._native`: orbits, certification drivers and their state for Python, over a
+//! copy of a jennings MPU's core.
 //!
-//! State lives in `UnsafeCell`/`Cell`s behind frozen pyclasses. Every Python
-//! entry point holds the GIL; a driver additionally claims its core and memory
-//! for the running thread, so other threads are refused while it runs detached
-//! and only the running thread's watch callbacks may touch them.
+//! A [`Core`] drives its own [`Cpu`] and [`FlatMemory`] on the state a jennings MPU saves
+//! (``NativeMPU.save_state``) and gives the result back (``load_state``) after every drive.
 
-use std::cell::{RefCell, UnsafeCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::ffi::{c_int, c_void};
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+use std::ops::Deref;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-mod machine;
-
-use jennings_core::kept::{follow_all, Cycle as KeptCycle, Routine, Unit as KeptUnit};
-use jennings_core::DevBus;
-use jennings_core::Raster;
-use jennings_core::{
+use awhbitahl_core::kept::{follow_all, Cycle as KeptCycle, Routine, Unit as KeptUnit};
+use awhbitahl_core::{
     cells_digest, cut_calls_given, fetch_calls, memo_orbit, memo_orbit_fibre, orbit, periods,
-    run_to_rts, run_until, slot_calls, stored_calls, trajectory, value_calls, Access, Accesses,
-    AddrSet, Bus, CellSpans, Census, Change, Check, Cpu, End, Fetches, FlatBus, FlatMemory, Given,
-    Grain, Graph, Hooks, Learn, Opcodes, Periodic, Placed, RamBus, Remap, Segment, Slots, Stop,
-    Stored, Trace, Until, Valued, BASE, CONST, MAX_FORKS, MAX_SEGMENTS, REG,
+    slot_calls, stored_calls, trajectory, value_calls, CellSpans, Census, Change, Check, End,
+    Fetches, Given, Grain, Graph, Learn, Opcodes, Placed, Segment, Slots, Stored, Valued, BASE,
+    CONST, MAX_FORKS, MAX_SEGMENTS, REG,
 };
-use machine::PyMachine;
+use jennings_core::{
+    run_to_rts, Accesses, AddrSet, Bus, Cpu, DevBus, FlatBus, FlatMemory, NoHooks, RamBus, Remap,
+    Stop, CPU_STATE,
+};
+use jennings_machine::Devices;
 use pyo3::buffer::PyBuffer;
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
-use pyo3::ffi;
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyRange, PyRangeMethods, PySlice};
-use pyo3::{PyTraverseError, PyVisit};
-
-const NO_IRQ: u64 = u64::MAX;
+use pyo3::types::{PyBytes, PyDict, PyRange, PyRangeMethods};
 
 thread_local!(static TOKEN: u8 = const { 0 });
 
@@ -76,97 +70,9 @@ impl Drop for Entered {
     }
 }
 
-fn token() -> usize {
-    TOKEN.with(|t| t as *const u8 as usize)
-}
-
-/// Idle (0) or the token of the thread running a driver.
-#[derive(Default)]
-struct Owner(AtomicUsize);
-
-impl Owner {
-    fn check(&self) -> PyResult<()> {
-        match self.0.load(Ordering::Acquire) {
-            0 => Ok(()),
-            t if t == token() => Ok(()),
-            _ => Err(PyRuntimeError::new_err(
-                "in use by a driver on another thread",
-            )),
-        }
-    }
-
-    fn here(&self) -> bool {
-        self.0.load(Ordering::Acquire) == token()
-    }
-
-    fn claim(&self) -> PyResult<Claim<'_>> {
-        self.0
-            .compare_exchange(0, token(), Ordering::AcqRel, Ordering::Acquire)
-            .map(|_| Claim(self))
-            .map_err(|_| PyRuntimeError::new_err("a driver is already running on it"))
-    }
-}
-
-struct Claim<'a>(&'a Owner);
-
-impl Drop for Claim<'_> {
-    fn drop(&mut self) {
-        self.0 .0.store(0, Ordering::Release);
-    }
-}
-
-#[derive(Default)]
-struct Subs {
-    read: HashMap<u16, Vec<Py<PyAny>>>,
-    write: HashMap<u16, Vec<Py<PyAny>>>,
-    on_load: Option<Py<PyAny>>,
-    on_store: Option<Py<PyAny>>,
-}
-
-/// 64 KiB banked memory for the native core (`jennings.memory.NativeMemory`).
-///
-/// py65-style ``mem[addr]``/``mem[a:b]`` read through the page table and the
-/// read watches and write through the write watches; the buffer protocol
-/// exposes the RAM itself. Watches have ``ObservableMemory`` semantics and fire
-/// on every non-fetch access; :meth:`observe_data_access` sees data only.
-#[pyclass(module = "jennings._core", name = "NativeMemory", frozen)]
-pub struct Memory {
-    flat: FlatMemory,
-    subs: UnsafeCell<Subs>,
-    owner: Owner,
-    /// The exported buffer a `share=True` memory runs on; keeps it alive and pinned.
-    _shared: Option<PyBuffer<u8>>,
-}
-
-// SAFETY: every access holds the GIL; while a driver runs detached, `owner`
-// refuses all threads but the driver's, whose callbacks re-attach first.
-unsafe impl Sync for Memory {}
-
-impl Memory {
-    #[allow(clippy::mut_from_ref)]
-    fn subs(&self, _py: Python<'_>) -> &mut Subs {
-        // SAFETY: GIL held (token `_py`); no borrow is held across a call into Python.
-        unsafe { &mut *self.subs.get() }
-    }
-
-    fn callbacks(&self, py: Python<'_>, addr: u16, read: bool) -> Vec<Py<PyAny>> {
-        let s = self.subs(py);
-        let map = if read { &s.read } else { &s.write };
-        map.get(&addr)
-            .map(|v| v.iter().map(|c| c.clone_ref(py)).collect())
-            .unwrap_or_default()
-    }
-
-    fn host<R>(&self, f: impl FnOnce(&mut PyHooks) -> R) -> PyResult<R> {
-        self.owner.check()?;
-        let mut h = PyHooks::new(self, None);
-        let r = f(&mut h);
-        h.err.map_or(Ok(r), Err)
-    }
-
-    fn index(addr: i64) -> u16 {
-        (addr & 0xFFFF) as u16
-    }
+/// An address as Python gives it, wrapped mod 64 KiB.
+fn index(addr: i64) -> u16 {
+    (addr & 0xFFFF) as u16
 }
 
 fn byte(v: i64) -> PyResult<u8> {
@@ -192,11 +98,11 @@ fn table(obj: &Bound<'_, PyAny>) -> PyResult<[u8; 256]> {
 
 fn addrs(it: &Bound<'_, PyAny>) -> PyResult<Vec<u16>> {
     it.try_iter()?
-        .map(|a| a.and_then(|a| a.extract::<i64>()).map(Memory::index))
+        .map(|a| a.and_then(|a| a.extract::<i64>()).map(index))
         .collect()
 }
 
-/// Half-open spans of a contiguous `range` (wrapped mod 64 KiB like [`Memory::index`]),
+/// Half-open spans of a contiguous `range` (wrapped mod 64 KiB like [`index`]),
 /// or None for a stepped one.
 fn range_spans(r: &Bound<'_, PyRange>) -> PyResult<Option<Vec<(u32, u32)>>> {
     let (lo, hi) = (r.start()?, r.stop()?);
@@ -204,7 +110,7 @@ fn range_spans(r: &Bound<'_, PyRange>) -> PyResult<Option<Vec<(u32, u32)>>> {
         return Ok(None);
     }
     let n = hi.saturating_sub(lo).clamp(0, 0x10000) as u32;
-    let lo = Memory::index(lo as i64) as u32;
+    let lo = index(lo as i64) as u32;
     Ok(Some(if lo + n <= 0x10000 {
         vec![(lo, lo + n)]
     } else {
@@ -228,7 +134,7 @@ fn spans(obj: &Bound<'_, PyAny>) -> PyResult<Vec<(u32, u32)>> {
                 None => out.extend(addrs(r)?.into_iter().map(|a| (a as u32, a as u32 + 1))),
             },
             Err(_) => {
-                let a = Memory::index(item.extract::<i64>()?) as u32;
+                let a = index(item.extract::<i64>()?) as u32;
                 out.push((a, a + 1));
             }
         }
@@ -236,593 +142,10 @@ fn spans(obj: &Bound<'_, PyAny>) -> PyResult<Vec<(u32, u32)>> {
     Ok(out)
 }
 
-#[pymethods]
-impl Memory {
-    #[new]
-    #[pyo3(signature = (data=None, share=false))]
-    fn new(data: Option<&Bound<'_, PyAny>>, share: bool) -> PyResult<Self> {
-        if share {
-            let Some(obj) = data else {
-                return Err(PyValueError::new_err("share=True needs a buffer"));
-            };
-            let buf = PyBuffer::<u8>::get(obj)?;
-            if buf.readonly() || buf.len_bytes() != 0x10000 || !buf.is_c_contiguous() {
-                return Err(PyValueError::new_err(
-                    "share=True needs a writable, contiguous 64 KiB buffer",
-                ));
-            }
-            // SAFETY: writable 64 KiB; `_shared` keeps the export (and its owner) alive and pinned.
-            let flat = unsafe { FlatMemory::with_shared_ram(buf.buf_ptr() as *mut u8) };
-            return Ok(Memory {
-                flat,
-                subs: UnsafeCell::default(),
-                owner: Owner::default(),
-                _shared: Some(buf),
-            });
-        }
-        let m = Memory {
-            flat: FlatMemory::new(),
-            subs: UnsafeCell::default(),
-            owner: Owner::default(),
-            _shared: None,
-        };
-        if let Some(d) = data.map(octets).transpose()? {
-            if d.len() > 0x10000 {
-                return Err(PyValueError::new_err("more than 64 KiB"));
-            }
-            m.store(0, &d);
-        }
-        Ok(m)
-    }
-
-    fn __len__(&self) -> usize {
-        0x10000
-    }
-
-    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        // SAFETY: the collector runs attached, and no borrow of `subs` spans a call into Python.
-        let s = unsafe { &*self.subs.get() };
-        for cb in s.read.values().chain(s.write.values()).flatten() {
-            visit.call(cb)?;
-        }
-        visit.call(&s.on_load)?;
-        visit.call(&s.on_store)
-    }
-
-    /// Drops every callback; armed addresses stay watched but read and write memory unchanged.
-    fn __clear__(&self) {
-        // SAFETY: as for `__traverse__`; the callbacks are dropped after the borrow ends.
-        let _old = std::mem::take(unsafe { &mut *self.subs.get() });
-    }
-
-    fn __getitem__(&self, py: Python<'_>, key: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-        if let Ok(s) = key.cast::<PySlice>() {
-            let ix = s.indices(0x10000)?;
-            let vals = self.host(|h| {
-                (0..ix.slicelength)
-                    .map(|k| self.flat.peek(h, (ix.start + k as isize * ix.step) as u16))
-                    .collect::<Vec<u8>>()
-            })?;
-            return Ok(pyo3::types::PyList::new(py, vals)?.into_any().unbind());
-        }
-        let a = Self::index(key.extract()?);
-        Ok(self
-            .host(|h| self.flat.peek(h, a))?
-            .into_pyobject(py)?
-            .into_any()
-            .unbind())
-    }
-
-    fn __setitem__(&self, key: &Bound<'_, PyAny>, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        if let Ok(s) = key.cast::<PySlice>() {
-            let ix = s.indices(0x10000)?;
-            let vals = octets(value)?;
-            return self.host(|h| {
-                for (k, v) in vals.into_iter().take(ix.slicelength).enumerate() {
-                    self.flat
-                        .poke(h, (ix.start + k as isize * ix.step) as u16, v);
-                }
-            });
-        }
-        let (a, v) = (Self::index(key.extract()?), byte(value.extract()?)?);
-        self.host(|h| self.flat.poke(h, a, v))
-    }
-
-    fn __iter__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let all = PySlice::full(py);
-        let vals = self.__getitem__(py, all.as_any())?;
-        Ok(vals.bind(py).try_iter()?.into_any().unbind())
-    }
-
-    unsafe fn __getbuffer__(
-        slf: Bound<'_, Self>,
-        view: *mut ffi::Py_buffer,
-        flags: c_int,
-    ) -> PyResult<()> {
-        let ram = slf.get().flat.ram_cells().as_ptr() as *mut c_void;
-        // SAFETY: the RAM is a 64 KiB `Cell<u8>` box owned by `slf`, which the view keeps alive.
-        if unsafe { ffi::PyBuffer_FillInfo(view, slf.as_ptr(), ram, 0x10000, 0, flags) } == -1 {
-            return Err(PyErr::fetch(slf.py()));
-        }
-        Ok(())
-    }
-
-    /// Occurrences of byte `v` in RAM.
-    fn count(&self, v: i64) -> usize {
-        self.flat
-            .ram_cells()
-            .iter()
-            .filter(|c| c.get() as i64 == v)
-            .count()
-    }
-
-    /// Copy `data` into RAM at `start`, bypassing watches (``ObservableMemory.write``).
-    fn write(&self, start: i64, data: &Bound<'_, PyAny>) -> PyResult<()> {
-        self.owner.check()?;
-        self.store(Self::index(start), &octets(data)?);
-        Ok(())
-    }
-
-    /// Map 4 KiB page `n` to a read-only 4096-byte `image`, or back to RAM with None.
-    #[pyo3(signature = (n, image=None))]
-    fn set_page(&self, n: u8, image: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
-        self.owner.check()?;
-        let image = image.map(octets).transpose()?;
-        if n > 15 || image.as_ref().is_some_and(|i| i.len() != 0x1000) {
-            return Err(PyValueError::new_err("page 0-15 with a 4096-byte image"));
-        }
-        self.flat.set_page(n, image.as_deref());
-        Ok(())
-    }
-
-    /// Whether page `n` reads from an overlay image.
-    fn page_mapped(&self, n: u8) -> bool {
-        self.flat.page_mapped(n)
-    }
-
-    /// The half-open address range `(lo, hi)` mapped as I/O, None when none is: reads and
-    /// writes there go to the read/write hooks and the raster model answers there.
-    #[getter]
-    fn get_io(&self) -> Option<(u32, u32)> {
-        let blocks = self.flat.io() as u32;
-        (blocks != 0).then(|| {
-            let lo = blocks.trailing_zeros();
-            (lo << 12, (32 - blocks.leading_zeros()) << 12)
-        })
-    }
-
-    /// Map `(lo, hi)`, 4 KiB aligned, as I/O; None unmaps.
-    #[setter]
-    fn set_io(&self, span: Option<(u32, u32)>) -> PyResult<()> {
-        self.owner.check()?;
-        let blocks = match span {
-            None => 0,
-            Some((lo, hi)) if lo < hi && hi <= 0x10000 && (lo | hi) & 0xFFF == 0 => {
-                ((1u32 << (hi >> 12)) - (1u32 << (lo >> 12))) as u16
-            }
-            Some((lo, hi)) => {
-                return Err(PyValueError::new_err(format!(
-                    "I/O range ${lo:X}-${hi:X} is not a non-empty 4 KiB-aligned range of 64 KiB"
-                )))
-            }
-        };
-        self.flat.set_io(blocks);
-        Ok(())
-    }
-
-    /// `(counter, control, high_bit, cycles_per_line, lines)` of the raster model, or None.
-    #[getter]
-    fn get_raster(&self) -> Option<(u16, u16, u8, u32, u32)> {
-        self.flat
-            .raster()
-            .map(|m| (m.counter, m.control, m.high_bit, m.cycles_per_line, m.lines))
-    }
-
-    /// Model a beam counter at the cycle count: while its block is mapped I/O, `counter`
-    /// reads `cycles // cycles_per_line % lines` (low byte) and bit `high_bit` of `control`
-    /// its bit 8. Give every argument, or none to disable.
-    #[pyo3(signature = (counter=None, control=None, high_bit=None, cycles_per_line=None, lines=None))]
-    fn raster_model(
-        &self,
-        counter: Option<u16>,
-        control: Option<u16>,
-        high_bit: Option<u8>,
-        cycles_per_line: Option<u32>,
-        lines: Option<u32>,
-    ) -> PyResult<()> {
-        self.owner.check()?;
-        let model = match (counter, control, high_bit, cycles_per_line, lines) {
-            (None, None, None, None, None) => None,
-            (Some(counter), Some(control), Some(high_bit), Some(cpl), Some(lines))
-                if high_bit < 8 && cpl > 0 && lines > 0 =>
-            {
-                Some(Raster {
-                    counter,
-                    control,
-                    high_bit,
-                    cycles_per_line: cpl,
-                    lines,
-                })
-            }
-            _ => {
-                return Err(PyValueError::new_err(
-                    "raster_model takes all of counter, control, high_bit < 8, \
-                     cycles_per_line > 0 and lines > 0, or none",
-                ))
-            }
-        };
-        self.flat.set_raster(model);
-        Ok(())
-    }
-
-    /// Address of the most recent data LOAD by the CPU; None before the first.
-    #[getter]
-    fn last_load(&self) -> Option<u16> {
-        self.flat.last_load()
-    }
-
-    /// Call `cb(addr)` on each read of `addrs`; a non-None result substitutes the value.
-    fn subscribe_to_read(
-        &self,
-        py: Python<'_>,
-        addrs_: &Bound<'_, PyAny>,
-        cb: Bound<'_, PyAny>,
-    ) -> PyResult<()> {
-        self.subscribe(py, addrs(addrs_)?, cb, true)
-    }
-
-    /// Call `cb(addr, value)` on each write of `addrs`; a non-None result is stored instead.
-    fn subscribe_to_write(
-        &self,
-        py: Python<'_>,
-        addrs_: &Bound<'_, PyAny>,
-        cb: Bound<'_, PyAny>,
-    ) -> PyResult<()> {
-        self.subscribe(py, addrs(addrs_)?, cb, false)
-    }
-
-    /// Route the CPU's data LOAD/STORE (never fetch; stack only with ``stack=True``) per byte to callbacks.
-    ///
-    /// ``on_read(addr)`` after a load, ``on_write(addr, value)`` with the instruction's
-    /// value after a store. ``reads``/``writes`` limit them to those addresses
-    /// (default: all): an iterable of addresses and/or ``range`` objects, or a
-    /// ``range``; a unit-step ``range`` costs the same at any length. ``stack=True``
-    /// also reports the page-1 accesses of PHA/PHP/PLA/PLP. Replaces any previous observers; both None clears them.
-    #[pyo3(signature = (on_read=None, on_write=None, reads=None, writes=None, stack=false))]
-    fn observe_data_access(
-        &self,
-        py: Python<'_>,
-        on_read: Option<Py<PyAny>>,
-        on_write: Option<Py<PyAny>>,
-        reads: Option<&Bound<'_, PyAny>>,
-        writes: Option<&Bound<'_, PyAny>>,
-        stack: bool,
-    ) -> PyResult<()> {
-        self.owner.check()?;
-        let pick = |on: bool, set: Option<&Bound<'_, PyAny>>| match (on, set) {
-            (false, _) => Ok(Vec::new()),
-            (true, None) => Ok(vec![(0, 0x10000)]),
-            (true, Some(s)) => spans(s),
-        };
-        let (rs, ws) = (
-            pick(on_read.is_some(), reads)?,
-            pick(on_write.is_some(), writes)?,
-        );
-        self.flat.observe_stack(stack);
-        self.flat.observe_loads(rs);
-        self.flat.observe_stores(ws);
-        let s = self.subs(py);
-        let _old = (
-            std::mem::replace(&mut s.on_load, on_read),
-            std::mem::replace(&mut s.on_store, on_write),
-        );
-        Ok(())
-    }
-
-    /// A 16-byte digest of the RAM at ``spans`` (default all): addresses and/or ``range``
-    /// objects, or a ``range``, taken in order; equal RAM there gives an equal digest.
-    #[pyo3(signature = (spans_=None))]
-    fn digest<'py>(
-        &self,
-        py: Python<'py>,
-        spans_: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<Bound<'py, PyBytes>> {
-        self.owner.check()?;
-        let sp = spans_.map_or(Ok(vec![(0, 0x10000)]), spans)?;
-        Ok(PyBytes::new(py, &self.flat.digest(sp).to_le_bytes()))
-    }
-}
-
-impl Memory {
-    fn store(&self, start: u16, data: &[u8]) {
-        for (k, &b) in data.iter().enumerate() {
-            self.flat.set_ram(start.wrapping_add(k as u16), b);
-        }
-    }
-
-    fn subscribe(
-        &self,
-        py: Python<'_>,
-        addrs: Vec<u16>,
-        cb: Bound<'_, PyAny>,
-        read: bool,
-    ) -> PyResult<()> {
-        self.owner.check()?;
-        for a in addrs {
-            let mut seen = false;
-            for c in self.callbacks(py, a, read) {
-                if cb.eq(c.bind(py))? {
-                    seen = true;
-                    break;
-                }
-            }
-            if !seen {
-                let s = self.subs(py);
-                if read { &mut s.read } else { &mut s.write }
-                    .entry(a)
-                    .or_default()
-                    .push(cb.clone().unbind());
-            }
-            if read {
-                self.flat.watch_read(a, true);
-            } else {
-                self.flat.watch_write(a, true);
-            }
-        }
-        Ok(())
-    }
-}
-
-/// [`Hooks`] calling the Python callbacks; the first exception stops the run.
-struct PyHooks<'a> {
-    m: &'a Memory,
-    stop: Option<&'a AtomicBool>,
-    err: Option<PyErr>,
-}
-
-impl<'a> PyHooks<'a> {
-    fn new(m: &'a Memory, stop: Option<&'a AtomicBool>) -> Self {
-        PyHooks { m, stop, err: None }
-    }
-
-    fn fail(&mut self, e: PyErr) {
-        self.err.get_or_insert(e);
-        if let Some(s) = self.stop {
-            s.store(true, Ordering::Relaxed);
-        }
-    }
-
-    fn result(&mut self, py: Python<'_>, r: PyResult<Py<PyAny>>) -> Option<u8> {
-        match r.and_then(|r| r.extract::<Option<i64>>(py)) {
-            Ok(v) => v.map(|v| v as u8),
-            Err(e) => {
-                self.fail(e);
-                None
-            }
-        }
-    }
-}
-
-impl Hooks for PyHooks<'_> {
-    fn read_hit(&mut self, _mem: &FlatMemory, addr: u16, _access: Access) -> Option<u8> {
-        if self.err.is_some() {
-            return None;
-        }
-        Python::attach(|py| {
-            let mut out = None;
-            for cb in self.m.callbacks(py, addr, true) {
-                let r = cb.call1(py, (addr,));
-                if let Some(v) = self.result(py, r) {
-                    out = Some(v);
-                }
-                if self.err.is_some() {
-                    break;
-                }
-            }
-            out
-        })
-    }
-
-    fn write_hit(&mut self, _mem: &FlatMemory, addr: u16, v: u8, _access: Access) -> u8 {
-        if self.err.is_some() {
-            return v;
-        }
-        Python::attach(|py| {
-            let mut v = v;
-            for cb in self.m.callbacks(py, addr, false) {
-                let r = cb.call1(py, (addr, v));
-                if let Some(x) = self.result(py, r) {
-                    v = x;
-                }
-                if self.err.is_some() {
-                    break;
-                }
-            }
-            v
-        })
-    }
-
-    fn observe_load(&mut self, _mem: &FlatMemory, addr: u16) {
-        if self.err.is_none() {
-            Python::attach(|py| {
-                if let Some(cb) = self.m.subs(py).on_load.as_ref().map(|c| c.clone_ref(py)) {
-                    let r = cb.call1(py, (addr,)).map(|_| ());
-                    if let Err(e) = r {
-                        self.fail(e);
-                    }
-                }
-            })
-        }
-    }
-
-    fn observe_store(&mut self, _mem: &FlatMemory, addr: u16, v: u8) {
-        if self.err.is_none() {
-            Python::attach(|py| {
-                if let Some(cb) = self.m.subs(py).on_store.as_ref().map(|c| c.clone_ref(py)) {
-                    let r = cb.call1(py, (addr, v)).map(|_| ());
-                    if let Err(e) = r {
-                        self.fail(e);
-                    }
-                }
-            })
-        }
-    }
-}
-
-/// The memory bus plus where callbacks find the instruction-start registers.
-struct PyBus<'a, 'h> {
-    inner: FlatBus<'h, PyHooks<'a>>,
-    live: &'h AtomicPtr<Cpu>,
-}
-
-impl Bus for PyBus<'_, '_> {
-    #[inline(always)]
-    fn read(&mut self, addr: u16) -> u8 {
-        self.inner.read(addr)
-    }
-    #[inline(always)]
-    fn write(&mut self, addr: u16, v: u8) {
-        self.inner.write(addr, v)
-    }
-    #[inline(always)]
-    fn fetch(&mut self, addr: u16) -> u8 {
-        self.inner.fetch(addr)
-    }
-    #[inline(always)]
-    fn load(&mut self, addr: u16) -> u8 {
-        self.inner.load(addr)
-    }
-    #[inline(always)]
-    fn store(&mut self, addr: u16, v: u8) {
-        self.inner.store(addr, v)
-    }
-    #[inline(always)]
-    fn stack_read(&mut self, addr: u16) -> u8 {
-        self.inner.stack_read(addr)
-    }
-    #[inline(always)]
-    fn stack_write(&mut self, addr: u16, v: u8) {
-        self.inner.stack_write(addr, v)
-    }
-    #[inline(always)]
-    fn peek(&mut self, addr: u16) -> u8 {
-        self.inner.peek(addr)
-    }
-    #[inline(always)]
-    fn poke(&mut self, addr: u16, v: u8) {
-        self.inner.poke(addr, v)
-    }
-    #[inline(always)]
-    fn sync(&mut self, cpu: &Cpu) {
-        self.inner.sync(cpu);
-        self.live
-            .store(cpu as *const Cpu as *mut Cpu, Ordering::Relaxed);
-    }
-}
-
-/// `*const Core` the detached closure may carry (the claim keeps it exclusive).
-#[derive(Clone, Copy)]
-struct CorePtr(*const Core);
-// SAFETY: the pointee is Sync and outlives the detached run, which the caller joins.
-unsafe impl Send for CorePtr {}
-
-/// Native 6510 core over a :class:`NativeMemory` (wrapped by ``jennings.devices.mpu6502.MPU``).
-/// A core's per-instruction state, on cache lines of its own so cores in parallel
-/// threads never share one.
-#[repr(align(128))]
-struct Hot {
-    cpu: UnsafeCell<Cpu>,
-    /// The registers at the driver's start, read by callbacks before its first instruction.
-    snap: UnsafeCell<Cpu>,
-    /// While a driver runs: the instruction-start registers (`snap`, then `cpu`).
-    live: AtomicPtr<Cpu>,
-    stop: AtomicBool,
-}
-
-/// Native 6510 core over a :class:`NativeMemory` (wrapped by ``jennings.devices.mpu6502.MPU``).
-#[pyclass(module = "jennings._core", name = "Core", frozen)]
-pub struct Core {
-    hot: Box<Hot>,
-    mem: Py<Memory>,
-    irq_due: AtomicU64,
-    owner: Owner,
-}
-
-// SAFETY: as for `Memory`: GIL plus the `owner` claim serialise all access.
-unsafe impl Sync for Core {}
-
-impl Core {
-    /// Registers as Python may see them: the instruction-start snapshot while running.
-    fn regs(&self) -> PyResult<&Cpu> {
-        self.owner.check()?;
-        // SAFETY: while this thread runs a driver `live` is valid and unwritten (`Bus::sync`)
-        // whenever Python runs; else `cpu` is idle.
-        Ok(unsafe {
-            &*if self.owner.here() {
-                self.hot.live.load(Ordering::Relaxed)
-            } else {
-                self.hot.cpu.get()
-            }
-        })
-    }
-
-    #[allow(clippy::mut_from_ref)]
-    fn regs_mut(&self) -> PyResult<&mut Cpu> {
-        self.owner.check()?;
-        if self.owner.here() {
-            return Err(PyRuntimeError::new_err(
-                "registers are read-only while the core runs",
-            ));
-        }
-        // SAFETY: idle core, GIL held.
-        Ok(unsafe { &mut *self.hot.cpu.get() })
-    }
-
-    /// Run `f` on the claimed core and bus, detached from the interpreter if `detach`.
-    fn drive<R: Send>(
-        &self,
-        py: Python<'_>,
-        detach: bool,
-        f: impl FnOnce(&mut Cpu, &mut PyBus, &AtomicBool) -> R + Send,
-    ) -> PyResult<R> {
-        let mem = self.mem.get();
-        let _c = self.owner.claim()?;
-        let _m = mem.owner.claim()?;
-        self.hot.stop.store(false, Ordering::Relaxed);
-        let _scope = Entered::new(&self.hot.stop);
-        let me = CorePtr(self);
-        let run = move || {
-            let me = me;
-            // SAFETY: claimed above; the claim guards are dropped only after this returns.
-            let core = unsafe { &*me.0 };
-            let cpu = unsafe { &mut *core.hot.cpu.get() };
-            // SAFETY: claimed; `snap` is read only through `live` by this thread's callbacks.
-            unsafe {
-                *core.hot.snap.get() = cpu.clone();
-                core.hot.live.store(core.hot.snap.get(), Ordering::Relaxed);
-            }
-            let mem = core.mem.get();
-            let mut hooks = PyHooks::new(mem, Some(&core.hot.stop));
-            let r = {
-                let mut bus = PyBus {
-                    inner: mem.flat.bus(&mut hooks),
-                    live: &core.hot.live,
-                };
-                f(cpu, &mut bus, &core.hot.stop)
-            };
-            mem.flat.set_now(cpu.cycles);
-            (r, hooks.err)
-        };
-        let (r, err) = if detach { py.detach(run) } else { run() };
-        err.map_or(Ok(r), Err)
-    }
-}
-
-/// Bind `$b` to `$bus`, wrapped in [`Accesses::remapped`] when `$rm` is a remap, for `$body`.
 /// Bind `$b` to a [`RamBus`] on `$bus`'s memory when it is plain, else to `$bus`, for `$body`.
 macro_rules! on_ram {
     ($bus:ident, |$b:ident| $body:expr) => {
-        match RamBus::of($bus.inner.mem) {
+        match RamBus::of($bus.mem) {
             Some(mut r) => {
                 let $b = &mut r;
                 $body
@@ -835,21 +158,7 @@ macro_rules! on_ram {
     };
 }
 
-macro_rules! remapped {
-    ($bus:ident, $rm:expr, |$b:ident| $body:expr) => {
-        match $rm {
-            Some(r) => {
-                let mut w = Accesses::remapped($bus, r);
-                let $b = &mut w;
-                $body
-            }
-            None => {
-                let $b = $bus;
-                $body
-            }
-        }
-    };
-}
+
 
 /// The error of a driver that needs plain memory.
 fn plain() -> PyErr {
@@ -909,395 +218,91 @@ fn reason(s: Stop) -> &'static str {
     }
 }
 
-/// Columns of a [`Trace`] as little-endian byte strings: `(pc, cycles, [a, x, y, sp, p])`.
-type Columns<'py> = (
-    Bound<'py, PyBytes>,
-    Bound<'py, PyBytes>,
-    Option<[Bound<'py, PyBytes>; 5]>,
-);
 
-fn columns<'py>(py: Python<'py>, t: Trace) -> Columns<'py> {
-    let pc: Vec<u8> = t.pc.iter().flat_map(|v| v.to_le_bytes()).collect();
-    let cycles: Vec<u8> = t.cycles.iter().flat_map(|v| v.to_le_bytes()).collect();
-    let regs = t
-        .regs
-        .then(|| [&t.a, &t.x, &t.y, &t.sp, &t.p].map(|c| PyBytes::new(py, c)));
-    (PyBytes::new(py, &pc), PyBytes::new(py, &cycles), regs)
+
+/// The bus a [`Core`] drives on: its own memory, with no hooks.
+type CoreBus<'a> = FlatBus<'a, NoHooks>;
+
+/// Devices and the call schedule of a ``jennings.machine.Machine`` (``Machine(devices,
+/// period, entry)``), built in this extension.
+#[pyclass(module = "awhbitahl._native", name = "Machine", frozen)]
+pub struct PyMachine(Devices);
+
+impl Deref for PyMachine {
+    type Target = Devices;
+
+    fn deref(&self) -> &Devices {
+        &self.0
+    }
 }
 
-fn pc_set(
-    pcs: Option<&Bound<'_, PyAny>>,
-    ranges: Option<Vec<(u32, u32)>>,
-) -> PyResult<Option<AddrSet>> {
-    let mut set = pcs
-        .map(|p| addrs(p).map(|v| v.into_iter().collect::<AddrSet>()))
-        .transpose()?;
-    for (lo, hi) in ranges.unwrap_or_default() {
-        if lo > hi || hi > 0x10000 {
-            return Err(PyValueError::new_err(
-                "stop_ranges need 0 <= lo <= hi <= 0x10000",
-            ));
-        }
-        set.get_or_insert_with(AddrSet::default)
-            .insert_range(lo, hi);
+#[pymethods]
+impl PyMachine {
+    #[new]
+    fn new(devices: Vec<Bound<'_, PyAny>>, period: Vec<u64>, entry: u64) -> PyResult<Self> {
+        Devices::new(devices, period, entry).map(PyMachine)
     }
-    Ok(set)
+}
+
+/// The drivers over a jennings MPU: ``Core(mpu)``, ``mpu`` anything with ``save_state`` and
+/// ``load_state`` (``jennings.devices.mpu6502.NativeMPU``).
+#[pyclass(module = "awhbitahl._native", name = "Core", frozen)]
+pub struct Core {
+    mpu: Py<PyAny>,
+    stop: AtomicBool,
+}
+
+impl Core {
+    /// Run `f` on a copy of the MPU's core and memory, detached from the interpreter if
+    /// `detach`, and give the MPU the state it leaves.
+    fn drive<R: Send>(
+        &self,
+        py: Python<'_>,
+        detach: bool,
+        f: impl FnOnce(&mut Cpu, &mut CoreBus, &AtomicBool) -> R + Send,
+    ) -> PyResult<R> {
+        let mpu = self.mpu.bind(py);
+        let state: Vec<u8> = mpu.call_method0("save_state")?.extract()?;
+        if state.len() < CPU_STATE {
+            return Err(PyValueError::new_err("a core state cut short"));
+        }
+        let mut cpu = Cpu::new();
+        cpu.load_state(&state[..CPU_STATE])
+            .map_err(PyValueError::new_err)?;
+        let mem = FlatMemory::new();
+        mem.load_state(&state[CPU_STATE..])
+            .map_err(PyValueError::new_err)?;
+        self.stop.store(false, Ordering::Relaxed);
+        let _scope = Entered::new(&self.stop);
+        let stop = &self.stop;
+        let run = move || {
+            let r = f(&mut cpu, &mut mem.bus(&mut NoHooks), stop);
+            mem.set_now(cpu.cycles);
+            let mut out = cpu.save_state();
+            out.extend(mem.save_state());
+            (r, out)
+        };
+        let (r, out) = if detach { py.detach(run) } else { run() };
+        mpu.call_method1("load_state", (PyBytes::new(py, &out),))?;
+        Ok(r)
+    }
 }
 
 #[pymethods]
 impl Core {
     #[new]
-    fn new(mem: Py<Memory>) -> Self {
+    fn new(mpu: Py<PyAny>) -> Self {
         Core {
-            hot: Box::new(Hot {
-                cpu: UnsafeCell::new(Cpu::new()),
-                snap: UnsafeCell::new(Cpu::new()),
-                live: AtomicPtr::new(std::ptr::null_mut()),
-                stop: AtomicBool::new(false),
-            }),
-            mem,
-            irq_due: AtomicU64::new(NO_IRQ),
-            owner: Owner::default(),
+            mpu,
+            stop: AtomicBool::new(false),
         }
     }
 
-    /// Cycle count at which `run_until(irq_period=...)` takes its next IRQ; None to restart.
-    #[getter]
-    fn get_irq_due(&self) -> Option<u64> {
-        Some(self.irq_due.load(Ordering::Relaxed)).filter(|&d| d != NO_IRQ)
+    /// Ask a running drive to stop.
+    fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
     }
 
-    #[setter]
-    fn set_irq_due(&self, v: Option<u64>) -> PyResult<()> {
-        self.owner.check()?;
-        self.irq_due.store(v.unwrap_or(NO_IRQ), Ordering::Relaxed);
-        Ok(())
-    }
-
-    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        visit.call(&self.mem)
-    }
-
-    #[getter]
-    fn memory(&self, py: Python<'_>) -> Py<Memory> {
-        self.mem.clone_ref(py)
-    }
-
-    #[getter]
-    fn get_a(&self) -> PyResult<u8> {
-        Ok(self.regs()?.a)
-    }
-
-    #[setter]
-    fn set_a(&self, v: i64) -> PyResult<()> {
-        self.regs_mut()?.a = v as u8;
-        Ok(())
-    }
-
-    #[getter]
-    fn get_x(&self) -> PyResult<u8> {
-        Ok(self.regs()?.x)
-    }
-
-    #[setter]
-    fn set_x(&self, v: i64) -> PyResult<()> {
-        self.regs_mut()?.x = v as u8;
-        Ok(())
-    }
-
-    #[getter]
-    fn get_y(&self) -> PyResult<u8> {
-        Ok(self.regs()?.y)
-    }
-
-    #[setter]
-    fn set_y(&self, v: i64) -> PyResult<()> {
-        self.regs_mut()?.y = v as u8;
-        Ok(())
-    }
-
-    #[getter]
-    fn get_sp(&self) -> PyResult<u8> {
-        Ok(self.regs()?.sp)
-    }
-
-    #[setter]
-    fn set_sp(&self, v: i64) -> PyResult<()> {
-        self.regs_mut()?.sp = v as u8;
-        Ok(())
-    }
-
-    #[getter]
-    fn get_p(&self) -> PyResult<u8> {
-        Ok(self.regs()?.p())
-    }
-
-    #[setter]
-    fn set_p(&self, v: i64) -> PyResult<()> {
-        self.regs_mut()?.set_p(v as u8);
-        Ok(())
-    }
-
-    #[getter]
-    fn get_pc(&self) -> PyResult<u16> {
-        Ok(self.regs()?.pc)
-    }
-
-    #[setter]
-    fn set_pc(&self, v: i64) -> PyResult<()> {
-        self.regs_mut()?.pc = v as u16;
-        Ok(())
-    }
-
-    #[getter]
-    fn get_cycles(&self) -> PyResult<u64> {
-        Ok(self.regs()?.cycles)
-    }
-
-    #[setter]
-    fn set_cycles(&self, v: u64) -> PyResult<()> {
-        self.regs_mut()?.cycles = v;
-        self.mem.get().flat.set_now(v);
-        Ok(())
-    }
-
-    /// Instructions executed since reset; a callback sees the count before its instruction.
-    #[getter]
-    fn get_steps(&self) -> PyResult<u64> {
-        Ok(self.regs()?.steps)
-    }
-
-    #[setter]
-    fn set_steps(&self, v: u64) -> PyResult<()> {
-        self.regs_mut()?.steps = v;
-        Ok(())
-    }
-
-    #[getter]
-    fn get_jammed(&self) -> PyResult<bool> {
-        Ok(self.regs()?.jammed)
-    }
-
-    #[setter]
-    fn set_jammed(&self, v: bool) -> PyResult<()> {
-        self.regs_mut()?.jammed = v;
-        Ok(())
-    }
-
-    /// Set by a watch callback to end the current run at the next instruction boundary.
-    #[getter]
-    fn get_stop(&self) -> bool {
-        self.hot.stop.load(Ordering::Relaxed)
-    }
-
-    #[setter]
-    fn set_stop(&self, v: bool) {
-        self.hot.stop.store(v, Ordering::Relaxed)
-    }
-
-    /// Execute one instruction; cycles taken.
-    fn step(&self, py: Python<'_>) -> PyResult<u32> {
-        self.drive(py, false, |cpu, bus, _| cpu.step(bus))
-    }
-
-    /// Clear registers and cycles; PC from `pc`, else the reset vector.
-    #[pyo3(signature = (pc=None))]
-    fn reset(&self, py: Python<'_>, pc: Option<u16>) -> PyResult<()> {
-        self.drive(py, false, |cpu, bus, _| cpu.reset(bus, pc))
-    }
-
-    /// Take an IRQ unless I is set; cycles taken.
-    fn irq(&self, py: Python<'_>) -> PyResult<u32> {
-        self.drive(py, false, |cpu, bus, _| cpu.irq(bus))
-    }
-
-    /// Take an NMI; cycles taken.
-    fn nmi(&self, py: Python<'_>) -> PyResult<u32> {
-        self.drive(py, false, |cpu, bus, _| cpu.nmi(bus))
-    }
-
-    /// Run with the GIL released until a condition holds; the reason as a string.
-    ///
-    /// `irq_period` takes an IRQ (dropped if masked) after the instruction that
-    /// reaches `irq_due`, which then advances by the period and persists across runs.
-    #[pyo3(signature = (max_cycles=None, stop_pcs=None, sp_above=None, stop_on_jam=true, irq_period=None, trace=None, stop_ranges=None, stop_on_idle=false, stop_on_irq=false, remap=None))]
-    #[allow(clippy::too_many_arguments)]
-    fn run_until<'py>(
-        &self,
-        py: Python<'py>,
-        max_cycles: Option<u64>,
-        stop_pcs: Option<&Bound<'_, PyAny>>,
-        sp_above: Option<i32>,
-        stop_on_jam: bool,
-        irq_period: Option<u64>,
-        trace: Option<bool>,
-        stop_ranges: Option<Vec<(u32, u32)>>,
-        stop_on_idle: bool,
-        stop_on_irq: bool,
-        remap: Option<&Bound<'py, PyRemap>>,
-    ) -> PyResult<(&'static str, Option<Columns<'py>>)> {
-        if irq_period == Some(0) {
-            return Err(PyValueError::new_err("irq_period must be positive"));
-        }
-        let pcs = pc_set(stop_pcs, stop_ranges)?;
-        let due = &self.irq_due;
-        let mut tr = trace.map(Trace::new);
-        let rm = remap.map(|r| &r.get().0);
-        let r = self.drive(py, true, |cpu, bus, stop| {
-            let irq = irq_period.map(|period| Periodic {
-                period,
-                due: match due.load(Ordering::Relaxed) {
-                    NO_IRQ => cpu.cycles + period,
-                    d => d,
-                },
-            });
-            let mut until = Until {
-                sp_above,
-                max_cycles,
-                stop_pcs: pcs.as_ref(),
-                stop_on_jam,
-                stop_on_idle,
-                stop_on_irq,
-                irq,
-                trace: tr.as_mut(),
-            };
-            let r = remapped!(bus, rm, |b| run_until(cpu, b, &mut until, || {
-                stop.load(Ordering::Relaxed) && stop.swap(false, Ordering::Relaxed)
-            }));
-            if let Some(p) = until.irq {
-                due.store(p.due, Ordering::Relaxed);
-            }
-            reason(r)
-        })?;
-        Ok((r, tr.map(|t| columns(py, t))))
-    }
-
-    /// `vagrant_moses.cpu.run_to_rts`: call `pc` with `A = acc` until its RTS or the cap,
-    /// `remap`'s instructions' accesses redirected.
-    #[pyo3(signature = (pc, acc, max_cycles, remap=None))]
-    fn run_to_rts<'py>(
-        &self,
-        py: Python<'py>,
-        pc: u16,
-        acc: i64,
-        max_cycles: u64,
-        remap: Option<&Bound<'py, PyRemap>>,
-    ) -> PyResult<()> {
-        let rm = remap.map(|r| &r.get().0);
-        self.drive(py, true, move |cpu, bus, stop| {
-            remapped!(bus, rm, |b| run_to_rts(
-                cpu,
-                b,
-                pc,
-                acc as u8,
-                None,
-                max_cycles,
-                None,
-                || stop.load(Ordering::Relaxed) && stop.swap(false, Ordering::Relaxed)
-            ));
-        })
-    }
-
-    /// As `run_to_rts`, recording one row per executed instruction (`regs`: A/X/Y/SP/P after it).
-    fn run_to_rts_traced<'py>(
-        &self,
-        py: Python<'py>,
-        pc: u16,
-        acc: i64,
-        max_cycles: u64,
-        regs: bool,
-    ) -> PyResult<Columns<'py>> {
-        let mut tr = Trace::new(regs);
-        self.drive(py, true, |cpu, bus, stop| {
-            run_to_rts(
-                cpu,
-                bus,
-                pc,
-                acc as u8,
-                None,
-                max_cycles,
-                Some(&mut tr),
-                || stop.load(Ordering::Relaxed) && stop.swap(false, Ordering::Relaxed),
-            );
-        })?;
-        Ok(columns(py, tr))
-    }
-
-    /// As `run_to_rts_traced`, also returning every data access as a little-endian uint64
-    /// `pc << 17 | write << 16 | addr` (`pc` the instruction's start), `remap`'s
-    /// instructions' accesses redirected; with `bases` also each access's base
-    /// (`jennings_core::Base`) as a little-endian uint16, else None.
-    #[pyo3(signature = (pc, acc, max_cycles, remap=None, bases=false, machine=None))]
-    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-    fn run_to_rts_accesses<'py>(
-        &self,
-        py: Python<'py>,
-        pc: u16,
-        acc: i64,
-        max_cycles: u64,
-        remap: Option<&Bound<'py, PyRemap>>,
-        bases: bool,
-        machine: Option<&Bound<'py, PyMachine>>,
-    ) -> PyResult<(
-        Bound<'py, PyBytes>,
-        Bound<'py, PyBytes>,
-        Bound<'py, PyBytes>,
-        Option<Bound<'py, PyBytes>>,
-    )> {
-        let mut tr = Trace::new(false);
-        let rm = remap.map(|r| &r.get().0);
-        let mut mach = machine.map(|m| m.get().fresh()).transpose()?;
-        let got = self.drive(py, true, |cpu, bus, stop| {
-            let stopped = || stop.load(Ordering::Relaxed) && stop.swap(false, Ordering::Relaxed);
-            macro_rules! go {
-                ($b:expr) => {{
-                    let mut acc_bus = if bases {
-                        Accesses::with_bases($b, rm)
-                    } else {
-                        Accesses::new($b, rm)
-                    };
-                    let tr = Some(&mut tr);
-                    run_to_rts(
-                        cpu,
-                        &mut acc_bus,
-                        pc,
-                        acc as u8,
-                        None,
-                        max_cycles,
-                        tr,
-                        stopped,
-                    );
-                    (acc_bus.log, acc_bus.bases)
-                }};
-            }
-            match mach.as_mut() {
-                Some(m) => {
-                    let mut ram = RamBus::of(bus.inner.mem)?;
-                    let mut dev = DevBus::new(&mut ram, m);
-                    Some(go!(&mut dev))
-                }
-                None => Some(go!(bus)),
-            }
-        })?;
-        if let Some(m) = machine {
-            m.get().failed()?;
-            if mach.as_ref().is_some_and(|f| f.refused) {
-                return Err(PyValueError::new_err(
-                    "a device wrote memory in leave without JN_WRITES_MEMORY",
-                ));
-            }
-        }
-        let (log, based) = got.ok_or_else(plain)?;
-        let (pcs, cycles, _) = columns(py, tr);
-        let bytes: Vec<u8> = log.iter().flat_map(|v| v.to_le_bytes()).collect();
-        let based: Vec<u8> = based.iter().flat_map(|v| v.to_le_bytes()).collect();
-        Ok((
-            pcs,
-            cycles,
-            PyBytes::new(py, &bytes),
-            bases.then(|| PyBytes::new(py, &based)),
-        ))
-    }
 
     /// `calls` calls of `pc` with `acc`, each as `run_to_rts` whatever ends it, and each
     /// fetch by an executed instruction of a cell of `mask` (64 KiB of 0/1) as an opcode or
@@ -1591,7 +596,7 @@ impl Core {
         let rm = remap.map(|r| &r.get().0);
         let mut mach = machine.map(|m| m.get().fresh()).transpose()?;
         let o = self.drive(py, true, |cpu, bus, stop| {
-            let flat = bus.inner.mem;
+            let flat = bus.mem;
             if let Some(m) = mach.as_mut() {
                 let mut ram = RamBus::of(flat)?;
                 let mut dev = DevBus::new(&mut ram, m);
@@ -1711,7 +716,7 @@ impl Core {
             return Err(PyValueError::new_err("a fibre is refused with a machine"));
         }
         let got = self.drive(py, true, |cpu, bus, stop| {
-            let mut ram = RamBus::of(bus.inner.mem)?;
+            let mut ram = RamBus::of(bus.mem)?;
             let (ram, acc) = (&mut ram, acc as u8);
             let stopped = || stop.load(Ordering::Relaxed) && stop.swap(false, Ordering::Relaxed);
             if let Some(m) = mach.as_mut() {
@@ -2091,34 +1096,6 @@ impl Core {
             cen.restore(class, cpu, |a, v| bus.poke(a, v))
         })
     }
-
-    /// `pysidtracker.emu.run_to_rts_until`: as `run_to_rts`, True on entering `pcs`.
-    #[pyo3(signature = (pc, acc, pcs, max_cycles, remap=None))]
-    fn run_to_rts_until<'py>(
-        &self,
-        py: Python<'py>,
-        pc: u16,
-        acc: i64,
-        pcs: &Bound<'_, PyAny>,
-        max_cycles: u64,
-        remap: Option<&Bound<'py, PyRemap>>,
-    ) -> PyResult<bool> {
-        let set = pc_set(Some(pcs), None)?;
-        let rm = remap.map(|r| &r.get().0);
-        self.drive(py, true, move |cpu, bus, stop| {
-            let r = remapped!(bus, rm, |b| run_to_rts(
-                cpu,
-                b,
-                pc,
-                acc as u8,
-                set.as_ref(),
-                max_cycles,
-                None,
-                || stop.load(Ordering::Relaxed) && stop.swap(false, Ordering::Relaxed)
-            ));
-            r == Stop::Pc
-        })
-    }
 }
 
 /// Per-instruction address redirection for the drivers (`jennings_core::Remap`).
@@ -2127,7 +1104,7 @@ impl Core {
 /// -1 accessed as it is, -2 reads 0, else the address the read takes its byte from; a
 /// redirected write stores nothing. The page-zero pointer bytes of an instruction whose
 /// opcode is in ``pointer_opcodes`` (``(zp,X)``: indexed by X) are accessed as they are.
-#[pyclass(module = "jennings._core", name = "Remap", frozen)]
+#[pyclass(module = "awhbitahl._native", name = "Remap", frozen)]
 pub struct PyRemap(Remap);
 
 #[pymethods]
@@ -2174,7 +1151,7 @@ fn locations(cells: Vec<u32>) -> PyResult<Vec<u32>> {
 /// by data alone, a load's value apart from its address, a data load of a constant at ``pc``
 /// as ``CONST + pc``; ``bits`` tracks which bits of each source each bit depends on
 /// (``Learn::with_bits``).
-#[pyclass(module = "jennings._core", name = "Learner")]
+#[pyclass(module = "awhbitahl._native", name = "Learner")]
 pub struct PyLearner(Learn);
 
 #[pymethods]
@@ -2258,7 +1235,7 @@ impl PyLearner {
 /// (`jennings_core::Check`): ``volatile`` the addresses that hold no state, calls after the
 /// first ``lead`` cut at ``cuts``, at most ``budget`` runs made again; ``returns`` keeps X, Y
 /// and the flags held otherwise at a return apart (`Check::returns`).
-#[pyclass(module = "jennings._core", name = "Inputs")]
+#[pyclass(module = "awhbitahl._native", name = "Inputs")]
 pub struct PyInputs(Check);
 
 #[pymethods]
@@ -2316,7 +1293,7 @@ impl PyInputs {
     }
 }
 
-#[pyclass(module = "jennings._core", name = "Census")]
+#[pyclass(module = "awhbitahl._native", name = "Census")]
 pub struct PyCensus(Census);
 
 #[pymethods]
@@ -2384,7 +1361,7 @@ impl PyCensus {
 
 /// ``Digraph(n, src, dst)``: the graph of the edges ``src[i] -> dst[i]`` over nodes
 /// ``0..n``, condensed to its strongly connected components, numbered sinks first.
-#[pyclass(module = "jennings._core", name = "Digraph", frozen)]
+#[pyclass(module = "awhbitahl._native", name = "Digraph", frozen)]
 pub struct PyDigraph(Graph);
 
 #[pymethods]
@@ -2447,7 +1424,7 @@ impl PyDigraph {
 
 /// A cancellation scope for threads: each thread that `enter`s it has every drive it runs
 /// asked to stop once `cancel` is called (from any thread), until it `leave`s.
-#[pyclass(module = "jennings._core", name = "Cancel", frozen)]
+#[pyclass(module = "awhbitahl._native", name = "Cancel", frozen)]
 pub struct PyCancel(Arc<Scope>);
 
 #[pymethods]
@@ -2489,7 +1466,7 @@ impl PyCancel {
 /// of the 64 KiB `mask` from the 64 KiB `held`, read by `length` and `addressing` as
 /// `Core.fetch_calls` reads them, and with `pairs` the pairs placed as `Core.slot_calls`
 /// places them.
-#[pyclass(module = "jennings._core", name = "Valued")]
+#[pyclass(module = "awhbitahl._native", name = "Valued")]
 pub struct PyValued(Valued);
 
 #[pymethods]
@@ -2590,7 +1567,7 @@ impl PyValued {
 
 /// The values the bytes of `mask` (0/1 per address) hold over calls (`jennings_core::Stored`):
 /// each byte's value in `start` (a byte per address) and every value `Core.stored_calls` writes.
-#[pyclass(module = "jennings._core", name = "Stored")]
+#[pyclass(module = "awhbitahl._native", name = "Stored")]
 pub struct PyStored(Stored);
 
 #[pymethods]
@@ -2748,7 +1725,7 @@ fn follow_units<'py>(
         };
         follow_all(&routine, &cycle, &units, (chain, runs), memo)
     });
-    let sorted = |s: jennings_core::kept::Events| {
+    let sorted = |s: awhbitahl_core::kept::Events| {
         let mut v: Vec<u64> = s.into_iter().collect();
         v.sort_unstable();
         v.iter().flat_map(|k| k.to_le_bytes()).collect::<Vec<u8>>()
@@ -2768,10 +1745,11 @@ fn follow_units<'py>(
         .collect())
 }
 
+
 #[pymodule]
-fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<Memory>()?;
+fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Core>()?;
+    m.add_class::<PyMachine>()?;
     m.add_class::<PyRemap>()?;
     m.add_class::<PyLearner>()?;
     m.add_class::<PyCensus>()?;
@@ -2780,8 +1758,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyStored>()?;
     m.add_class::<PyInputs>()?;
     m.add_class::<PyDigraph>()?;
-    m.add_class::<PyMachine>()?;
-    m.add_class::<machine::PyMem>()?;
     m.add_function(wrap_pyfunction!(periods_of, m)?)?;
     m.add_function(wrap_pyfunction!(follow_units, m)?)?;
     m.add("REG", REG)?;

@@ -1,14 +1,14 @@
-"""The parts of jennings.coverage.segments that read a trace and need no native core."""
+"""The parts of awhbitahl.segments that read a trace and need no native core."""
 
 import numpy as np
 import pytest
 
-from jennings.coverage import segments as S
-from jennings.devices.mpu6502 import MAX_FORKS, MAX_SEGMENTS
+from awhbitahl import segments as S
+from awhbitahl.native import MAX_FORKS, MAX_SEGMENTS
 
 
 def trace(feed=(), stores=(), **kw):
-    """A :class:`~jennings.coverage.segments.Trace` of two segments, ten calls."""
+    """A :class:`~awhbitahl.segments.Trace` of two segments, ten calls."""
     held = {
         "lead": 0,
         "calls": 10,

@@ -10,14 +10,14 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
-use crate::access::{Accesses, Remap};
-use crate::bus::Bus;
+use jennings_core::access::{Accesses, Remap};
+use jennings_core::bus::Bus;
 use crate::census::{Census, Classes};
-use crate::cpu::Cpu;
-use crate::flat::{Digest, FlatMemory};
+use jennings_core::cpu::Cpu;
+use jennings_core::flat::{Digest, FlatMemory};
 use crate::flow::{Kind, FLOW};
 use crate::orbit::Keys;
-use crate::run::{run_to_rts, AddrSet, Stop};
+use jennings_core::run::{run_to_rts, AddrSet, Stop};
 use di_sem::{BitRule, NO_GATE, OR_GATE};
 
 /// The location of `PcodeVM` register `i` is `REG + i` (A 0, X 1, Y 2, SP 3, C 8 ... N 14).
@@ -1286,7 +1286,7 @@ impl Learn {
 pub(crate) trait Observer {
     /// Whether an instruction has started (accesses before the first are not noted).
     fn active(&self) -> bool;
-    /// An access of `kind` of `addr` reaching `c`: an address, [`crate::ZERO`] or
+    /// An access of `kind` of `addr` reaching `c`: an address, [`jennings_core::ZERO`] or
     /// [`SUPPRESSED`].
     fn note(&mut self, kind: u8, addr: u16, c: i32);
     /// The instruction at `pc` with opcode `op` starts.
@@ -1382,7 +1382,7 @@ impl<B: Bus, O: Observer> Observed<'_, '_, B, O> {
 }
 
 impl<B: Bus, O: Observer> Bus for Observed<'_, '_, B, O> {
-    crate::forward_devices!(B, inner);
+    jennings_core::forward_devices!(B, inner);
 
     #[inline(always)]
     fn read(&mut self, addr: u16) -> u8 {

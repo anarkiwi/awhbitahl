@@ -1,4 +1,4 @@
-"""The native orbit (``deity_informant.orbit``) against a per-access Python oracle: the same
+"""The native orbit (``awhbitahl.orbit``) against a per-access Python oracle: the same
 frames, addresses and successors on programs that index past tables, store through and read
 via page-zero pointers, modify in place and read devices, under random overrun sites."""
 
@@ -11,8 +11,9 @@ from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NATIVE, NativeMemory
 from jennings.opcodes import OPCODES
 
-import wholeprog_progs as W
-from deity_informant import masks, orbit
+import progs as W
+from cloudchaymber import masks
+from awhbitahl import orbit
 
 pytestmark = pytest.mark.skipif(not NATIVE, reason="needs jennings' native core")
 
@@ -72,7 +73,7 @@ HOME = 0x0002
 
 
 def reference(image, pc, volatile, limit, sites=(), max_cycles=10_000_000):
-    """:func:`deity_informant.orbit.orbit` as a Python callback on every data access, a
+    """:func:`awhbitahl.orbit.orbit` as a Python callback on every data access, a
     blake2b digest of memory per call and Python subscriptions for the sites' rule."""
     mem = NativeMemory(bytes(image))
     mpu = NativeMPU(memory=mem)

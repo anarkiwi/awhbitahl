@@ -11,7 +11,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from jennings.coverage import segments as S
+from awhbitahl import segments as S
 from jennings.disassembler import Disassembler
 from jennings.devices.mpu6502 import MPU
 

@@ -20,11 +20,11 @@
 //! bytes the call's own run reads before writing them in the steps those runs took; a window
 //! of a read alike an earlier one in those is not made again ([`Checked::alike`]).
 
-use crate::access::{Accesses, Remap, ZERO};
-use crate::bus::Bus;
-use crate::cpu::Cpu;
+use jennings_core::access::{Accesses, Remap, ZERO};
+use jennings_core::bus::Bus;
+use jennings_core::cpu::Cpu;
 use crate::memo::{reg_use, regs};
-use crate::run::{returned, AddrSet, Stop};
+use jennings_core::run::{returned, AddrSet, Stop};
 use crate::taint::{ended, FxMap, FxSet, REG};
 
 /// The windows kept to tell a window alike an earlier one, at most.
@@ -469,7 +469,7 @@ impl Check {
         self
     }
 
-    /// Run `calls` more calls of `pc` with `A = acc` (each as [`crate::run_to_rts`], `remap`
+    /// Run `calls` more calls of `pc` with `A = acc` (each as [`jennings_core::run_to_rts`], `remap`
     /// applied) from `cpu` and `bus`: [`Stop::Sp`] unless the last ended otherwise.
     #[allow(clippy::too_many_arguments)]
     pub fn run<B: Bus>(

@@ -1,12 +1,12 @@
-"""The parts of jennings.memo.flow that need no native core."""
+"""The parts of awhbitahl.memo.flow that need no native core."""
 
 import types
 
 import numpy as np
 import pytest
 
-from jennings import kept, memo
-from jennings.devices.mpu6502 import REG
+from awhbitahl import kept, memo
+from awhbitahl.native import REG
 from jennings.memory import NATIVE
 
 #: Tests whose graphs are condensed by the native core.

@@ -1,4 +1,4 @@
-"""The parts of jennings.coverage.components that need no native core."""
+"""The parts of awhbitahl.components that need no native core."""
 
 import random
 import sys
@@ -10,9 +10,9 @@ import numpy as np
 import pytest
 
 from helpers import IO
-from jennings.coverage import components as C
-from jennings.coverage import counters
-from jennings.devices.mpu6502 import CONST, REG, Digraph
+from awhbitahl import components as C
+from awhbitahl import counters
+from awhbitahl.native import CONST, REG, Digraph
 from jennings.memory import NATIVE
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))

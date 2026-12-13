@@ -4,9 +4,9 @@
 //! read the fibre; what a segment does is learned from one ordinary call (`docs/memo.md`).
 
 use super::{regs, set_regs, Memo, MemoStats, Over, Run, Tuning, SP};
-use crate::bus::Bus;
-use crate::cpu::Cpu;
-use crate::run::Stop;
+use jennings_core::bus::Bus;
+use jennings_core::cpu::Cpu;
+use jennings_core::run::Stop;
 use crate::taint::{FxMap, REG};
 
 /// A and the flags.
@@ -1453,7 +1453,7 @@ mod tests {
     use super::super::{memo_orbit_tuned, Grain};
     use super::*;
     use crate::orbit::{End, Orbit};
-    use crate::run::AddrSet;
+    use jennings_core::run::AddrSet;
 
     /// $1000 JSR fast ; JSR slow ; JSR other ; JSR tail ; RTS ; fast as in [`RAMP`] but
     /// STA $2000 ; RTS ; slow INC $11 ; LDA $11 ; AND #7 ; STA $11 ; STA $2001 ; STA $2000 ;

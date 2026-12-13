@@ -1,4 +1,4 @@
-"""Compare jennings.coverage.facts.certify with a reference copy of its module, per input.
+"""Compare awhbitahl.facts.certify with a reference copy of its module, per input.
 
     python tools/facts_compare.py REF.py INPUT.pkl... [--also REF2.py]... [--jobs N] [--side S]
         [--dump DIR] [--against DIR] [--timeout S] [--whole] [--memo-limit N]
@@ -25,7 +25,7 @@ from pathlib import Path
 
 from tqdm import tqdm
 
-from jennings.coverage import facts as F
+from awhbitahl import facts as F
 
 #: The threads each worker's numerical libraries may use.
 THREADS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "RAYON_NUM_THREADS")

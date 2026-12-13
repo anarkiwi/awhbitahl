@@ -1,4 +1,4 @@
-"""jennings.coverage.inputs: loads of inputs made again with every other byte, by both routes."""
+"""awhbitahl.inputs: loads of inputs made again with every other byte, by both routes."""
 
 import dataclasses
 import json
@@ -10,10 +10,10 @@ import pytest
 import test_components as T
 import test_driven as TD
 from helpers import IO
-from jennings.coverage import certificate as V
-from jennings.coverage import components as C
-from jennings.coverage import inputs as I
-from jennings.coverage import segments as S
+from awhbitahl import certificate as V
+from awhbitahl import components as C
+from awhbitahl import inputs as I
+from awhbitahl import segments as S
 from jennings.memory import NATIVE
 
 native = pytest.mark.skipif(not NATIVE, reason="native core not built")

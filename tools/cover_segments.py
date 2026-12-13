@@ -1,7 +1,7 @@
 """Cut the calls of an entry into segments and print what each runs on, from RAM dumps.
 
 Each ``STATE`` is the whole RAM as the entry is first called from. Per state: the cuts
-(``--cut`` or those :func:`jennings.coverage.segments.propose` finds), then a Markdown row per
+(``--cut`` or those :func:`awhbitahl.segments.propose` finds), then a Markdown row per
 segment with its start, the segments it depends on, its state and where that state repeats.
 """
 
@@ -11,8 +11,8 @@ import argparse
 import sys
 import time
 
-from jennings.coverage import components as C
-from jennings.coverage import segments as S
+from awhbitahl import components as C
+from awhbitahl import segments as S
 
 
 def _hex(text):

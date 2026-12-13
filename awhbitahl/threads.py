@@ -1,14 +1,14 @@
-"""Native drives on threads, stopped together (:class:`~jennings.devices.mpu6502.Cancel`)."""
+"""Native drives on threads, stopped together (:class:`~awhbitahl.native.Cancel`)."""
 
 from concurrent.futures import ThreadPoolExecutor
 
-from jennings.devices.mpu6502 import Cancel
+from awhbitahl.native import Cancel
 
 
 def _beside(first, second):
     """``(first(), None)`` where that is not None, else ``(None, second())``: ``second`` runs
     on a thread of its own meanwhile, its native drives stopped once ``first`` gives a result
-    (:class:`~jennings.devices.mpu6502.Cancel`)."""
+    (:class:`~awhbitahl.native.Cancel`)."""
     scope = Cancel()
 
     def scoped():

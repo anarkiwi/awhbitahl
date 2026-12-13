@@ -1,4 +1,4 @@
-"""jennings.coverage.driven: state the rest does not follow, set apart by runs made again."""
+"""awhbitahl.driven: state the rest does not follow, set apart by runs made again."""
 
 import dataclasses
 import json
@@ -9,10 +9,10 @@ import numpy as np
 import pytest
 
 import test_components as T
-from jennings.coverage import certificate as V
-from jennings.coverage import components as C
-from jennings.coverage import driven as D
-from jennings.coverage import segments as S
+from awhbitahl import certificate as V
+from awhbitahl import components as C
+from awhbitahl import driven as D
+from awhbitahl import segments as S
 from jennings.memory import NATIVE
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))

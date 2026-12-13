@@ -15,7 +15,8 @@ from tqdm import tqdm
 
 from jennings.coverage.cfg import control_dependence
 from jennings.dataflow import REGISTERS
-from jennings.devices.mpu6502 import CONST, REG, Census, Digraph, Learner, NativeMPU, periods_of
+from jennings.devices.mpu6502 import NativeMPU
+from awhbitahl.native import CONST, Census, Digraph, Learner, MPU, REG, mpu_of, periods_of
 from jennings.memory import NativeMemory
 
 __all__ = [
@@ -160,13 +161,14 @@ class Flows:
 
 
 def machine(state):
-    """A :class:`NativeMPU` on a flat copy of ``state``: a :class:`NativeMPU` (RAM and
+    """An :class:`~awhbitahl.native.MPU` on a flat copy of ``state``: an MPU (RAM and
     registers) or 64 KiB of RAM (bytes-like or :class:`NativeMemory`)."""
-    ram = bytes(state.memory if isinstance(state, NativeMPU) else state)
+    mpu = isinstance(state, (NativeMPU, MPU))
+    ram = bytes(state.memory if mpu else state)
     if len(ram) != 0x10000:
         raise ValueError("state holds 64 KiB of RAM")
-    m = NativeMPU(memory=NativeMemory(ram))
-    if isinstance(state, NativeMPU):
+    m = mpu_of(NativeMemory(ram))
+    if mpu:
         m.a, m.x, m.y, m.sp, m.p = state.a, state.x, state.y, state.sp, state.p
     return m
 
@@ -309,7 +311,7 @@ def edge_pairs(keys):
 
 
 def census(state, pc, calls, cells=(), *, acc=0, max_cycles=MAX_CYCLES, remap=None):
-    """A :class:`~jennings.devices.mpu6502.Census` of ``calls`` calls of ``pc`` with ``A = acc``
+    """A :class:`~awhbitahl.native.Census` of ``calls`` calls of ``pc`` with ``A = acc``
     from ``state`` (see :func:`machine`), ``remap`` applied, ``cells`` recorded at each entry."""
     return Calls(state, pc, cells, acc=acc, max_cycles=max_cycles, remap=remap).run(calls).census
 
@@ -385,7 +387,7 @@ class Calls:
             n = min(2 * self.calls, limit + 1)
 
     def seen(self, name, calls):
-        """``(items, at)``: the items of :meth:`~jennings.devices.mpu6502.Census.firsts`
+        """``(items, at)``: the items of :meth:`~awhbitahl.native.Census.firsts`
         ``name`` first seen in the first ``calls`` calls, in order of first sight, and the call
         each was first seen in."""
         items, at = self.census.firsts()[name]
@@ -396,7 +398,7 @@ class Calls:
 
     def fork(self, calls, remap):
         """These calls' first ``calls``, run on under ``remap``: ``calls`` ends them or is a
-        class's first (:meth:`~jennings.devices.mpu6502.Census.prefix`), and the calls before
+        class's first (:meth:`~awhbitahl.native.Census.prefix`), and the calls before
         it access no location ``remap`` redirects otherwise than these calls' remap does."""
         cen = self.census.prefix(calls)
         if cen is None:
@@ -496,7 +498,7 @@ class _Run:
     :func:`_prefix` it was made with and the machine it runs on."""
 
     learner: Learner
-    machine: NativeMPU
+    machine: MPU
     seen: tuple
     calls: int = 0
 
@@ -561,7 +563,7 @@ def learn(
     state, pc, calls, *, acc=0, max_cycles=MAX_CYCLES, remap=None, exclude=(STACK,), ran=None
 ):
     """:class:`Components` of ``calls`` calls of ``pc`` with ``A = acc`` from ``state`` (see
-    :func:`machine`), ``remap`` (a :class:`~jennings.devices.mpu6502.Remap`) applied; addresses
+    :func:`machine`), ``remap`` (a :class:`~awhbitahl.native.Remap`) applied; addresses
     in ``exclude`` are never persistent. ``ran``, :class:`Calls` of the same calls, gives the
     census, run on as far as it needs."""
     kw = {"acc": acc, "max_cycles": max_cycles, "remap": remap}
@@ -610,7 +612,7 @@ def trajectory(state, pc, cells, calls, *, acc=0, max_cycles=MAX_CYCLES, remap=N
 def _measure(rows, comps, known=None):
     """:class:`Cycles` of ``comps`` on ``rows``: a projection repeating first at
     ``(mu, lam)`` is autonomous on ``rows`` iff it has period ``lam`` from ``mu`` on. ``known``
-    holds the native :func:`~jennings.devices.mpu6502.periods_of` of column sets measured."""
+    holds the native :func:`~awhbitahl.native.periods_of` of column sets measured."""
     known = {} if known is None else known
     if not (rows.flags.c_contiguous or rows.flags.f_contiguous):
         rows = np.ascontiguousarray(rows)

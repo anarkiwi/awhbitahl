@@ -12,8 +12,8 @@ import json
 import sys
 import time
 
-from jennings.coverage import certificate as V
-from jennings.coverage.components import STACK
+from awhbitahl import certificate as V
+from awhbitahl.components import STACK
 
 
 def _span(text):

@@ -16,8 +16,8 @@ from pathlib import Path
 
 from tqdm import tqdm
 
-from jennings.coverage import certificate as V
-from jennings.coverage import facts as F
+from awhbitahl import certificate as V
+from awhbitahl import facts as F
 
 #: The threads each run's numerical libraries may use.
 THREADS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "RAYON_NUM_THREADS")

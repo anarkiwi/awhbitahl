@@ -5,11 +5,11 @@
 use std::hash::Hasher;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::access::Accesses;
-use crate::bus::Bus;
-use crate::cpu::Cpu;
+use jennings_core::access::Accesses;
+use jennings_core::bus::Bus;
+use jennings_core::cpu::Cpu;
 use crate::memo::{memo_calls, Calls, Grain};
-use crate::run::{run_to_rts, AddrSet, Stop, Trace};
+use jennings_core::run::{run_to_rts, AddrSet, Stop, Trace};
 use crate::taint::{Fx, FxMap, FxSet, REG};
 
 /// The stepped calls: `rows` (`width` bytes each) of the cells at each call's entry, the kept

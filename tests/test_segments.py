@@ -1,4 +1,4 @@
-"""jennings.coverage.segments: calls cut into segments, and certificates by their cycles."""
+"""awhbitahl.segments: calls cut into segments, and certificates by their cycles."""
 
 import dataclasses
 import json
@@ -10,10 +10,10 @@ import pytest
 
 import test_components as T
 from helpers import IO
-from jennings.coverage import certificate as V
-from jennings.coverage import components as C
-from jennings.coverage import segments as S
-from jennings.devices.mpu6502 import REG, Remap, periods_of
+from awhbitahl import certificate as V
+from awhbitahl import components as C
+from awhbitahl import segments as S
+from awhbitahl.native import REG, Remap, periods_of
 from jennings.memory import NATIVE
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))

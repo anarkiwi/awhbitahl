@@ -12,17 +12,16 @@ from dataclasses import dataclass, field
 from functools import reduce
 
 import numpy as np
-from deity_informant.cgen.facts import union
 from tqdm import tqdm
 
-from jennings import memo
-from jennings.coverage import certificate as V
-from jennings.coverage import components as C
+from awhbitahl import memo
+from awhbitahl import certificate as V
+from awhbitahl import components as C
 from jennings.coverage.cfg import instruction_bytes, stored_first
-from jennings.coverage.entry import entered, stub
-from jennings.coverage.threads import _beside
+from awhbitahl.entry import entered, stub
+from awhbitahl.threads import _beside
 from jennings.decoding import LENGTH
-from jennings.devices.mpu6502 import Cancel, Stored, Valued
+from awhbitahl.native import Cancel, Stored, Valued
 from jennings.isa import RMW_MNEMONICS
 from jennings.machine import cap
 from jennings.opcodes import OPCODES
@@ -94,6 +93,14 @@ class Dependent(Unproven):
         self.sites = tuple(sites)
         words = "; ".join(d.detail for d in self.sites)
         super().__init__(f"play at ${pc:04X} depends on input: {words}")
+
+
+def union(a, b):
+    """The accesses ``a`` and ``b`` (``{key: addresses}``) together."""
+    out = dict(a)
+    for k, at in b.items():
+        out[k] = out.get(k, frozenset()) | at
+    return out
 
 
 def exclude(volatile):
@@ -191,7 +198,7 @@ def closure(
     image, pc, volatile=(), *, limit=MEMO_LIMIT, max_cycles=MAX_CYCLES, inputs=(), machine=None
 ):
     """:class:`Closed` of entry `pc` called again and again with ``A = 0`` from the flat `image`
-    by :func:`jennings.memo.orbit` over :func:`jennings.memo.state_cells`, `volatile` and
+    by :func:`awhbitahl.memo.orbit` over :func:`awhbitahl.memo.state_cells`, `volatile` and
     `inputs` volatile but where `machine` answers; None where it stays open within `limit`
     calls, a call loads a volatile address, jams or does not return by the RTS of its own
     frame within `max_cycles`."""
@@ -234,7 +241,7 @@ def flowed(
     image, pc, volatile=(), *, learn=None, max_cycles=MAX_CYCLES, inputs=(), far=0, beyond=0
 ):
     """:class:`Flowed` of entry `pc` called with ``A = 0`` from the flat `image` by
-    :func:`jennings.memo.flow`'s fed or kept route over `learn` calls (None: :data:`QUICK`),
+    :func:`awhbitahl.memo.flow`'s fed or kept route over `learn` calls (None: :data:`QUICK`),
     `volatile` and `inputs` volatile, and with `far` by its ``fed-far`` or ``kept-far`` route
     within `far` calls; a kept route may run `beyond` situations beyond its calls (None:
     ``kept.RUNS``). None where no route completes, a call loads a volatile address or does
@@ -388,7 +395,7 @@ def _unstubbed(pc, span, proved):
 def each(prove, todo, workers=None):
     """``[prove(item) for item in todo]`` on up to `workers` threads (None: one per CPU this
     process may run on); the first item to raise, in order, raises, and the native drives of
-    the items after it are stopped (:class:`~jennings.devices.mpu6502.Cancel`)."""
+    the items after it are stopped (:class:`~awhbitahl.native.Cancel`)."""
     jobs = max(1, min(workers or len(os.sched_getaffinity(0)), len(todo)))
     out = []
     with tqdm(total=len(todo), desc="certify", unit="state") as progress:
@@ -641,7 +648,7 @@ class Passes:
         self.got, self.shut, self.ran, self.store = {}, [], calls, None
 
     def valued(self, calls, cells=True, pairs=True):
-        """A :class:`~jennings.devices.mpu6502.Valued` of the first `calls` calls with the
+        """A :class:`~awhbitahl.native.Valued` of the first `calls` calls with the
         fetches of the cells (where `cells`) and the pairs (where `pairs`)."""
         for (n, c, p), got in self.got.items():
             if n == calls and c >= cells and p >= pairs:
@@ -735,7 +742,7 @@ def slots(image, pc, calls, stored, *, max_cycles=MAX_CYCLES, ran=None, pairs=No
     return _decoded(keys, bad, _address), _decoded(pairs, bad, _pair), sorted(bad)
 
 
-#: The per-opcode tables :meth:`~jennings.devices.mpu6502.NativeMPU.slot_calls` places
+#: The per-opcode tables :meth:`~awhbitahl.native.MPU.slot_calls` places
 #: accesses by.
 SLOT_TABLES = (
     N_ACC.astype(np.uint8).tobytes(),
@@ -779,7 +786,7 @@ def _decoded(keys, bad, value):
 
 
 def _closed(image, cert, limit, inputs):
-    """The :func:`~jennings.coverage.certificate.closure` of `cert`'s calls from `image`, None
+    """The :func:`~awhbitahl.certificate.closure` of `cert`'s calls from `image`, None
     where it does not close within `limit` calls on the certificate's accesses and edges."""
     shut = V.closure(_flat(image), cert, limit, inputs=inputs)
     return shut if shut.end == "closed" and not shut.accesses and not shut.edges else None
@@ -938,7 +945,7 @@ def fetches(image, pc, calls, mask, *, max_cycles=MAX_CYCLES):
     return tuple(np.concatenate(x) if x else np.zeros(0, np.int64) for x in out)
 
 
-#: The per-opcode tables :meth:`~jennings.devices.mpu6502.NativeMPU.fetch_calls` reads
+#: The per-opcode tables :meth:`~awhbitahl.native.MPU.fetch_calls` reads
 #: operand bytes by: instruction length and whether they form an address or transfer.
 FETCH_TABLES = (LENGTH.astype(np.uint8).tobytes(), ADDRESSING.astype(np.uint8).tobytes())
 
@@ -967,7 +974,7 @@ def cell_values(
 
 # pylint: disable-next=too-many-arguments
 def valued(image, pc, calls, mask, *, max_cycles=MAX_CYCLES, ran=None, pairs=True, stored=None):
-    """The :class:`~jennings.devices.mpu6502.Valued` of one pass over `calls` calls of entry
+    """The :class:`~awhbitahl.native.Valued` of one pass over `calls` calls of entry
     `pc` from the flat `image`: the fetches of the cells of bool `mask`, with `pairs` every
     call's pairs and, where given, the values the bytes of bool `stored` hold
     (:func:`stored_values`); `ran`, a :class:`~.components.Calls` of the entry yet to run, has
@@ -1008,7 +1015,7 @@ def _pass(flat, calls, ran, max_cycles, desc, run):
 def stored_values(image, pc, calls, mask, *, max_cycles=MAX_CYCLES, ran=None):
     """``{addr: values}`` ascending: each byte of bool `mask` with the value it holds in the
     flat `image` and every value a write of `calls` calls of entry `pc` from it stores there,
-    observed in one native pass (:class:`~jennings.devices.mpu6502.Stored`); `ran`, a
+    observed in one native pass (:class:`~awhbitahl.native.Stored`); `ran`, a
     :class:`~.components.Calls` of the entry yet to run, has its census run along."""
     flat = _flat(image)
     got = Stored(np.asarray(mask, np.uint8).tobytes(), flat)

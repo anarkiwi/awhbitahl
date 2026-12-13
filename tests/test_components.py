@@ -1,4 +1,4 @@
-"""jennings.coverage.components: native dependence learning, closures, cycles and cover calls."""
+"""awhbitahl.components: native dependence learning, closures, cycles and cover calls."""
 
 import dataclasses
 import os
@@ -11,12 +11,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from deity_informant.lifter import template
+from cloudchaymber.isa import template
 from helpers import COUNTERS, IO, image
-from jennings.coverage import components as C
+from awhbitahl import components as C
 from jennings.coverage.cfg import LEN
 from jennings.dataflow import REGISTERS, flow
-from jennings.devices.mpu6502 import REG, Learner, Remap, periods_of
+from awhbitahl.native import REG, Learner, Remap, periods_of
 from jennings.isa import addresses
 from jennings.memory import NATIVE
 
@@ -972,7 +972,7 @@ def test_a_projection_s_first_repeat_and_the_break_of_its_period():
 
 def _data(calls, n):
     """The orbit-style keys ``pc << 17 | write << 16 | address`` of the loads and stores a
-    :class:`~jennings.coverage.components.Calls` first sees in its first ``n`` calls."""
+    :class:`~awhbitahl.components.Calls` first sees in its first ``n`` calls."""
     keys = calls.seen("accesses", n)[0].astype(np.int64)
     kind = (keys >> 16) & 7
     load, store = C.ACCESSES.index("load"), C.ACCESSES.index("store")
@@ -1117,7 +1117,7 @@ def test_drive_runs_in_chunks_reports_progress_and_raises_on_a_call_that_fails(m
 HASHED = """
 import sys
 from helpers import image
-from jennings.coverage import components as C
+from awhbitahl import components as C
 from test_components import PLAY, SONG
 from test_components_parts import tied_comps
 
@@ -1132,7 +1132,8 @@ def test_closures_and_cover_do_not_depend_on_the_hash_seed(tmp_path):
     here = str(Path(__file__).parent)
     got = set()
     for seed in ("0", "1", "12345"):
-        env = {**os.environ, "PYTHONHASHSEED": seed, "PYTHONPATH": here}
+        path = os.pathsep.join([here, str(Path(here).parent), os.environ.get("PYTHONPATH", "")])
+        env = {**os.environ, "PYTHONHASHSEED": seed, "PYTHONPATH": path}
         run = subprocess.run(
             [sys.executable, "-c", HASHED],
             env=env,

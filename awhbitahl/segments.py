@@ -13,8 +13,8 @@ from itertools import chain
 import numpy as np
 from tqdm import tqdm
 
-from jennings.coverage import components as C
-from jennings.devices.mpu6502 import BASE, MAX_FORKS, MAX_SEGMENTS, periods_of
+from awhbitahl import components as C
+from awhbitahl.native import BASE, MAX_FORKS, MAX_SEGMENTS, periods_of
 
 __all__ = [
     "BASE",
@@ -40,7 +40,7 @@ _ROUNDS = 12
 
 class Refused(Exception):
     """Why calls cut into segments cannot be certified: ``failed`` names the condition (as
-    :attr:`~jennings.coverage.certificate.Verdict.failed`), ``detail`` says it in words and
+    :attr:`~awhbitahl.certificate.Verdict.failed`), ``detail`` says it in words and
     ``call`` is the call that broke it, where one did."""
 
     def __init__(self, failed, detail, call=None):
@@ -288,7 +288,7 @@ def cut(
     inputs=(),
 ):
     """The :class:`Trace` of ``calls`` calls of ``pc`` with ``A = acc`` from ``state`` (see
-    :func:`~jennings.coverage.components.machine`): the first ``lead`` whole, each of the
+    :func:`~awhbitahl.components.machine`): the first ``lead`` whole, each of the
     rest cut where it arrives at a PC of ``cuts`` after its first instruction.
 
     A run that reads a location of ``free`` (``(segment, location)`` pairs) of its segment
@@ -339,7 +339,7 @@ def cut(
 
 
 def registers_fed(trace):
-    """The registers (bit ``r`` for :data:`~jennings.coverage.components.REG` + ``r``) some
+    """The registers (bit ``r`` for :data:`~awhbitahl.components.REG` + ``r``) some
     run of some segment of ``trace`` reads before writing, :data:`BASE` aside."""
     loc = trace.feed[:, 1]
     regs = np.unique(loc[(loc >= C.REG) & (loc < C.REG + 15)] - C.REG)

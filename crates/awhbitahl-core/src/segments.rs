@@ -18,12 +18,12 @@
 //! an address of a group before writing it is run again with the group holding each of its
 //! tuples of values, all its addresses set at once ([`Given`]).
 
-use crate::access::{access_key, Accesses, Remap, ZERO};
-use crate::bus::Bus;
-use crate::cpu::Cpu;
+use jennings_core::access::{access_key, Accesses, Remap, ZERO};
+use jennings_core::bus::Bus;
+use jennings_core::cpu::Cpu;
 use crate::memo::{reg_use, regs};
 use crate::orbit::Keys;
-use crate::run::{returned, AddrSet, Stop};
+use jennings_core::run::{returned, AddrSet, Stop};
 use crate::taint::{ended, FxMap, FxSet, REG};
 
 /// The location of the SP a call was entered with: its first segment stores it, and the test
@@ -733,7 +733,7 @@ struct Entry {
     max_cycles: u64,
 }
 
-/// The driver's start of a call, as [`crate::run_to_rts`] makes it: SP is read and kept, the
+/// The driver's start of a call, as [`jennings_core::run_to_rts`] makes it: SP is read and kept, the
 /// return pushed, SP and A set.
 fn enter<B: Bus>(cpu: &mut Cpu, bus: &mut B, t: &mut Tracker, entry: Entry) {
     t.read(SP, cpu.sp);
@@ -750,7 +750,7 @@ fn enter<B: Bus>(cpu: &mut Cpu, bus: &mut B, t: &mut Tracker, entry: Entry) {
 }
 
 /// Run `cpu` to the end of the segment it is in: the call's return, its cycle limit (`end`),
-/// or with `t.on` its next arrival at a cut PC, as [`crate::run_to_rts`] checks them.
+/// or with `t.on` its next arrival at a cut PC, as [`jennings_core::run_to_rts`] checks them.
 fn run<B: Bus>(
     cpu: &mut Cpu,
     bus: &mut B,
@@ -1114,7 +1114,7 @@ fn call<B: Bus>(
     }
 }
 
-/// Call `pc` with `A = acc` (each call as [`crate::run_to_rts`], `remap` applied) from the
+/// Call `pc` with `A = acc` (each call as [`jennings_core::run_to_rts`], `remap` applied) from the
 /// state `cpu` and `bus` hold: `lead` calls whose accesses and edges alone are kept, then
 /// `calls` calls each cut where it arrives at a PC of `cuts` after its first instruction.
 ///
@@ -1493,11 +1493,11 @@ mod tests {
     fn a_redirected_read_feeds_on_its_source_and_a_suppressed_write_stores_nothing() {
         let mut ram = voices();
         ram[0x3000] = 7;
-        let mut table = vec![crate::AS_IS; 0x10000];
+        let mut table = vec![jennings_core::AS_IS; 0x10000];
         table[POS as usize + 2] = 0x3000;
         let mut remap = Remap::default();
         remap.insert(0x1005, &table);
-        let mut dry = vec![crate::AS_IS; 0x10000];
+        let mut dry = vec![jennings_core::AS_IS; 0x10000];
         dry[0xB401] = ZERO;
         remap.insert(0x1008, &dry);
         let (cut, _) = with(&mut ram, &[LOOP], (0, 3, 1000), (&[], &[]), Some(&remap));

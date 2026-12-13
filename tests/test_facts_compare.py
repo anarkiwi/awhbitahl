@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from test_facts import PATCHER, STEERED, VOLATILE, _states
-from jennings.coverage import facts as F
+from awhbitahl import facts as F
 from jennings.memory import NATIVE
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))

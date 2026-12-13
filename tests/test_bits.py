@@ -7,9 +7,9 @@ import numpy as np
 import pytest
 
 import test_components as T
-from jennings.coverage import certificate as V
-from jennings.coverage import components as C
-from jennings.coverage import facts as F
+from awhbitahl import certificate as V
+from awhbitahl import components as C
+from awhbitahl import facts as F
 from jennings.memory import NATIVE
 
 pytestmark = pytest.mark.skipif(not NATIVE, reason="native core not built")

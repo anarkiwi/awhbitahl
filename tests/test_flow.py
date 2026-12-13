@@ -1,4 +1,4 @@
-"""jennings.memo.flow: every access and edge of a routine, against the brute-force orbit."""
+"""awhbitahl.memo.flow: every access and edge of a routine, against the brute-force orbit."""
 
 import importlib
 import random
@@ -6,7 +6,7 @@ import random
 import pytest
 
 from helpers import COUNTERS, image
-from jennings import kept, memo
+from awhbitahl import kept, memo
 from jennings.memory import NATIVE
 from test_memo import MAX_CYCLES, PLAY, RAM, _soup, brute_force, machine
 
@@ -521,7 +521,7 @@ def test_kept_cells_repeating_past_the_calls_learned_are_followed_from_their_rep
 
 def counted(monkeypatch):
     """Lists of the calls each learning, trajectory and fresh census ran over during a flow."""
-    C = importlib.import_module("jennings.coverage.components")
+    C = importlib.import_module("awhbitahl.components")
     seen = {"learn": [], "trajectory": [], "census": []}
 
     def noting(name, f, at):

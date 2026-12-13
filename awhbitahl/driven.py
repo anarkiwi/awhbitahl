@@ -2,7 +2,7 @@
 
 A driven group is free for every segment, its addresses together (``docs/coverage.md``):
 :func:`propose` chooses groups, cuts and tuples under which every segment's state repeats
-sooner than the whole; :func:`jennings.coverage.segments.examine` alone says what holds.
+sooner than the whole; :func:`awhbitahl.segments.examine` alone says what holds.
 """
 
 from collections import namedtuple
@@ -10,9 +10,9 @@ from collections import namedtuple
 import numpy as np
 from tqdm import tqdm
 
-from jennings.coverage import components as C
-from jennings.coverage import segments as S
-from jennings.devices.mpu6502 import MAX_FORKS, REG, periods_of
+from awhbitahl import components as C
+from awhbitahl import segments as S
+from awhbitahl.native import MAX_FORKS, REG, periods_of
 
 __all__ = ["units", "repeat", "propose"]
 
@@ -112,12 +112,12 @@ class _Search:
         return trace, S.classify(trace, (), driven)
 
     def found(self, trace, parts, driven, tuples):
-        """The :class:`~jennings.coverage.segments.Found` of ``trace`` and its ``parts``."""
+        """The :class:`~awhbitahl.segments.Found` of ``trace`` and its ``parts``."""
         given = ({}, self.volatile, (driven, tuples))
         return S._examined(self.state, self.pc, trace, parts, given, self.kw)
 
     def cuts(self, calls, driven):
-        """The cuts :func:`~jennings.coverage.segments.propose` would choose among the
+        """The cuts :func:`~awhbitahl.segments.propose` would choose among the
         candidates of ``calls`` calls, their later half cut, with ``driven`` and no tuples."""
 
         def scored(cuts):
@@ -181,7 +181,7 @@ class _Search:
     def settled(self, calls, way, limit):
         """``((driven, tuples, found), bad)``: ``way``'s tuples grown over ``calls`` calls,
         doubled while runs made again make an access or edge the calls do not, up to ``limit``,
-        with the closed :class:`~jennings.coverage.segments.Found`; or None and the groups to
+        with the closed :class:`~awhbitahl.segments.Found`; or None and the groups to
         set back."""
         return _settle(self, calls, way, limit)
 
@@ -267,12 +267,12 @@ def _culprits(trace, parts, driven):
 def propose(state, pc, limit, comps, **opts):
     """``(cuts, driven, tuples, found)``: driven groups among :func:`units` of ``comps``
     under which every segment's state repeats within ``limit`` calls, sooner than the
-    persistent memory does, with the closed :class:`~jennings.coverage.segments.Found`;
+    persistent memory does, with the closed :class:`~awhbitahl.segments.Found`;
     ``opts`` ``acc``, ``max_cycles``, ``remap``, ``volatile``, ``exclude``, ``learn`` and
     ``inputs``.
 
     Raises:
-        jennings.coverage.segments.Refused: no such groups are found.
+        awhbitahl.segments.Refused: no such groups are found.
     """
     kw = {k: opts.get(k, d) for k, d in (("acc", 0), ("max_cycles", C.MAX_CYCLES), ("remap", None))}
     exclude, learn = opts.get("exclude", (C.STACK,)), opts.get("learn", C.CHUNK)

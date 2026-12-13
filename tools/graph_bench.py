@@ -13,7 +13,7 @@ import time
 import networkx as nx
 from tqdm import tqdm
 
-from jennings.coverage import components as C
+from awhbitahl import components as C
 
 
 def nx_condensed(deps, cells):
@@ -38,7 +38,7 @@ def by_networkx(deps, cells, tainted):
 
 
 def by_core(deps, cells, tainted):
-    """``(closures, feed)`` by :class:`~jennings.coverage.components.Graph`."""
+    """``(closures, feed)`` by :class:`~awhbitahl.components.Graph`."""
     closures, g = C.closures(deps, cells)
     return closures, g.ancestors(tainted)
 

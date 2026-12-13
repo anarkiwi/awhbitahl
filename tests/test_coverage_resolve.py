@@ -7,8 +7,8 @@ from jennings.assembler import Assembler
 from jennings.coverage import CoverageMPU
 from jennings.coverage.elf import load_elf
 from jennings.coverage.listing import Listing
-from jennings.coverage.resolve import _View, split_table
-from jennings.coverage.vsa import TOP8, bits, from_values
+from awhbitahl.resolve import _View, split_table
+from cloudchaymber.vsa import TOP8, bits, from_values
 from jennings.devices.mpu6502 import MPU
 
 ORG = 0x0800

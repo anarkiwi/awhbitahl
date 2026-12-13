@@ -14,9 +14,9 @@ import argparse
 import sys
 import time
 
-from jennings.coverage import certificate as V
-from jennings.coverage import components as C
-from jennings.coverage import segments as S
+from awhbitahl import certificate as V
+from awhbitahl import components as C
+from awhbitahl import segments as S
 
 
 def claimed(cert):

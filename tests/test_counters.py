@@ -1,4 +1,4 @@
-"""jennings.coverage.counters: cells stepped by a constant, and state nothing follows."""
+"""awhbitahl.counters: cells stepped by a constant, and state nothing follows."""
 
 import sys
 from pathlib import Path
@@ -7,10 +7,11 @@ import numpy as np
 import pytest
 
 import test_components as T
-from jennings import memo
-from jennings.coverage import components as C
-from jennings.coverage import counters as K
-from jennings.devices.mpu6502 import NativeMPU, periods_of
+from awhbitahl import memo
+from awhbitahl import components as C
+from awhbitahl import counters as K
+from awhbitahl.native import mpu_of
+from awhbitahl.native import periods_of
 from jennings.memory import NATIVE, NativeMemory
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
@@ -175,7 +176,7 @@ tab     !byte 1, 2, 3
 
 
 def left(ram, orbit):
-    mpu = NativeMPU(memory=NativeMemory(bytes(ram)))
+    mpu = mpu_of(NativeMemory(bytes(ram)))
     end, states, acc, edges, *_ = orbit(mpu)
     return (end, states, acc.tolist(), edges.tolist()), memo_orbit.left(mpu)
 
@@ -199,11 +200,11 @@ def test_state_nothing_follows_is_set_apart_and_the_orbit_is_the_plain_one():
             )
             assert auto == plain
     assert plain[0][:2] == ("closed", 3 * 65536 + 1), "one more: the outputs are first written"
-    mpu = NativeMPU(memory=NativeMemory(bytes(ram)))
+    mpu = mpu_of(NativeMemory(bytes(ram)))
     stats = memo.orbit(mpu, PLAY, 0, 1000, 250_000, fibre=memo.AUTO, **ram_state)[4]
     assert stats["tape_period"] == 768 and stats["tape_passes"] > 0
     given = memo.orbit(
-        NativeMPU(memory=NativeMemory(bytes(ram))),
+        mpu_of(NativeMemory(bytes(ram))),
         PLAY,
         0,
         1000,
