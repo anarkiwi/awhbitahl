@@ -4,17 +4,17 @@ import subprocess
 import sys
 from pathlib import Path
 
+import jennings
 import numpy as np
 import pytest
-
-import jennings
-from jennings.coverage import CoverageMap, CoverageMPU
-from jennings.coverage.listing import Listing
-from jennings.coverage.plugin import PLUGIN_NAME, FileReporter6502, Plugin6502, load_sidecar
-from jennings.coverage.report import executed_arcs, write_data
-from jennings.devices.mpu6502 import MPU
-from helpers import build_mpu, run_to
 from coverage_data import load_coverage
+from helpers import build_mpu, run_to
+
+from awhbitahl.coverage import CoverageMap, CoverageMPU
+from awhbitahl.coverage.engine import PcodeMPU as MPU
+from awhbitahl.coverage.listing import Listing
+from awhbitahl.coverage.plugin import PLUGIN_NAME, FileReporter6502, Plugin6502, load_sidecar
+from awhbitahl.coverage.report import executed_arcs, write_data
 
 ORG = 0x0800
 BRANCH = ["LDA $10", "BEQ $0806", "LDX #$01", "NOP"]
@@ -83,7 +83,7 @@ def test_cli_report_fail_under(tmp_path):
     _, src = _write(tmp_path, mpu, cov)
     write_data(cov, src, data_file=str(tmp_path / ".coverage-6502"))
     (tmp_path / ".coveragerc").write_text(
-        "[run]\nplugins = jennings.coverage.plugin\ndata_file = .coverage-6502\nbranch = True\n"
+        "[run]\nplugins = awhbitahl.coverage.plugin\ndata_file = .coverage-6502\nbranch = True\n"
     )
     run = [sys.executable, "-m", "coverage", "report", "-m"]
     env = dict(os.environ, PYTHONPATH=str(Path(jennings.__file__).parents[1]))
@@ -223,7 +223,7 @@ def test_empty_run_touches_file(tmp_path):
 def test_sidecar_and_plugin():
     plugin = Plugin6502()
     assert plugin.file_tracer("x.py") is None
-    assert PLUGIN_NAME == "jennings.coverage.plugin.Plugin6502"
+    assert PLUGIN_NAME == "awhbitahl.coverage.plugin.Plugin6502"
 
 
 def test_sidecar_roundtrip(tmp_path):

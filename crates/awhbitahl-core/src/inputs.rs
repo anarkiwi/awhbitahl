@@ -20,12 +20,12 @@
 //! bytes the call's own run reads before writing them in the steps those runs took; a window
 //! of a read alike an earlier one in those is not made again ([`Checked::alike`]).
 
+use crate::memo::{reg_use, regs};
+use crate::taint::{ended, FxMap, FxSet, REG};
 use jennings_core::access::{Accesses, Remap, ZERO};
 use jennings_core::bus::Bus;
 use jennings_core::cpu::Cpu;
-use crate::memo::{reg_use, regs};
 use jennings_core::run::{returned, AddrSet, Stop};
-use crate::taint::{ended, FxMap, FxSet, REG};
 
 /// The windows kept to tell a window alike an earlier one, at most.
 const MEMO: usize = 1 << 16;

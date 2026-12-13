@@ -16,14 +16,14 @@
 
 mod fibre;
 
+use crate::flow::{Kind, FLOW};
+use crate::orbit::{End, Keys, Orbit};
+use crate::taint::{Fx, FxMap, FxSet, REG};
+use fibre::{Fibre, Notes};
 use jennings_core::access::{Accesses, Redirect, Remap};
 use jennings_core::bus::Bus;
 use jennings_core::cpu::Cpu;
-use crate::flow::{Kind, FLOW};
-use crate::orbit::{End, Keys, Orbit};
 use jennings_core::run::{returned, AddrSet, Stop};
-use crate::taint::{Fx, FxMap, FxSet, REG};
-use fibre::{Fibre, Notes};
 
 const NONE: u32 = u32::MAX;
 const SP: u16 = 1 << 3;

@@ -20,10 +20,16 @@ classifiers = [
     "License :: OSI Approved :: Apache Software License",
     "Topic :: System :: Emulators",
 ]
-dependencies = ["jennings>=0.37.1", "cloudchaymber>=0.1.0", "numpy>=1.23", "tqdm>=4.60"]
+dependencies = ["jennings>=0.38.0", "cloudchaymber>=0.2.0", "numpy>=1.23", "tqdm>=4.60"]
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "black", "pylint", "maturin", "py65", "pyelftools>=0.31", "coverage>=7.4", "networkx>=3.0", "pysayme>=0.6.0"]
+dev = ["pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "black", "isort", "pylint", "maturin", "py65", "pyelftools>=0.31", "coverage>=7.4", "networkx>=3.0", "pysayme>=0.6.0"]
+
+[project.scripts]
+awhbitahl = "awhbitahl.cli:main"
+
+[project.entry-points.pytest11]
+awhbitahl_cov6502 = "awhbitahl.coverage.pytest_plugin"
 
 [project.urls]
 Homepage = "https://github.com/anarkiwi/awhbitahl"
@@ -38,6 +44,12 @@ features = ["pyo3/extension-module"]
 
 [tool.coverage.run]
 source = ["awhbitahl"]
+
+[tool.isort]
+profile = "black"
+line_length = 100
+known_first_party = ["awhbitahl"]
+known_third_party = ["jennings", "cloudchaymber"]
 
 [tool.black]
 line-length = 100
@@ -79,6 +91,10 @@ roots = ["awhbitahl", "tests", "tools"]
 behaviour = true
 strict-reasons = true
 strict-roots = true
+
+[tool.pysayme.exclude]
+"out/**" = "local build and run output, gitignored"
+"target/**" = "cargo build output, gitignored"
 
 [tool.pysayme.allow]
 "tests/facts_reference.py:scratch -> awhbitahl/facts.py:scratch" = { reason = "the call by call loop the class replay of scratch is tested against, kept apart on purpose", claim = "reference" }

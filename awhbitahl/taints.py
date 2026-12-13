@@ -10,8 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from tqdm import tqdm
 
-from awhbitahl import memo
 from awhbitahl import components as C
+from awhbitahl import memo
 from awhbitahl.native import Census, Learner
 
 #: The element type of each array of a learner's result that is a union over its calls.

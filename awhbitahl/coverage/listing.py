@@ -2,15 +2,15 @@
 points and observed execution, one instruction per source line, with a ``.jcov`` sidecar."""
 
 import numpy as np
-
-from jennings.coverage._core import EXEC, OPERAND, READ, WRITE
-from jennings.coverage.cfg import LEN, successors
-from jennings.coverage.plugin import save_sidecar
-from jennings.coverage.resolve import Tables, split_table
 from jennings.devices.mpu6502 import MPU
 from jennings.disassembler import Disassembler
 from jennings.opcodes import ILLEGAL_OPCODES
 from jennings.utils.addressing import AddressParser
+
+from awhbitahl.coverage._core import EXEC, OPERAND, READ, WRITE
+from awhbitahl.coverage.cfg import LEN, successors
+from awhbitahl.coverage.plugin import save_sidecar
+from awhbitahl.resolve import Tables, split_table
 
 __all__ = ["Listing"]
 
@@ -100,7 +100,7 @@ class _Labels(AddressParser):
 
 class Listing:
     """``source`` text with ``lines`` [[line, address]], static ``arcs`` [[from, to]] and
-    ``transitions`` [[address, flag, from, to]] (see ``jennings.coverage.plugin``)."""
+    ``transitions`` [[address, flag, from, to]] (see ``awhbitahl.coverage.plugin``)."""
 
     __slots__ = ("source", "lines", "arcs", "transitions", "resolved")
 

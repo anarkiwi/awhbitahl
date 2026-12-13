@@ -6,17 +6,14 @@ import random
 
 import numpy as np
 import pytest
-
 import test_components as T
 import test_driven as TD
 from helpers import IO
+
 from awhbitahl import certificate as V
 from awhbitahl import components as C
 from awhbitahl import inputs as I
 from awhbitahl import segments as S
-from jennings.memory import NATIVE
-
-native = pytest.mark.skipif(not NATIVE, reason="native core not built")
 
 PLAY = T.PLAY
 #: The input ranges the routines below read: ``$B41B``-``$B41C`` and its mirrors to ``$B7FF``.
@@ -95,7 +92,6 @@ def segmented(ram, **kw):
     return V.by_segments(ram, PLAY, 5000, learn=64, exclude=EXCLUDE, **kw)[0]
 
 
-@native
 @pytest.mark.parametrize("name", ROUTINES)
 def test_without_inputs_a_load_of_an_input_is_assumed_or_refused_never_ram(name):
     ram = routine(name)
@@ -107,7 +103,6 @@ def test_without_inputs_a_load_of_an_input_is_assumed_or_refused_never_ram(name)
         segmented(ram)
 
 
-@native
 @pytest.mark.parametrize("route", ["joint", "segments"])
 @pytest.mark.parametrize("name", ROUTINES)
 def test_a_load_of_an_input_is_given_only_where_it_reaches_only_volatile_stores(name, route):
@@ -145,7 +140,6 @@ def test_a_load_of_an_input_is_given_only_where_it_reaches_only_volatile_stores(
         assert any(not (a <= mine[0] and e <= mine[1]) for a, e in outside)
 
 
-@native
 def test_a_load_of_an_input_that_steers_a_later_call_makes_what_the_claim_lacks():
     ram = routine("state")
     cert = V.certify(ram, PLAY, 5000, learn=64, exclude=EXCLUDE, inputs=NOISE)
@@ -175,7 +169,6 @@ tab !fill 32, 0
 """
 
 
-@native
 @pytest.mark.parametrize(
     "body, change",
     [
@@ -198,7 +191,6 @@ def test_a_load_of_an_input_in_a_segment_is_made_again_within_the_segment(body, 
         assert got.dependent[0].location in (s["skew"], s["skew"] + 1)
 
 
-@native
 def test_the_inputs_are_the_certificates_and_reads_are_never_accesses():
     ram = routine("store")
     cert = V.certify(ram, PLAY, 5000, learn=64, exclude=EXCLUDE, inputs=NOISE)
@@ -218,7 +210,6 @@ def test_the_inputs_are_the_certificates_and_reads_are_never_accesses():
         V.closure(ram, cert, 1000, inputs=())
 
 
-@native
 def test_runs_made_again_past_their_bound_fail_the_replay(monkeypatch):
     ram = routine("store")
     cert = V.certify(ram, PLAY, 5000, learn=64, exclude=EXCLUDE, inputs=NOISE)
@@ -259,7 +250,6 @@ def test_accesses_split_into_data_and_loads_of_inputs():
     assert len(I.addresses(NOISE)) == 64
 
 
-@native
 @pytest.mark.parametrize("name", ["store", "branch"])
 def test_checking_in_parts_is_checking_in_one(name, monkeypatch):
     ram = routine(name)
@@ -311,7 +301,6 @@ def _examined(ram, calls, cuts, lead, given):
     )
 
 
-@native
 @pytest.mark.parametrize(
     "after, ok", [("    lda $b41b\n    sta $b40f\n    lda #0", True), (INPUT_W, False)]
 )
@@ -326,7 +315,6 @@ def test_an_input_that_reaches_a_driven_group_is_refused(after, ok):
         assert (first.change, first.location) == ("state", s["w"])
 
 
-@native
 def test_a_load_of_an_input_in_a_segment_made_again_with_free_values_is_dependent():
     body = " lda $b41b\n sta $b402,x\n lda skew\n eor #1\n sta skew\n lda #0"
     ram, s = T.image(VOICE_LOOP.format(body=body))
@@ -338,7 +326,6 @@ def test_a_load_of_an_input_in_a_segment_made_again_with_free_values_is_dependen
     assert "whose runs are made again" in got.detail
 
 
-@native
 def test_the_tool_certifies_with_the_given_inputs(tmp_path, capsys):
     import cover_verify  # pylint: disable=import-outside-toplevel
 
@@ -470,7 +457,6 @@ RETURNS = {
 }
 
 
-@native
 @pytest.mark.parametrize("name", RETURNS)
 def test_a_register_held_otherwise_at_the_return_is_state_only_where_a_call_reads_it(name):
     body, live = RETURNS[name]
@@ -499,14 +485,12 @@ def test_registers_held_otherwise_at_a_return_join_over_parts_where_some_part_re
     assert I._joined([{**held, "live": 0}], [0], 1 << 9).dependent[0].location == C.REG + 9
 
 
-@native
 def test_the_registers_segments_read_before_writing_are_those_of_their_feeds():
     ram = T.image(" stx $b400\n lda #0\n rts")[0]
     regs = S.registers_fed(S.cut(ram, PLAY, 8, ()))
     assert regs & 1 << 1 and not regs & (1 | 1 << 9 | 1 << 14), "X, not A, Z or N"
 
 
-@native
 def test_a_register_only_a_segment_made_again_reads_before_writing_makes_a_return_state():
     body = " lda skew\n beq +\n clv\n+ lda ctr\n beq +\n bvc +\n inc $b40f\n+ lda #0"
     src = VOICE_LOOP.format(body=body)

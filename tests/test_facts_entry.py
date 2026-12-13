@@ -1,13 +1,10 @@
 """awhbitahl.facts: run facts of an entry called with given registers."""
 
 import pytest
-
 from test_facts_flow import _player
+
 from awhbitahl import components as C
 from awhbitahl import facts as F
-from jennings.memory import NATIVE
-
-pytestmark = pytest.mark.skipif(not NATIVE, reason="native core not built")
 
 #: Play reads a table at the X it is entered with, adds with the carry it is entered with and
 #: steps a position; ``spare`` is room for a stub.

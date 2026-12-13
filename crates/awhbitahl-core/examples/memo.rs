@@ -9,7 +9,8 @@ use std::time::Instant;
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use jennings_core::{memo_orbit, memo_orbit_fibre, orbit, AddrSet, Cpu, Grain};
+use awhbitahl_core::{memo_orbit, memo_orbit_fibre, orbit, Grain};
+use jennings_core::{AddrSet, Cpu};
 
 fn image(data: &[u8]) -> Box<[u8; 0x10000]> {
     let mut ram = Box::new([0u8; 0x10000]);

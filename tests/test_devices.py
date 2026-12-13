@@ -6,19 +6,16 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-
 from helpers import image
-from awhbitahl import memo
 from jennings import machine as M
-from awhbitahl import reference as R
-from awhbitahl import certificate as V
-from awhbitahl import facts as F
 from jennings.isa import RMW_MNEMONICS, STORE_MNEMONICS
-from jennings.memory import NATIVE
 from jennings.opcodes import CYCLES, OPCODES
 from test_memo import PLAY, machine
 
-pytestmark = pytest.mark.skipif(not NATIVE, reason="native core not built")
+from awhbitahl import certificate as V
+from awhbitahl import facts as F
+from awhbitahl import memo
+from awhbitahl import reference as R
 
 MAX_CYCLES = 20_000
 IO = [range(0xB000, 0xC000)]
@@ -417,5 +414,3 @@ def test_a_capsule_from_another_module_is_a_device():
     ]
     with pytest.raises(ValueError):
         M.Machine([other(1, b"something.else", None)], 1000).native()
-
-

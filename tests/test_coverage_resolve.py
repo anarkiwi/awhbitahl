@@ -2,14 +2,14 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-
-from jennings.assembler import Assembler
-from jennings.coverage import CoverageMPU
-from jennings.coverage.elf import load_elf
-from jennings.coverage.listing import Listing
-from awhbitahl.resolve import _View, split_table
 from cloudchaymber.vsa import TOP8, bits, from_values
-from jennings.devices.mpu6502 import MPU
+from jennings.assembler import Assembler
+
+from awhbitahl.coverage import CoverageMPU
+from awhbitahl.coverage.elf import load_elf
+from awhbitahl.coverage.engine import PcodeMPU as MPU
+from awhbitahl.coverage.listing import Listing
+from awhbitahl.resolve import _View, split_table
 
 ORG = 0x0800
 SEQUENCER = Path(__file__).parent / "fixtures" / "sequencer" / "sequencer.bin.elf"

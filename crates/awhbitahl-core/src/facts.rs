@@ -6,12 +6,12 @@
 use std::collections::BTreeSet;
 use std::mem::take;
 
+use crate::census::Census;
+use crate::taint::FxSet;
 use jennings_core::access::Accesses;
 use jennings_core::bus::Bus;
-use crate::census::Census;
 use jennings_core::cpu::Cpu;
 use jennings_core::run::{run_to_rts, AddrSet, Stop};
-use crate::taint::FxSet;
 
 /// Per-opcode facts the fetch replay takes: instruction length, and whether its operand
 /// bytes form an address or a control transfer.

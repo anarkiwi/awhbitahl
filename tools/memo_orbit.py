@@ -16,11 +16,11 @@ import sys
 import time
 
 import numpy as np
+from jennings.memory import NativeMemory
 from tqdm import tqdm
 
 from awhbitahl import memo
 from awhbitahl.native import mpu_of
-from jennings.memory import NativeMemory
 
 MAX_CYCLES = 10_000_000
 

@@ -12,7 +12,7 @@ repository = "https://github.com/anarkiwi/awhbitahl"
 [workspace.dependencies]
 jennings-core = { path = "/scratch/claude/anarkiwi/re/jennings/.claude/worktrees/jn-iface/crates/jennings-core" }
 jennings-machine = { path = "/scratch/claude/anarkiwi/re/jennings/.claude/worktrees/jn-iface/crates/jennings-machine" }
-di-sem = { git = "https://github.com/anarkiwi/deity-informant", rev = "f99f2af508395bd84de2e86e7157a56116fe9d20" }
+di-sem = { package = "cloudchaymber-sem", git = "https://github.com/anarkiwi/cloudchaymber", tag = "v0.2.0" }
 
 [profile.release]
 lto = "fat"

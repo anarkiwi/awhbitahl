@@ -1,16 +1,15 @@
 """Instruction decoding, per-opcode roles, data addresses and value-set transfer.
 
 Decoding reads a 64 KiB image directly; the role tables are read off the lifted pcode the MPU
-executes, and :func:`transfer` evaluates that pcode over :mod:`jennings.coverage.vsa` masks.
+executes, and :func:`transfer` evaluates that pcode over :mod:`cloudchaymber.vsa` masks.
 Mode names are those of :data:`jennings.opcodes.MODE_LEN`.
 """
 
 from typing import NamedTuple
 
 import numpy as np
-from deity_informant.lifter import STATUS_BITS, bus_only, template
-
-from jennings.coverage.vsa import (
+from cloudchaymber.isa import STATUS_BITS, bus_only, template
+from cloudchaymber.vsa import (
     TOP8,
     apply,
     bits,
@@ -358,7 +357,7 @@ def as_values(v, n=0x100):
 
 
 def as_mask(v, width=1):
-    """Bitmask (as :mod:`jennings.coverage.vsa`) of value set ``v`` (as :func:`as_values`)."""
+    """Bitmask (as :mod:`cloudchaymber.vsa`) of value set ``v`` (as :func:`as_values`)."""
     if v is None:
         return (1 << (1 << (8 * width))) - 1
     if isinstance(v, (int, np.integer)):

@@ -158,8 +158,6 @@ macro_rules! on_ram {
     };
 }
 
-
-
 /// The error of a driver that needs plain memory.
 fn plain() -> PyErr {
     PyValueError::new_err("this needs a memory with nothing mapped, watched or observed")
@@ -217,8 +215,6 @@ fn reason(s: Stop) -> &'static str {
         Stop::Irq => "irq",
     }
 }
-
-
 
 /// The bus a [`Core`] drives on: its own memory, with no hooks.
 type CoreBus<'a> = FlatBus<'a, NoHooks>;
@@ -302,7 +298,6 @@ impl Core {
     fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }
-
 
     /// `calls` calls of `pc` with `acc`, each as `run_to_rts` whatever ends it, and each
     /// fetch by an executed instruction of a cell of `mask` (64 KiB of 0/1) as an opcode or
@@ -493,7 +488,7 @@ impl Core {
     }
 
     /// `calls` more calls of `pc` with `acc` seen at once by `valued`'s observers
-    /// (`jennings_core::value_calls`) and, where given, added to `census`, which must have run
+    /// (`awhbitahl_core::value_calls`) and, where given, added to `census`, which must have run
     /// as many calls as `valued`: "sp" unless a call ended otherwise.
     #[pyo3(signature = (valued, pc, acc, max_cycles, calls, census=None))]
     #[allow(clippy::too_many_arguments)]
@@ -526,7 +521,7 @@ impl Core {
     }
 
     /// `calls` more calls of `pc` with `acc` (each as `run_to_rts`), every value their writes
-    /// store to a byte of `stored` added to it (`jennings_core::stored_calls`), and where given
+    /// store to a byte of `stored` added to it (`awhbitahl_core::stored_calls`), and where given
     /// each added to `census`, which must have run as many calls as `stored`: "sp" unless a
     /// call ended otherwise; with a census, a call that does not return ends the run.
     #[pyo3(signature = (stored, pc, acc, max_cycles, calls, census=None))]
@@ -654,14 +649,14 @@ impl Core {
         ))
     }
 
-    /// `orbit` without emulating what it has seen (`jennings_core::memo_orbit`): the calls
+    /// `orbit` without emulating what it has seen (`awhbitahl_core::memo_orbit`): the calls
     /// are cut into units at `grain` (0 a whole call, 1 at subroutine entries and returns, 2
     /// also at backward branch targets, 3 also inside units that come to be many), each
     /// memoised on the registers and written memory it reads, and a repeated state is
     /// confirmed by comparing states. `(end, states, accesses, edges, stats)` as `orbit`
     /// gives them, `stats` a dict of `jennings_core::MemoStats`. The memory must have nothing
     /// mapped, watched or observed. `fibre`, addresses, sets those tracked cells apart
-    /// (`jennings_core::memo_orbit_fibre`).
+    /// (`awhbitahl_core::memo_orbit_fibre`).
     #[pyo3(signature = (pc, acc, max_cycles, limit, keep=None, volatile=None, remap=None, cells=None, grain=3, fibre=None, machine=None))]
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn memo_orbit<'py>(
@@ -805,7 +800,7 @@ impl Core {
     /// `free` `(segment, location)` made again with each of its `values`, and runs reading an
     /// address of a `driven` group with each of its `tuples` (`(group, bytes)`), those first
     /// seen where a run ends taken among them where `grow`, at most `forks` runs made again
-    /// (0: `MAX_FORKS`) (`jennings_core::cut_calls`). A dict of `stop` ("sp" unless the last call run ended
+    /// (0: `MAX_FORKS`) (`awhbitahl_core::cut_calls`). A dict of `stop` ("sp" unless the last call run ended
     /// otherwise), `calls`, `odd` (None or `(call, segment, pc, fork)`), `forks`, per segment
     /// `starts`, `runs` and `cycles`, `entry` (a byte per location), little-endian uint64
     /// `feed` and `stores` (`segment << 32 | loc << 9 | varies << 8 | value`), uint32 `stored`
@@ -974,7 +969,7 @@ impl Core {
     /// Add `calls` calls of `pc` with `acc` (each as `run_to_rts`, `remap` applied) to
     /// `learner`; "sp" unless a call ended otherwise (it is the last). With a `census` of
     /// those calls from the state this core held at the learner's first call, only each
-    /// class's first call runs, from its snapshot (`jennings_core::Learn::run_census`).
+    /// class's first call runs, from its snapshot (`awhbitahl_core::Learn::run_census`).
     #[pyo3(signature = (learner, pc, acc, max_cycles, calls, remap=None, census=None))]
     #[allow(clippy::too_many_arguments)]
     fn learn<'py>(
@@ -1053,7 +1048,7 @@ impl Core {
     }
 
     /// Run `calls` more calls of `pc` with `acc` (each as `run_to_rts`, `remap` applied) under
-    /// the input check `check` (`jennings_core::Check`); "sp" unless the last ended otherwise.
+    /// the input check `check` (`awhbitahl_core::Check`); "sp" unless the last ended otherwise.
     #[pyo3(signature = (check, pc, acc, max_cycles, calls, remap=None))]
     #[allow(clippy::too_many_arguments)]
     fn check_inputs<'py>(
@@ -1143,7 +1138,7 @@ fn locations(cells: Vec<u32>) -> PyResult<Vec<u32>> {
 }
 
 /// The dependence of a call's state on the state before it, gathered by `Core.learn`
-/// (`jennings_core::Learn`).
+/// (`awhbitahl_core::Learn`).
 ///
 /// ``Learner(control, written, explicit=False, bits=False)``: ``control`` ``{pc: branches}``,
 /// the branches each instruction is directly control dependent on; ``written`` the memory a
@@ -1226,13 +1221,13 @@ impl PyLearner {
 }
 
 /// The calls of an entry sorted into classes by what a `Learner` sees of each
-/// (`jennings_core::Census`), filled by `Core.census`.
+/// (`awhbitahl_core::Census`), filled by `Core.census`.
 ///
 /// ``Census(cells)``: ``cells`` (locations as `Core.orbit` takes them) recorded at each
 /// call's entry.
 /// ``Inputs(inputs, volatile, cuts, lead, budget, returns=False)``: the check of the data
 /// loads of the addresses ``inputs`` that `Core.check_inputs` runs calls under
-/// (`jennings_core::Check`): ``volatile`` the addresses that hold no state, calls after the
+/// (`awhbitahl_core::Check`): ``volatile`` the addresses that hold no state, calls after the
 /// first ``lead`` cut at ``cuts``, at most ``budget`` runs made again; ``returns`` keeps X, Y
 /// and the flags held otherwise at a return apart (`Check::returns`).
 #[pyclass(module = "awhbitahl._native", name = "Inputs")]
@@ -1325,7 +1320,7 @@ impl PyCensus {
         self.0.first(class)
     }
 
-    /// The census of the first `calls` calls (`jennings_core::Census::prefix`): None unless
+    /// The census of the first `calls` calls (`awhbitahl_core::Census::prefix`): None unless
     /// they end the census or precede a class's first call.
     fn prefix(&self, calls: usize) -> Option<PyCensus> {
         self.0.prefix(calls).map(PyCensus)
@@ -1462,7 +1457,7 @@ impl PyCancel {
     }
 }
 
-/// The observers of one pass over calls (`jennings_core::Valued`): the fetches of the cells
+/// The observers of one pass over calls (`awhbitahl_core::Valued`): the fetches of the cells
 /// of the 64 KiB `mask` from the 64 KiB `held`, read by `length` and `addressing` as
 /// `Core.fetch_calls` reads them, and with `pairs` the pairs placed as `Core.slot_calls`
 /// places them.
@@ -1565,7 +1560,7 @@ impl PyValued {
     }
 }
 
-/// The values the bytes of `mask` (0/1 per address) hold over calls (`jennings_core::Stored`):
+/// The values the bytes of `mask` (0/1 per address) hold over calls (`awhbitahl_core::Stored`):
 /// each byte's value in `start` (a byte per address) and every value `Core.stored_calls` writes.
 #[pyclass(module = "awhbitahl._native", name = "Stored")]
 pub struct PyStored(Stored);
@@ -1744,7 +1739,6 @@ fn follow_units<'py>(
         })
         .collect())
 }
-
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {

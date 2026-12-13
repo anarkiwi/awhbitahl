@@ -34,6 +34,8 @@ ASSUMED = (
     "the host calls each entry but init with A = 0 only",
     "each start state is the one init leaves on the machine for its A",
 )
+
+
 class Certified(NamedTuple):
     """The facts :func:`certify` proves, in the order a lifter's run facts take them."""
 

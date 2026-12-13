@@ -10,17 +10,14 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-
 from cloudchaymber.isa import template
 from helpers import COUNTERS, IO, image
-from awhbitahl import components as C
-from jennings.coverage.cfg import LEN
-from jennings.dataflow import REGISTERS, flow
-from awhbitahl.native import REG, Learner, Remap, periods_of
 from jennings.isa import addresses
-from jennings.memory import NATIVE
 
-pytestmark = pytest.mark.skipif(not NATIVE, reason="native core not built")
+from awhbitahl import components as C
+from awhbitahl.coverage.cfg import LEN
+from awhbitahl.dataflow import REGISTERS, flow
+from awhbitahl.native import REG, Learner, Remap, periods_of
 
 PLAY = 0x1000
 STATE = {REG + i for i, n in REGISTERS.items() if n in ("X", "Y", "C", "Z", "I", "D", "V", "N")}
@@ -781,7 +778,7 @@ def _loc(x):
 
 def reference(ram, calls, control, written, explicit=False):
     """``(persistent, deps, edges, sites, stored, addressed, gated)`` of ``calls`` calls of
-    ``PLAY``, by :func:`jennings.dataflow.flow` on each executed instruction; ``explicit`` as
+    ``PLAY``, by :func:`awhbitahl.dataflow.flow` on each executed instruction; ``explicit`` as
     an explicit ``Learner``."""
     m = C.machine(ram)
     mem = m.memory

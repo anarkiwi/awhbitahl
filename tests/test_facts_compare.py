@@ -6,16 +6,13 @@ import sys
 from pathlib import Path
 
 import pytest
-
 from test_facts import PATCHER, STEERED, VOLATILE, _states
+
 from awhbitahl import facts as F
-from jennings.memory import NATIVE
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import facts_compare  # noqa: E402  pylint: disable=wrong-import-position,wrong-import-order
 import verify_compare  # noqa: E402  pylint: disable=wrong-import-position,wrong-import-order
-
-pytestmark = pytest.mark.skipif(not NATIVE, reason="native core not built")
 
 
 def _saved(tmp_path, src, name):

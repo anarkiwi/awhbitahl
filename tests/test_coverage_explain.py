@@ -1,10 +1,12 @@
 from pathlib import Path
 
 import pytest
+from helpers import assemble_image
 
-from jennings.coverage import FALLTHRU, TAKEN, CoverageMPU, call
-from jennings.coverage.cfg import LEN
-from jennings.coverage.elf import load_elf
+from awhbitahl.coverage import FALLTHRU, TAKEN, CoverageMPU, call
+from awhbitahl.coverage.cfg import LEN
+from awhbitahl.coverage.elf import load_elf
+from awhbitahl.dataflow import flow
 from awhbitahl.explain import (
     Constant,
     TraceMPU,
@@ -13,8 +15,6 @@ from awhbitahl.explain import (
     slice_of,
 )
 from awhbitahl.smc import analyze
-from jennings.dataflow import flow
-from helpers import assemble_image
 
 ELF = Path(__file__).parent / "fixtures" / "sequencer" / "sequencer.bin.elf"
 HANDLERS = ("fx_off", "fx_vibrato", "fx_slide", "fx_pulse")

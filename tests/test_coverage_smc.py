@@ -5,9 +5,12 @@ from pathlib import Path
 import coverage
 import numpy as np
 import pytest
-from deity_informant import PcodeVM, lift
+from cloudchaymber import vsa
+from cloudchaymber.isa import lift
+from cloudchaymber.vm import PcodeVM
+from helpers import assemble_image, play_songs
 
-from jennings.coverage import (
+from awhbitahl.coverage import (
     EXEC,
     FALLTHRU,
     RETURN,
@@ -16,11 +19,10 @@ from jennings.coverage import (
     CoverageMPU,
     CoverageVM,
     call,
-    vsa,
 )
-from jennings.coverage.elf import line_starts, load_elf
-from jennings.coverage.report import held, write_data
-from jennings.coverage.smc import (
+from awhbitahl.coverage.elf import line_starts, load_elf
+from awhbitahl.coverage.report import held, write_data
+from awhbitahl.smc import (
     Writer,
     analyze,
     check,
@@ -28,7 +30,6 @@ from jennings.coverage.smc import (
     obligations,
     write_obligations,
 )
-from helpers import assemble_image, play_songs
 
 ELF = Path(__file__).parent / "fixtures" / "sequencer" / "sequencer.bin.elf"
 ORG = 0x0800
@@ -425,7 +426,7 @@ def _percent(path, cov, work):
     data = work / ".cov6502"
     write_data(cov, str(path), data_file=str(data))
     rc = work / "rc"
-    rc.write_text("[run]\nplugins = jennings.coverage.plugin\nbranch = True\n")
+    rc.write_text("[run]\nplugins = awhbitahl.coverage.plugin\nbranch = True\n")
     c = coverage.Coverage(data_file=str(data), config_file=str(rc))
     c.load()
     return c.report(morfs=[str(path)], file=io.StringIO())

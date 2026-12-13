@@ -1,6 +1,6 @@
 """Coverage sidecars for original sources from ELF/DWARF (e.g. an llvm-mos ``.elf``): every
 instruction start in a DWARF line-table row maps to that row's line, and static flow between
-instruction starts becomes coverage.py arcs (see ``jennings.coverage.plugin``)."""
+instruction starts becomes coverage.py arcs (see ``awhbitahl.coverage.plugin``)."""
 
 import os
 import posixpath
@@ -9,9 +9,9 @@ from collections import defaultdict
 import numpy as np
 from elftools.elf.elffile import ELFFile
 
-from jennings.coverage._core import EXEC
-from jennings.coverage.cfg import LEN, is_jump, successors
-from jennings.coverage.plugin import save_sidecar
+from awhbitahl.coverage._core import EXEC
+from awhbitahl.coverage.cfg import LEN, is_jump, successors
+from awhbitahl.coverage.plugin import save_sidecar
 
 __all__ = ["load_elf", "line_starts", "sidecars", "write_sidecars"]
 
@@ -116,7 +116,7 @@ def sidecars(path, entries=(), root=None):
 
 def write_sidecars(path, entries=(), root=None):
     """Write ``<source>.jcov`` next to each DWARF source of ``path`` that exists and return
-    those source paths (for ``jennings.coverage.report.write_data``)."""
+    those source paths (for ``awhbitahl.coverage.report.write_data``)."""
     found = {s: t for s, t in sidecars(path, entries, root).items() if os.path.isfile(s)}
     for src, tables in found.items():
         save_sidecar(src, **tables)

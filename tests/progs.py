@@ -10,7 +10,8 @@ from __future__ import annotations
 import re
 
 from jennings.assembler import Assembler
-from jennings.devices.mpu6502 import MPU
+
+from awhbitahl.coverage.engine import PcodeMPU as MPU
 
 __all__ = ["IO", "assemble", "assemble_end", "lo", "hi"]
 

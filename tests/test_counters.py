@@ -5,19 +5,16 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-
 import test_components as T
-from awhbitahl import memo
+from jennings.memory import NativeMemory
+
 from awhbitahl import components as C
 from awhbitahl import counters as K
-from awhbitahl.native import mpu_of
-from awhbitahl.native import periods_of
-from jennings.memory import NATIVE, NativeMemory
+from awhbitahl import memo
+from awhbitahl.native import mpu_of, periods_of
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import memo_orbit  # noqa: E402  pylint: disable=wrong-import-position
-
-pytestmark = pytest.mark.skipif(not NATIVE, reason="native core not built")
 
 PLAY = T.PLAY
 

@@ -2,7 +2,7 @@
 (``lines`` [[line, address]], static ``arcs`` [[from, to]] and ``transitions``
 [[address, flag mask, from, to]], ``obligations`` [[line, kind, cell, a, b]]; see
 docs/coverage.md). Enable with
-``[run] plugins = jennings.coverage.plugin``."""
+``[run] plugins = awhbitahl.coverage.plugin``."""
 
 import json
 from collections import Counter
@@ -10,7 +10,7 @@ from collections import Counter
 import coverage
 import numpy as np
 
-from jennings.coverage._core import FALLTHRU, TAKEN
+from awhbitahl.coverage._core import FALLTHRU, TAKEN
 
 __all__ = [
     "PLUGIN_NAME",

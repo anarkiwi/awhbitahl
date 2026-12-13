@@ -4,16 +4,16 @@
 //! memory the calls write, so a learner needs to taint only each class's first call, from the
 //! entry state snapshotted here (see `docs/coverage.md`).
 
-use jennings_core::access::Remap;
-use jennings_core::bus::Bus;
-use jennings_core::cpu::Cpu;
 use crate::flow::FLOW;
 use crate::orbit::Keys;
-use jennings_core::run::{AddrSet, Stop};
 use crate::taint::{
     ended, observed_call, value, FxMap, FxSet, Observer, LOAD, PC_OUT, READ, STACK_LOAD,
     STACK_STORE, STORE, STORE0, WRITE,
 };
+use jennings_core::access::Remap;
+use jennings_core::bus::Bus;
+use jennings_core::cpu::Cpu;
+use jennings_core::run::{AddrSet, Stop};
 
 const INSTR: u32 = 1 << 31;
 /// The kind of the event after an access that reached a location other than its address: the

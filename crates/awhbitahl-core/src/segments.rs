@@ -18,13 +18,13 @@
 //! an address of a group before writing it is run again with the group holding each of its
 //! tuples of values, all its addresses set at once ([`Given`]).
 
+use crate::memo::{reg_use, regs};
+use crate::orbit::Keys;
+use crate::taint::{ended, FxMap, FxSet, REG};
 use jennings_core::access::{access_key, Accesses, Remap, ZERO};
 use jennings_core::bus::Bus;
 use jennings_core::cpu::Cpu;
-use crate::memo::{reg_use, regs};
-use crate::orbit::Keys;
 use jennings_core::run::{returned, AddrSet, Stop};
-use crate::taint::{ended, FxMap, FxSet, REG};
 
 /// The location of the SP a call was entered with: its first segment stores it, and the test
 /// for the call's return reads it before each instruction.

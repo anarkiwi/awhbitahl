@@ -2,7 +2,7 @@
 
 :func:`explain` replays a deterministic driver on a tracing :class:`CoverageMPU`, then walks
 the trace backward from the last instance of each half-covered branch through
-:func:`jennings.dataflow.flow`, down to the input bytes and constants the condition came from.
+:func:`awhbitahl.dataflow.flow`, down to the input bytes and constants the condition came from.
 """
 
 from dataclasses import dataclass
@@ -10,9 +10,9 @@ from functools import lru_cache
 
 import numpy as np
 
-from jennings.coverage._core import EXEC, TAKEN, CoverageMPU, CoverageVM
-from jennings.coverage.cfg import _one_way_pcs
-from jennings.dataflow import REGISTERS, flow
+from awhbitahl.coverage._core import EXEC, TAKEN, CoverageMPU, CoverageVM
+from awhbitahl.coverage.cfg import _one_way_pcs
+from awhbitahl.dataflow import REGISTERS, flow
 
 __all__ = [
     "Constant",
@@ -275,7 +275,7 @@ def explain(run, cov, smcmap=None, symbols=None, progress=False):
 
 def format_explanations(explanations, symbols=None):
     """Compact text of ``explanations``, naming addresses ``label+offset`` from ``symbols``
-    ``{name: address}`` (e.g. from :func:`jennings.coverage.elf.load_elf`)."""
+    ``{name: address}`` (e.g. from :func:`awhbitahl.coverage.elf.load_elf`)."""
     names = {}
     for n, a in sorted((symbols or {}).items(), key=lambda kv: (kv[1], kv[0])):
         names.setdefault(a, n)

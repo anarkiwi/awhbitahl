@@ -3,12 +3,12 @@
 
 use std::collections::HashSet;
 
+use crate::census::Classes;
+use crate::taint::{observed_call, Observer, LOAD, STORE};
 use jennings_core::access::Remap;
 use jennings_core::bus::Bus;
-use crate::census::Classes;
 use jennings_core::cpu::Cpu;
 use jennings_core::run::{AddrSet, Stop};
-use crate::taint::{observed_call, Observer, LOAD, STORE};
 
 const STEP: u32 = 1 << 31;
 /// The 128-bit FNV prime, folding the devices' state bytes into a call's digest.

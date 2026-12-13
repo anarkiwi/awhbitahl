@@ -3,11 +3,11 @@ import sys
 
 import numpy as np
 import pytest
-from deity_informant import lift
-from deity_informant.vm import run_sub
-
+from cloudchaymber.isa import lift
+from cloudchaymber.vm import run_sub
 from helpers import build_mpu, load_program, run_to
-from jennings.coverage import (
+
+from awhbitahl.coverage import (
     EXEC,
     FALLTHRU,
     OPERAND,
@@ -18,7 +18,7 @@ from jennings.coverage import (
     CoverageMPU,
     CoverageVM,
 )
-from jennings.devices.mpu6502 import MPU
+from awhbitahl.coverage.engine import PcodeMPU as MPU
 
 ORG = 0x0800
 
@@ -248,9 +248,9 @@ def test_core_does_not_import_numpy():
 
 
 def test_coverage_plugin_import_is_light():
-    code = "import sys, jennings.coverage.pytest_plugin; assert 'numpy' not in sys.modules"
+    code = "import sys, awhbitahl.coverage.pytest_plugin; assert 'numpy' not in sys.modules"
     subprocess.run([sys.executable, "-c", code], check=True)
-    import jennings.coverage as package  # pylint: disable=import-outside-toplevel
+    import awhbitahl.coverage as package  # pylint: disable=import-outside-toplevel
 
     assert package.CoverageMap is CoverageMap
     with pytest.raises(AttributeError):

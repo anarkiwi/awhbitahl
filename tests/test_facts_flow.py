@@ -4,16 +4,13 @@ import threading
 import time
 import types
 
+import helpers as H
 import numpy as np
 import pytest
 
-import helpers as H
-from awhbitahl import kept, memo
 from awhbitahl import components as C
 from awhbitahl import facts as F
-from jennings.memory import NATIVE
-
-pytestmark = pytest.mark.skipif(not NATIVE, reason="native core not built")
+from awhbitahl import kept, memo
 
 #: A song position of period 5 and two sweeps of periods 7 and 11 that nothing follows, each
 #: reading a table at its value; a byte stored before it is loaded; a count nothing reads.

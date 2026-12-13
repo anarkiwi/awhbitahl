@@ -10,15 +10,15 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
-use jennings_core::access::{Accesses, Remap};
-use jennings_core::bus::Bus;
 use crate::census::{Census, Classes};
-use jennings_core::cpu::Cpu;
-use jennings_core::flat::{Digest, FlatMemory};
 use crate::flow::{Kind, FLOW};
 use crate::orbit::Keys;
-use jennings_core::run::{run_to_rts, AddrSet, Stop};
 use di_sem::{BitRule, NO_GATE, OR_GATE};
+use jennings_core::access::{Accesses, Remap};
+use jennings_core::bus::Bus;
+use jennings_core::cpu::Cpu;
+use jennings_core::flat::{Digest, FlatMemory};
+use jennings_core::run::{run_to_rts, AddrSet, Stop};
 
 /// The location of `PcodeVM` register `i` is `REG + i` (A 0, X 1, Y 2, SP 3, C 8 ... N 14).
 pub const REG: u32 = 0x10000;

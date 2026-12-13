@@ -4,13 +4,13 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-
-from jennings.coverage import RETURN, TAKEN, CoverageMPU, call
-from jennings.coverage.elf import line_starts, load_elf, sidecars, write_sidecars
-from jennings.coverage.plugin import load_sidecar
-from jennings.coverage.report import write_data
-from jennings.devices.mpu6502 import MPU
 from coverage_data import load_coverage
+
+from awhbitahl.coverage import RETURN, TAKEN, CoverageMPU, call
+from awhbitahl.coverage.elf import line_starts, load_elf, sidecars, write_sidecars
+from awhbitahl.coverage.engine import PcodeMPU as MPU
+from awhbitahl.coverage.plugin import load_sidecar
+from awhbitahl.coverage.report import write_data
 
 FIX = Path(__file__).parent / "fixtures" / "sequencer"
 ELF = FIX / "sequencer.bin.elf"

@@ -4,13 +4,10 @@ import importlib
 import random
 
 import pytest
-
 from helpers import COUNTERS, image
-from awhbitahl import kept, memo
-from jennings.memory import NATIVE
 from test_memo import MAX_CYCLES, PLAY, RAM, _soup, brute_force, machine
 
-pytestmark = pytest.mark.skipif(not NATIVE, reason="native core not built")
+from awhbitahl import kept, memo
 
 #: The whole state of :data:`RAM`'s memory and the registers carried between calls.
 WHOLE = memo.state_cells(**RAM)

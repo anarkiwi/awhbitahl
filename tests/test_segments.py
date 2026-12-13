@@ -7,22 +7,19 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-
 import test_components as T
 from helpers import IO
+
 from awhbitahl import certificate as V
 from awhbitahl import components as C
 from awhbitahl import segments as S
 from awhbitahl.native import REG, Remap, periods_of
-from jennings.memory import NATIVE
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import cover_compare  # noqa: E402  pylint: disable=wrong-import-position
 import cover_segments  # noqa: E402  pylint: disable=wrong-import-position
 import cover_sites  # noqa: E402  pylint: disable=wrong-import-position
 import cover_verify  # noqa: E402  pylint: disable=wrong-import-position
-
-pytestmark = pytest.mark.skipif(not NATIVE, reason="native core not built")
 
 PLAY = T.PLAY
 X, SP, D = REG + 1, REG + 3, REG + 11

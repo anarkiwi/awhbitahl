@@ -4,18 +4,15 @@ one."""
 import dataclasses
 
 import pytest
-
 from helpers import image
-from awhbitahl import kept, memo
 from jennings import machine as M
-from awhbitahl import reference as R
-from awhbitahl import certificate as V
-from awhbitahl import facts as F
 from jennings.devices.mpu6502 import HOME
-from jennings.memory import NATIVE
 from test_memo import PLAY, machine
 
-pytestmark = pytest.mark.skipif(not NATIVE, reason="native core not built")
+from awhbitahl import certificate as V
+from awhbitahl import facts as F
+from awhbitahl import kept, memo
+from awhbitahl import reference as R
 
 MAX_CYCLES = 5_000
 IO = [range(0xB000, 0xC000)]

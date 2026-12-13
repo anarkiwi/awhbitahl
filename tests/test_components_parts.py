@@ -8,18 +8,16 @@ from pathlib import Path
 import networkx as nx
 import numpy as np
 import pytest
-
 from helpers import IO
+
 from awhbitahl import components as C
 from awhbitahl import counters
 from awhbitahl.native import CONST, REG, Digraph
-from jennings.memory import NATIVE
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import graph_bench  # noqa: E402  pylint: disable=wrong-import-position
 
 #: Tests whose graphs are condensed by the native core.
-needs_native = pytest.mark.skipif(not NATIVE, reason="native core not built")
 
 
 def learner_result(persistent, deps, edges, sites):
@@ -51,7 +49,6 @@ def test_spans_sort_ranges_and_pairs_and_split_stepped_ranges():
     assert C.excluded(locs, got).tolist() == [False, True, True, False, True, False]
 
 
-@needs_native
 def test_closures_are_sink_components_with_their_ancestors_smallest_first():
     deps = {2: {1}, 3: {2, 4}, 4: {3}, 6: {5}, 7: {7}}
     g = C.Graph(deps, range(1, 8))
@@ -68,7 +65,6 @@ def random_deps(rng):
     return deps, cells
 
 
-@needs_native
 @pytest.mark.parametrize("seed", range(60))
 def test_the_graph_core_condenses_as_networkx_does(seed):
     rng = random.Random(seed)
@@ -95,7 +91,6 @@ def test_the_graph_core_condenses_as_networkx_does(seed):
     assert C.closures(deps, cells)[0] == closures
 
 
-@needs_native
 def test_the_native_graph_refuses_edges_and_components_it_does_not_hold():
     with pytest.raises(ValueError, match="length"):
         Digraph(3, [0, 1], [1])
@@ -109,7 +104,6 @@ def test_the_native_graph_refuses_edges_and_components_it_does_not_hold():
     assert len(Digraph(0, [], [])) == 0 and Digraph(0, [], []).longest() == 0
 
 
-@needs_native
 def test_learner_results_become_components_feeding_from_the_sites_they_taint():
     got = learner_result(
         persistent=[1, 2, 3, 0x0150, 0xB012],
@@ -126,7 +120,6 @@ def test_learner_results_become_components_feeding_from_the_sites_they_taint():
     assert comps.feeding == (1,)
 
 
-@needs_native
 def test_widening_joins_the_cells_that_told_a_conflict_apart_with_their_ancestors():
     got = learner_result([1, 2, 3, 4], {2: {1}, 4: {3}}, [], {(0x10, "w"): {2}})
     comps = C._components(got, 4, ())
@@ -152,7 +145,6 @@ def tied_comps(order):
     return C._components(learner_result(order, deps, [], {(0x10, "r"): {13}}), 4, ())
 
 
-@needs_native
 def test_closures_tied_on_size_and_smallest_cell_are_ordered_by_their_members():
     want = (frozenset({0, 13}), frozenset({0, 35}), frozenset({0, 36}))
     for order in ([0, 13, 35, 36], [36, 35, 13, 0], [35, 0, 36, 13]):
@@ -163,14 +155,12 @@ def test_closures_tied_on_size_and_smallest_cell_are_ordered_by_their_members():
     assert C.closure_order({3, 1}) < C.closure_order({0, 1, 2})
 
 
-@needs_native
 def test_widening_that_adds_nothing_returns_its_input():
     comps = tied_comps([0, 13, 35, 36])
     nothing = {i: (0, 1, frozenset()) for i in range(len(comps.closures))}
     assert C.widen(comps, C.Cycles({}, (0, 1), nothing, 4)) == comps
 
 
-@needs_native
 def test_conflicts_no_cell_explains_end_the_widening(monkeypatch):
     comps, rounds = tied_comps([0, 13, 35, 36]), []
 

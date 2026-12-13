@@ -5,9 +5,9 @@ import os
 import numpy as np
 from coverage import CoverageData
 
-from jennings.coverage._core import EXEC
-from jennings.coverage.cfg import LEN
-from jennings.coverage.plugin import PLUGIN_NAME, load_sidecar
+from awhbitahl.coverage._core import EXEC
+from awhbitahl.coverage.cfg import LEN
+from awhbitahl.coverage.plugin import PLUGIN_NAME, load_sidecar
 
 __all__ = ["executed_arcs", "held", "write_data"]
 

@@ -7,20 +7,17 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-
 import test_components as T
 from helpers import IO
+
 from awhbitahl import certificate as V
-from jennings.coverage.elf import load_elf
 from awhbitahl import components as C
 from awhbitahl import taints as TA
+from awhbitahl.coverage.elf import load_elf
 from awhbitahl.native import Learner, Remap
-from jennings.memory import NATIVE
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import cover_verify  # noqa: E402  pylint: disable=wrong-import-position
-
-pytestmark = pytest.mark.skipif(not NATIVE, reason="native core not built")
 
 PLAY = T.PLAY
 SOURCES = {

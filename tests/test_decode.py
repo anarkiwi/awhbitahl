@@ -4,13 +4,18 @@ data flow, ``isa.addresses`` and concrete execution."""
 import itertools
 import random
 
+import jennings
 import numpy as np
 import pytest
+from cloudchaymber import vsa
+from helpers import step_observed
+from jennings import isa
+from jennings.disassembler import Disassembler
+from jennings.opcodes import MEM_MODES, OPCODES
 
-import jennings
-from jennings import dataflow, decoding, isa
-from jennings.coverage import vsa
-from jennings.decoding import (
+from awhbitahl import dataflow, decoding
+from awhbitahl.coverage.engine import PcodeMPU as MPU
+from awhbitahl.decoding import (
     DTYPE,
     INDEX,
     KIND,
@@ -33,10 +38,6 @@ from jennings.decoding import (
     taken,
     transfer,
 )
-from jennings.devices.mpu6502 import MPU
-from jennings.disassembler import Disassembler
-from jennings.opcodes import MEM_MODES, OPCODES
-from helpers import step_observed
 
 PC = 0x0400
 OPERANDS = [(0x00, 0x00), (0x7F, 0x12), (0x80, 0xFF), (0xFF, 0x7F), (0x34, 0xC0)]
@@ -377,12 +378,3 @@ def test_taken_matches_branch_execution():
     for op in (0x4C, 0xEA, 0x20):
         with pytest.raises(ValueError):
             taken(op)
-
-
-def test_lazy_top_level_exports():
-    for name, module in jennings.EXPORTS.items():
-        assert getattr(jennings, name) is getattr(__import__(module, fromlist=[name]), name)
-    assert set(jennings.EXPORTS) <= set(dir(jennings))
-    assert jennings.decode is decode
-    with pytest.raises(AttributeError):
-        jennings.no_such_name  # pylint: disable=pointless-statement

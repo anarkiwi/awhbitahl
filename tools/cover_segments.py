@@ -85,7 +85,8 @@ def main(argv=None):
         help="hex, a volatile range (repeatable)",
     )
     args = ap.parse_args(argv)
-    return 0 if all([report(path, args) for path in args.states]) else 1
+    results = [report(path, args) for path in args.states]
+    return 0 if all(results) else 1
 
 
 if __name__ == "__main__":

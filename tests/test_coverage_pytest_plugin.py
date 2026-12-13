@@ -2,16 +2,16 @@ import os
 from pathlib import Path
 
 import coverage
+import jennings
 import pytest
 from coverage import CoverageData
-
-import jennings
 from jennings.assembler import Assembler
-from jennings.coverage import CoverageMPU
-from jennings.coverage.listing import Listing
-from jennings.coverage.plugin import PLUGIN_NAME
-from jennings.coverage.pytest_plugin import Cov6502
-from jennings.coverage.report import executed_arcs
+
+from awhbitahl.coverage import CoverageMPU
+from awhbitahl.coverage.listing import Listing
+from awhbitahl.coverage.plugin import PLUGIN_NAME
+from awhbitahl.coverage.pytest_plugin import Cov6502
+from awhbitahl.coverage.report import executed_arcs
 
 pytest_plugins = ["pytester"]
 
@@ -20,7 +20,7 @@ BRANCH = ["LDA $10", "BEQ $0806", "LDX #$01", "NOP"]
 
 INNER = """
 import pytest
-from jennings.coverage import CoverageMPU
+from awhbitahl.coverage import CoverageMPU
 
 ORG, END, CODE, SRC = {org}, {end}, {code!r}, {src!r}
 
@@ -79,7 +79,7 @@ def _project(pytester):
     Listing.disassemble(_run(0).memory, [ORG]).write(src)
     pytester.makepyfile(test_inner=INNER.format(org=ORG, end=END, code=_code(), src=str(src)))
     (pytester.path / ".coveragerc").write_text(
-        "[run]\nplugins = jennings.coverage.plugin\nbranch = True\n"
+        "[run]\nplugins = awhbitahl.coverage.plugin\nbranch = True\n"
     )
     return pytester, str(src)
 

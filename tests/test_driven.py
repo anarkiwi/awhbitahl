@@ -7,19 +7,16 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-
 import test_components as T
+
 from awhbitahl import certificate as V
 from awhbitahl import components as C
 from awhbitahl import driven as D
 from awhbitahl import segments as S
-from jennings.memory import NATIVE
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import cover_compare  # noqa: E402  pylint: disable=wrong-import-position
 import cover_verify  # noqa: E402  pylint: disable=wrong-import-position
-
-pytestmark = pytest.mark.skipif(not NATIVE, reason="native core not built")
 
 PLAY = T.PLAY
 

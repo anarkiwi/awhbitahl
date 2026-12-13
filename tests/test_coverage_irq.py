@@ -1,10 +1,12 @@
 import numpy as np
 import pytest
-
+from helpers import assemble_block, poke
 from jennings.assembler import Assembler
-from jennings.coverage import CoverageMap, CoverageMPU, READ
-from jennings.coverage.report import held
-from jennings.coverage.smc import (
+
+from awhbitahl.coverage import READ, CoverageMap, CoverageMPU
+from awhbitahl.coverage.engine import PcodeMPU as MPU
+from awhbitahl.coverage.report import held
+from awhbitahl.smc import (
     VECTORS,
     analyze,
     check,
@@ -12,8 +14,6 @@ from jennings.coverage.smc import (
     obligations,
     write_obligations,
 )
-from jennings.devices.mpu6502 import MPU
-from helpers import assemble_block, poke
 
 
 class _Refs(dict):

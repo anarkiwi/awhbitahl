@@ -1,6 +1,6 @@
 # Run facts
 
-`jennings.coverage.facts` gives the facts a lifter takes about a routine called again and again
+`awhbitahl.facts` gives the facts a lifter takes about a routine called again and again
 (a periodic driver's play) from each of its start states: every instruction's data accesses, the
 instructions run and the edges between them, each proven by a verified
 [certificate](coverage.md#certificates-and-their-verification) with every load of an input
@@ -10,7 +10,7 @@ and index of indexed and indirect ones. The result is plain data: a frozen `Fact
 frozensets and tuples, which a consumer copies field by field into its own type.
 
 ```python
-from jennings.coverage import facts as F
+from awhbitahl import facts as F
 
 io = ((0xB000, 0xC000),)   # the machine's I/O block
 facts = F.certify([state0, state1], play, volatile=io, inputs=io, values=True)
@@ -60,7 +60,7 @@ it proves none.
 ### Closure
 
 `closure(image, pc, volatile=(), *, limit=MEMO_LIMIT, max_cycles, inputs)` runs
-`jennings.memo.orbit` from the state over `memo.state_cells` (all memory but `volatile` and
+`awhbitahl.memo.orbit` from the state over `memo.state_cells` (all memory but `volatile` and
 `inputs`, and the registers a call hands the next), `volatile` and `inputs` volatile, and gives
 `Closed(calls, accesses, edges)` where the whole state at a call's entry repeats an earlier
 one within `limit` calls; None where it stays open, a call loads a volatile address (an input
@@ -198,7 +198,7 @@ value a write of `calls` calls of `pc` (`A = 0`, each as `run_to_rts`, whatever 
 there: a store, a read-modify-write's store, a push, the return address a call pushes. A byte
 holds no value but these, so they are every value it held over the calls. The native core's
 `stored_calls` observes them in one pass, a 256-bit set per byte of the mask
-(`jennings._core.Stored`); `ran`, a `components.Calls` yet to run, has its census run along, and
+(`awhbitahl._native.Stored`); `ran`, a `components.Calls` yet to run, has its census run along, and
 a call that does not return then ends the pass and fails the census, as in `valued`.
 
 `data_values(image, pc, cert, facts, volatile=(), *, max_cycles, calls=None)` gives `(values,

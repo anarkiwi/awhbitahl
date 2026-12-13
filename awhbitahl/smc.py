@@ -11,12 +11,23 @@ from collections import defaultdict
 from typing import NamedTuple
 
 import numpy as np
-
-from jennings.coverage._core import EXEC, RETURN, TAKEN
-from jennings.coverage.plugin import save_sidecar
-from cloudchaymber.vsa import TOP8, TOP16, bits, from_bool, from_values, is_single
-from cloudchaymber.vsa import rot, step, template, word, writes
+from cloudchaymber.vsa import (
+    TOP8,
+    TOP16,
+    bits,
+    from_bool,
+    from_values,
+    is_single,
+    rot,
+    step,
+    template,
+    word,
+    writes,
+)
 from jennings.opcodes import MEM_MODES, MODE_LEN, OPCODES
+
+from awhbitahl.coverage._core import EXEC, RETURN, TAKEN
+from awhbitahl.coverage.plugin import save_sidecar
 
 __all__ = [
     "VECTORS",
@@ -636,7 +647,7 @@ def obligations(smc):
 
 def obligation_rows(smc):
     """``(Obligation, rows)``: sidecar rows ``[kind, cell, a, b]`` any of which satisfies it
-    (see ``jennings.coverage.report.held``); an image-byte variant also holds when an
+    (see ``awhbitahl.coverage.report.held``); an image-byte variant also holds when an
     instruction ``b`` covering the cell ran unwritten, and a chain edge from a source that is
     not a handler on its vector when the handler follows no target or any of that vector's."""
     for ob in obligations(smc):

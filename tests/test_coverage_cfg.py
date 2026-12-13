@@ -1,14 +1,15 @@
-"""Static flow helpers of jennings.coverage.cfg and the coverage driver's instruction counter."""
+"""Static flow helpers of awhbitahl.coverage.cfg and the coverage driver's instruction counter."""
 
 import itertools
 
 import networkx as nx
 import numpy as np
 import pytest
+from jennings.opcodes import OPCODES
 
-import jennings.coverage
-from jennings.coverage import FALLTHRU, RETURN, TAKEN, CoverageMPU, call
-from jennings.coverage.cfg import (
+import awhbitahl.coverage
+from awhbitahl.coverage import FALLTHRU, RETURN, TAKEN, CoverageMPU, call
+from awhbitahl.coverage.cfg import (
     LEN,
     STOPS,
     control_dependence,
@@ -18,7 +19,6 @@ from jennings.coverage.cfg import (
     return_edges,
     successors,
 )
-from jennings.opcodes import OPCODES
 
 
 def test_instruction_bytes_marks_each_instruction_and_wraps():
@@ -145,7 +145,7 @@ def _covered(m10, m11=0):
 
 def test_one_way_names_the_untaken_target():
     mem = _covered(0).memory
-    assert jennings.coverage.one_way is one_way
+    assert awhbitahl.coverage.one_way is one_way
     assert one_way(_covered(0).cov, mem) == {(0x1002, 0x1004), (0x1008, 0x1008)}
     assert one_way(_covered(1).cov, mem) == {(0x1002, 0x1006), (0x1008, 0x1008)}
     both = _covered(0).cov

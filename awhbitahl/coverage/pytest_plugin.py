@@ -49,7 +49,7 @@ class Cov6502:
 
     def mpu(self, **kwargs):
         """A new ``CoverageMPU(**kwargs)``, recorded."""
-        from jennings.coverage._core import CoverageMPU
+        from awhbitahl.coverage._core import CoverageMPU
 
         return self.adopt(CoverageMPU(**kwargs))
 
@@ -66,7 +66,7 @@ class Cov6502:
 
     def coverage(self):
         """The union of the recorded coverage maps."""
-        from jennings.coverage._core import CoverageMap
+        from awhbitahl.coverage._core import CoverageMap
 
         maps = {id(m): m for m in (getattr(o, "cov", o) for o in self.recorded)}
         merged = CoverageMap()
@@ -96,7 +96,7 @@ def cov6502(request):
     rec = Cov6502()
     yield rec
     if request.config.option.cov6502 and rec.paths:
-        from jennings.coverage.report import write_data
+        from awhbitahl.coverage.report import write_data
 
         write_data(
             rec.coverage(), rec.paths, context=request.node.nodeid, data=_data(request.config)

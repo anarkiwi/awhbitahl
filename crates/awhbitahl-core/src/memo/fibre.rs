@@ -4,10 +4,10 @@
 //! read the fibre; what a segment does is learned from one ordinary call (`docs/memo.md`).
 
 use super::{regs, set_regs, Memo, MemoStats, Over, Run, Tuning, SP};
+use crate::taint::{FxMap, REG};
 use jennings_core::bus::Bus;
 use jennings_core::cpu::Cpu;
 use jennings_core::run::Stop;
-use crate::taint::{FxMap, REG};
 
 /// A and the flags.
 const VALUES: u16 = 0x6F01;

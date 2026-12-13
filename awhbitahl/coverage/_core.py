@@ -1,10 +1,11 @@
-"""Coverage recording in the engine VM and MPU, re-exported by :mod:`jennings.coverage`."""
+"""Coverage recording in the engine VM and MPU, re-exported by :mod:`awhbitahl.coverage`."""
 
 import numpy as np
-from deity_informant import PcodeVM
-
-from jennings.devices.mpu6502 import MPU, _JAM
+from cloudchaymber.vm import PcodeVM
 from jennings.isa import is_branch, length
+
+from awhbitahl.coverage.engine import JAM as _JAM
+from awhbitahl.coverage.engine import PcodeMPU
 
 __all__ = [
     "EXEC",
@@ -218,8 +219,8 @@ class CoverageVM(PcodeVM):
         return nxt
 
 
-class CoverageMPU(MPU):
-    """``MPU`` over ``CoverageVM``; ``cov`` persists across ``reset()``."""
+class CoverageMPU(PcodeMPU):
+    """``PcodeMPU`` over ``CoverageVM``; ``cov`` persists across ``reset()``."""
 
     VM = CoverageVM
 

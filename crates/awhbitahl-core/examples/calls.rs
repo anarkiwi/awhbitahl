@@ -5,7 +5,8 @@
 
 use std::time::Instant;
 
-use jennings_core::{orbit, run_to_rts, AddrSet, Census, Cpu, Learn};
+use awhbitahl_core::{orbit, Census, Learn};
+use jennings_core::{run_to_rts, AddrSet, Cpu};
 
 fn image(path: &str) -> Box<[u8; 0x10000]> {
     let data = std::fs::read(path).expect("read IMAGE");

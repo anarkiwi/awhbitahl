@@ -12,19 +12,19 @@ from dataclasses import dataclass, field
 from functools import reduce
 
 import numpy as np
-from tqdm import tqdm
-
-from awhbitahl import memo
-from awhbitahl import certificate as V
-from awhbitahl import components as C
-from jennings.coverage.cfg import instruction_bytes, stored_first
-from awhbitahl.entry import entered, stub
-from awhbitahl.threads import _beside
-from jennings.decoding import LENGTH
-from awhbitahl.native import Cancel, Stored, Valued
 from jennings.isa import RMW_MNEMONICS
 from jennings.machine import cap
 from jennings.opcodes import OPCODES
+from tqdm import tqdm
+
+from awhbitahl import certificate as V
+from awhbitahl import components as C
+from awhbitahl import memo
+from awhbitahl.coverage.cfg import instruction_bytes, stored_first
+from awhbitahl.decoding import LENGTH
+from awhbitahl.entry import entered, stub
+from awhbitahl.native import Cancel, Stored, Valued
+from awhbitahl.threads import _beside
 
 #: The calls a certificate or closure may cover at most.
 LIMIT = 2_000_000

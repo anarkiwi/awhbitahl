@@ -13,10 +13,10 @@ from dataclasses import dataclass, field, fields, replace
 import numpy as np
 from tqdm import tqdm
 
-from awhbitahl import memo
 from awhbitahl import components as C
 from awhbitahl import driven as D
 from awhbitahl import inputs as I
+from awhbitahl import memo
 from awhbitahl import segments as S
 from awhbitahl import taints as T
 from awhbitahl.native import REG, periods_of

@@ -2,13 +2,10 @@
 so the addresses its accesses take and the branch arms it runs over the states up to the repeat
 are every run's, the check of a lift's bounds and decisions (no part of the lift)."""
 
-import pytest
-from jennings.memory import NATIVE
-
 import progs as W
-from awhbitahl import orbit
+import pytest
 
-pytestmark = pytest.mark.skipif(not NATIVE, reason="needs jennings' native core")
+from awhbitahl import orbit
 
 #: A position stepped by 3 modulo 9 picks a row of ``rows`` through a pair; a row byte of
 #: `$80` or more (none is) stores through another pair, which nothing bounds.

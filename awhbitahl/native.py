@@ -11,13 +11,15 @@ from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
 
 # pylint: disable-next=import-error,no-name-in-module
-from awhbitahl._native import Cancel as _Cancel
 from awhbitahl._native import (
     BASE,
     CONST,
     MAX_FORKS,
     MAX_SEGMENTS,
     REG,
+)
+from awhbitahl._native import Cancel as _Cancel
+from awhbitahl._native import (
     Census,
     Core,
     Digraph,
@@ -230,4 +232,3 @@ class MPU:
         """Set the registers and memory to the state the first call of class ``cls`` of a
         :class:`Census` run from this core's memory started from."""
         self._core.restore(census, cls)
-

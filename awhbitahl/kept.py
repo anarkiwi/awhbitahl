@@ -9,7 +9,6 @@ import importlib
 from dataclasses import dataclass, field
 
 import numpy as np
-
 from jennings.devices.mpu6502 import HOME
 
 from awhbitahl.native import REG
@@ -46,7 +45,7 @@ def gates(comps):
     if not edges:
         return {}
     ends = [(x, -1) for x in getattr(comps, "exits", ())]
-    cd = importlib.import_module("jennings.coverage.cfg").control_dependence([*edges, *ends])
+    cd = importlib.import_module("awhbitahl.coverage.cfg").control_dependence([*edges, *ends])
     cond = {pc: set(v) for (pc, kind), v in comps.sites.items() if kind == C.CONTROL}
     out = {}
     for pc, first in cd.items():

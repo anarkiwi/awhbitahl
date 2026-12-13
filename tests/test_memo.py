@@ -6,18 +6,15 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-
 from helpers import COUNTERS, image
+from jennings.memory import NativeMemory
+
 from awhbitahl import memo
-from jennings.coverage.elf import load_elf
-from awhbitahl.native import mpu_of
-from awhbitahl.native import REG, Remap
-from jennings.memory import NATIVE, NativeMemory
+from awhbitahl.coverage.elf import load_elf
+from awhbitahl.native import REG, Remap, mpu_of
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import memo_orbit  # noqa: E402  pylint: disable=wrong-import-position
-
-pytestmark = pytest.mark.skipif(not NATIVE, reason="native core not built")
 
 PLAY = 0x1000
 MAX_CYCLES = 100_000

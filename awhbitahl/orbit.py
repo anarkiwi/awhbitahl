@@ -5,12 +5,12 @@ instruction's data accesses take over them are exact. Where memory as a whole do
 soon, :func:`cover` stops where jennings' components say every access and edge has been seen."""
 
 import numpy as np
-from awhbitahl import components
-from awhbitahl.native import Remap, mpu_of
+from cloudchaymber import masks
 from jennings.memory import NativeMemory
 from jennings.opcodes import OPCODES
 
-from cloudchaymber import masks
+from awhbitahl import components
+from awhbitahl.native import Remap, mpu_of
 
 #: The calls :func:`cover` follows an entry for at most.
 COVER_LIMIT = 2_000_000

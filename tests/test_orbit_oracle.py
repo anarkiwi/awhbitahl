@@ -6,16 +6,14 @@ import hashlib
 import random
 
 import numpy as np
+import progs as W
 import pytest
+from cloudchaymber import masks
 from jennings.devices.mpu6502 import NativeMPU
-from jennings.memory import NATIVE, NativeMemory
+from jennings.memory import NativeMemory
 from jennings.opcodes import OPCODES
 
-import progs as W
-from cloudchaymber import masks
 from awhbitahl import orbit
-
-pytestmark = pytest.mark.skipif(not NATIVE, reason="needs jennings' native core")
 
 IO = (0xD000, 0xE000)
 

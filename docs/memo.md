@@ -1,12 +1,12 @@
 # Memoising orbit
 
-`jennings.memo.orbit(mpu, pc, acc, max_cycles, limit, grain="split", fibre=None, keep=None,
+`awhbitahl.memo.orbit(mpu, pc, acc, max_cycles, limit, grain="split", fibre=None, keep=None,
 volatile=None, remap=None, cells=None)` returns what `NativeMPU.orbit` returns for the same
 arguments ([native.md](native.md#drivers)), `(end, states, accesses, edges)`, plus a dict of
 counts, without emulating what it has already seen. `fibre` changes only how much is run
 ([below](#fibre-and-tape)). It rests on determinism alone: it learns no dependences
-and does not use `jennings.coverage.components`. `NativeMPU.orbit` is the oracle the
-tests compare it with. The core is `jennings_core::memo_orbit` (`crates/jennings-core/src/memo.rs`).
+and does not use `awhbitahl.components`. `NativeMPU.orbit` is the oracle the
+tests compare it with. The core is `awhbitahl_core::memo_orbit` (`crates/awhbitahl-core/src/memo.rs`).
 
 ## Units
 
@@ -75,7 +75,7 @@ are let go (`raw`). Units that end at it still end there.
 ## Tuning
 
 `crowd`, `raw` and `saturated` (1024, 65536 and 8) are the core's `Tuning`; `memo_orbit` and
-`jennings.memo.orbit` use those defaults. Every value gives the same result and leaves the same
+`awhbitahl.memo.orbit` use those defaults. Every value gives the same result and leaves the same
 state, because every unit stored is a true record whatever its extent and a start PC given up
 on is emulated. They trade work and memory only:
 
@@ -155,7 +155,7 @@ that read the fibre are in question, and what such a part does from given fibre 
 once and then looked up. The orbit, the memory and the registers left are those without a fibre,
 whatever the cells are: a fibre that does not fit costs time, not exactness.
 
-`fibre="auto"` (`memo.AUTO`) takes the cells `jennings.coverage.counters.loose` finds from the
+`fibre="auto"` (`memo.AUTO`) takes the cells `awhbitahl.counters.loose` finds from the
 state the orbit starts in ([coverage.md](coverage.md#counters-and-state-nothing-follows), with
 the `coverage` extra): the memory that carries state from call to call and taints no address
 and no control transfer. Any other fibre is the caller's choice.
@@ -299,14 +299,14 @@ hashes then being equal, as equal states' hashes always are.
 
 ## Proven orbit from the flow of the calls
 
-`jennings.memo.flow(mpu, pc, acc, max_cycles, limit, keep=..., volatile=...)` gives every access
+`awhbitahl.memo.flow(mpu, pc, acc, max_cycles, limit, keep=..., volatile=...)` gives every access
 and edge of the calls, with nothing sampled. The state is the memory of `keep` outside
 `volatile` together with the registers one call hands the next (X, Y and the flags but B),
 which is `memo.state_cells`. `stats["route"]` names the route each result took:
 
 - `memo-first`: the memo over that state, run to 2^18 calls (`quick`) or `limit`, where it ends
   within them. Its result is returned as it is.
-- `fed`: past those calls, the core's taint (`jennings.coverage.components.learn`, data and
+- `fed`: past those calls, the core's taint (`awhbitahl.components.learn`, data and
   control, the stack included) is taken over every call stepped. The fed cells are the
   persistent locations that taint a load or store address or a branch, together with every
   location their next values depend on. The calls are stepped until the fed cells first repeat
@@ -371,7 +371,7 @@ A reference to compare `flow` with is therefore over the whole state.
 
 ### Leaving out the sink groups
 
-`jennings.kept` handles fed cells that do not repeat within the calls learned from, as when
+`awhbitahl.kept` handles fed cells that do not repeat within the calls learned from, as when
 independent counters of coprime lengths make the joint period long. In the graph of the fed
 cells' dependences (an edge from each location to those whose next values it taints), the sink
 groups are the strongly connected parts that no other fed cell depends on. Groups sharing a
@@ -404,7 +404,7 @@ and it must load no volatile address. A run failing any check, or a unit not rep
 within 2^24 calls (`kept.CHAIN`), or more than 2^22 situations run in all (`kept.RUNS`),
 sends the result to the memo; `kept_orbit(..., runs=n)` holds the situations run to `n`. The
 native core follows each unit on a thread of its own
-(`jennings._core.follow_units`); `kept.python` is the same following in Python, which the tests
+(`awhbitahl._native.follow_units`); `kept.python` is the same following in Python, which the tests
 hold it to. No result of this route is an upper bound.
 
 The native core runs a unit's situations through one memo (`memo_calls` in `memo.rs`). Each

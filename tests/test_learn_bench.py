@@ -6,16 +6,12 @@ import sys
 from pathlib import Path
 
 import pytest
-
 from helpers import COUNTERS, image
-from jennings.memory import NATIVE
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import learn_bench  # noqa: E402  pylint: disable=wrong-import-position
 
 PLAY = 0x1000
-
-pytestmark = pytest.mark.skipif(not NATIVE, reason="native core not built")
 
 
 def test_learned_results_are_saved_and_compared_with_another_build(tmp_path, capsys):

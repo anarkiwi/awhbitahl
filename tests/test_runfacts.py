@@ -1,13 +1,10 @@
 """The certified run facts of an entry (:func:`awhbitahl.runfacts.certify`): slots, bases,
 the values of cells and of patched code, and scratch bytes."""
 
-import pytest
-from jennings.memory import NATIVE
-
 import progs as W
-from awhbitahl import runfacts
+import pytest
 
-pytestmark = pytest.mark.skipif(not NATIVE, reason="needs jennings' native core")
+from awhbitahl import runfacts
 
 #: Play steps a counter through a table (an indexed read), a pointer's table (an indirect read
 #: through $FB) and a patched jump's table, tests a flag it stores the value it holds, and

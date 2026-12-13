@@ -33,7 +33,7 @@ THREADS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "RAYON_
 
 def reference(path):
     """The facts module at `path`, loaded beside the installed one."""
-    spec = importlib.util.spec_from_file_location("jennings.coverage._facts_ref", path)
+    spec = importlib.util.spec_from_file_location("awhbitahl.coverage._facts_ref", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod

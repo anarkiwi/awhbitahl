@@ -2,21 +2,19 @@
 
 import random
 
+import helpers as H
 import numpy as np
 import pytest
-
-import helpers as H
+from jennings.memory import NativeMemory
 from test_memo import _soup
+
 from awhbitahl import components as C
 from awhbitahl import facts as F
-from awhbitahl.native import mpu_of
-from awhbitahl.native import Census, Stored
-from jennings.memory import NATIVE, NativeMemory
+from awhbitahl.native import Census, Stored, mpu_of
 
 py65 = pytest.importorskip("py65.devices.mpu6502")
 py65_memory = pytest.importorskip("py65.memory")
 
-pytestmark = pytest.mark.skipif(not NATIVE, reason="native core not built")
 
 #: Play writing by a read-modify-write, indexed, indirect, a push and into its own code, which
 #: it also loads and branches on.

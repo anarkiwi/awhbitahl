@@ -1,6 +1,6 @@
 # Coverage
 
-`jennings.coverage` records which bytes a 6502 program executed, which way each branch
+`awhbitahl.coverage` records which bytes a 6502 program executed, which way each branch
 went, and which data bytes it read or wrote. Recording lives in the engine VM
 (`CoverageVM`), so deity-informant's drivers (`run_sub`, `run_irq`, `run_irq_driven`)
 are covered as well as `CoverageMPU.step`. On top of the recording sit coverage.py
@@ -9,7 +9,7 @@ analysis with test obligations, `explain` for branches that only went one way, a
 plugin.
 
 ```bash
-pip install jennings[coverage]   # numpy, coverage.py, pyelftools, tqdm
+pip install awhbitahl   # numpy, coverage.py, pyelftools, tqdm
 ```
 
 ## Walkthrough: the sequencer fixture
@@ -23,11 +23,11 @@ docker build --target artifacts --output type=local,dest=tests/fixtures/sequence
 ```
 
 ```python
-from jennings.coverage import CoverageMPU, call
-from jennings.coverage.elf import load_elf, write_sidecars
-from jennings.coverage.explain import explain
-from jennings.coverage.report import write_data
-from jennings.coverage.smc import analyze, check, write_obligations
+from awhbitahl.coverage import CoverageMPU, call
+from awhbitahl.coverage.elf import load_elf, write_sidecars
+from awhbitahl.explain import explain
+from awhbitahl.coverage.report import write_data
+from awhbitahl.smc import analyze, check, write_obligations
 
 mem, syms = load_elf("sequencer.bin.elf")
 
@@ -73,7 +73,7 @@ branch. Interrupt-driven code adds vector obligations ([Interrupts](#interrupts)
 [pytest plugin](#pytest-plugin) records each test's coverage under its node id.
 
 ```python
-from jennings.coverage import CoverageMPU, CoverageMap, EXEC, call, one_way
+from awhbitahl.coverage import CoverageMPU, CoverageMap, EXEC, call, one_way
 
 mpu = CoverageMPU(pc=0x0800)          # drop-in MPU; mpu.cov survives reset()
 ...                                   # load code, mpu.step() / mpu.irq() / mpu.nmi()
@@ -87,7 +87,7 @@ total |= CoverageMap.load("b.npz")    # OR flags, add hits, union the sets
 
 from deity_informant import lift
 from deity_informant.vm import run_sub
-from jennings.coverage import CoverageVM
+from awhbitahl.coverage import CoverageVM
 vm = CoverageVM(mem)                  # any PcodeVM driver
 run_sub(vm, 0x1000, {}, lift)
 vm.cov
@@ -133,7 +133,7 @@ pointer, the previous target of the next `chains` record. `save` writes one `.np
 `address` holds `n // steps & $FF` before the `n`-th instruction, so code polling a
 hardware counter there terminates. There is no default address: the caller names it.
 
-`jennings.coverage.cfg` holds the static flow helpers: `successors(mem, pc)`,
+`awhbitahl.coverage.cfg` holds the static flow helpers: `successors(mem, pc)`,
 `instruction_bytes(mem, starts)` (`bool[65536]` of every byte of the instructions starting
 in the mask `starts`, wrapping at `$FFFF`), `control_operands(mem, starts)` (the operand
 bytes of the branches, `JMP`s and `JSR`s among them, wrapping likewise), `STOPS` (the opcodes
@@ -146,13 +146,13 @@ postdominators with a virtual exit after every sink) and `one_way(cov, mem)`.
 ## Reporting
 
 `coverage report/html/xml/lcov` (with `--fail-under`) work on 6502 code through the
-`jennings.coverage.plugin` coverage.py plugin. A reported source `prog.s` needs a sidecar
+`awhbitahl.coverage.plugin` coverage.py plugin. A reported source `prog.s` needs a sidecar
 `prog.s.jcov`; `Listing` produces both from memory, entry points and a `CoverageMap`, and
 `write_data` turns a `CoverageMap` into coverage.py branch data.
 
 ```python
-from jennings.coverage.listing import Listing
-from jennings.coverage.report import write_data
+from awhbitahl.coverage.listing import Listing
+from awhbitahl.coverage.report import write_data
 
 listing = Listing.disassemble(mpu.memory, [0x0800], mpu.cov, ranges=[(0x0800, 0x0FFF)])
 listing.write("prog.s")                       # prog.s + prog.s.jcov
@@ -166,7 +166,7 @@ pass the same open `coverage.CoverageData` as `data=`.
 ```ini
 # .coveragerc
 [run]
-plugins = jennings.coverage.plugin
+plugins = awhbitahl.coverage.plugin
 data_file = .coverage-6502
 branch = True
 ```
@@ -190,7 +190,7 @@ inside those inclusive spans (targets elsewhere are left undecoded).
 ### Computed transfers
 
 `Listing.disassemble(..., resolve=True)` also decodes code reached only through table entries
-a run never took (`jennings.coverage.resolve`). It is opt-in because even when a run executed
+a run never took (`awhbitahl.resolve`). It is opt-in because even when a run executed
 every table target, an unbounded index can find a valid-looking target in data the run never
 touched.
 
@@ -236,13 +236,13 @@ both lines with their addresses.
 
 ## Sources from ELF/DWARF
 
-`jennings.coverage.elf` reports the original assembly and C of a program built with debug
+`awhbitahl.coverage.elf` reports the original assembly and C of a program built with debug
 line tables (e.g. llvm-mos `-g`, whose `.elf` sits beside the binary).
 
 ```python
-from jennings.coverage import CoverageMPU, call
-from jennings.coverage.elf import load_elf, write_sidecars
-from jennings.coverage.report import write_data
+from awhbitahl.coverage import CoverageMPU, call
+from awhbitahl.coverage.elf import load_elf, write_sidecars
+from awhbitahl.coverage.report import write_data
 
 mem, syms = load_elf("prog.elf")              # 64K image of PT_LOAD segments, {symbol: address}
 mpu = CoverageMPU(memory=mem.tolist())
@@ -255,7 +255,7 @@ write_data(mpu.cov, sources)
 
 Every instruction start inside a DWARF row's range `[address, next row address)` maps to the
 row's line (line-0 rows continue the previous line), so a C line usually owns several
-addresses. Arcs come from each instruction's static successors (`jennings.coverage.cfg`):
+addresses. Arcs come from each instruction's static successors (`awhbitahl.coverage.cfg`):
 flow within a line adds no arc, a branch or jump back into its own line is `(L, -L)`, flow
 with no successor in the same source exits `(L, -L)`, and the given entries, `JSR` callees
 and starts with no static predecessor (e.g. RTS-dispatch targets) enter `(-L, L)`. DWARF
@@ -283,11 +283,11 @@ docker build --target artifacts --output type=local,dest=tests/fixtures/sequence
 
 ## Static SMC analysis
 
-`jennings.coverage.smc.analyze` finds, without running the program, every instruction that can
+`awhbitahl.smc.analyze` finds, without running the program, every instruction that can
 write each code byte and the values the byte can hold.
 
 ```python
-from jennings.coverage.smc import analyze
+from awhbitahl.smc import analyze
 
 smc = analyze(mem, {syms["init"]: {"a": {0, 1}}, syms["play"]: {}}, cov=mpu.cov)
 smc.cells[syms["seq_rd"] + 1]     # Cell(writers={pc: exact}, values, classes, insns, data_dependent)
@@ -307,7 +307,7 @@ transfers in newly reached code resolve too. Only executed addresses and edge/in
 targets that remain unreached afterwards are entered in an unknown context (any registers, SP
 and stack); their stores and loads are correspondingly imprecise.
 
-**Domain** (`jennings.coverage.vsa`). A value of `w` bytes is the exact set of integers it may
+**Domain** (`cloudchaymber.vsa`). A value of `w` bytes is the exact set of integers it may
 hold (a `256**w`-bit mask); each pcode op is evaluated over the product of its input sets with
 the semantics of `PcodeVM`, and `step` adds the JSR/RTS/RTI/BRK stack traffic, so on singleton
 sets it is the concrete machine. Operand bytes enter through the `prov` bindings of
@@ -365,8 +365,8 @@ predict (a writer outside W(cell), or an executed byte outside Var(cell)).
 | 4 | `(cell, a, b)` in `chains`: target `b` followed target `a` through `cell` |
 
 ```python
-from jennings.coverage.smc import analyze, check, write_obligations
-from jennings.coverage.report import write_data
+from awhbitahl.smc import analyze, check, write_obligations
+from awhbitahl.coverage.report import write_data
 
 smc = analyze(mem, entries, cov=mpu.cov)
 assert not check(smc, mpu.cov)
@@ -408,9 +408,9 @@ handler followed no target or one of that vector's handlers. The writers of vect
 carry `def` obligations, held when an interrupt or `JMP (ind)` consumed their value.
 
 ```python
-from jennings.coverage import CoverageMPU
-from jennings.coverage.report import held
-from jennings.coverage.smc import analyze, check, obligation_rows
+from awhbitahl.coverage import CoverageMPU
+from awhbitahl.coverage.report import held
+from awhbitahl.smc import analyze, check, obligation_rows
 
 smc = analyze(mem, [init])         # init installs h1 with SEI; h1 -> h2 -> h3 -> h1
 mpu = CoverageMPU(memory=mem.tolist(), pc=init)
@@ -429,12 +429,12 @@ which reads the vector from `vm.mem` at each entry.
 
 ## Explaining partial branches
 
-`jennings.coverage.explain.explain(run, cov, smcmap=None, symbols=None, progress=False)`
+`awhbitahl.explain.explain(run, cov, smcmap=None, symbols=None, progress=False)`
 answers why a branch only went one way. `run(mpu)` is the deterministic driver that produced
 `cov`; it is called again on a fresh `TraceMPU` (a `CoverageMPU` recording each
 instruction's loads and stores from `_rd`/`_wr`, its stack pointer and which operand bytes
 were written during the run). For every branch with exactly one of `TAKEN`/`FALLTHRU`, the
-dynamic backward slice of its condition (`"PC"` in `jennings.dataflow.flow`) is taken at its
+dynamic backward slice of its condition (`"PC"` in `awhbitahl.dataflow.flow`) is taken at its
 last executed instance: walking the trace backward, each record that sets a needed location
 replaces it with that output's inputs. Flow templates are cached per instruction bytes and
 records that cannot set a needed location are skipped.
@@ -465,7 +465,7 @@ reach.
 
 ## pytest plugin
 
-`jennings.coverage.pytest_plugin` is registered as a `pytest11` entry point and is inert
+`awhbitahl.coverage.pytest_plugin` is registered as a `pytest11` entry point and is inert
 unless `pytest --cov6502[=DATAFILE]` (default `.coverage-6502`) is given; importing it does
 not load numpy or the engine. The `cov6502` fixture creates or adopts the MPUs a test runs
 and names the sources to report:
@@ -491,13 +491,13 @@ coverage combine && coverage report -m && coverage html --show-contexts
 
 ## Components and cover calls
 
-`jennings.coverage.components` splits a repeatedly called, input-free routine (a
+`awhbitahl.components` splits a repeatedly called, input-free routine (a
 playroutine) into autonomous components and says how many calls cover everything it can do:
 every data access `(pc, read/write, address)` and every control edge. It runs on the native
 core.
 
 ```python
-from jennings.coverage import components as C
+from awhbitahl import components as C
 
 comps = C.learn(mpu, play, 12_000)          # NativeMPU, or 64 KiB of RAM
 cyc = C.cycles(mpu, play, comps, 1_000_000)  # (preperiod, period) per closure
@@ -671,11 +671,11 @@ saved states and compares what they learn with another build's.
 
 ### Certificates and their verification
 
-`jennings.coverage.certificate` puts a cover claim in a record that is checked without the
+`awhbitahl.certificate` puts a cover claim in a record that is checked without the
 learner that made it.
 
 ```python
-from jennings.coverage import certificate as V
+from awhbitahl import certificate as V
 
 cert = V.certify(ram, play, 2_000_000)       # a Certificate, a Segmented (below), or an Open
 verdict = V.verify(ram, cert)                # Verdict: ok, failed, detail, ...
@@ -787,7 +787,7 @@ certified state until the whole state repeats or `limit` calls ran, the state be
 the flags, the stack page and every address the calls store to (a run that stores to an
 address outside that set is run again with it), and reports the accesses and edges beyond the
 certificate. It runs in stages of four times the calls each, from the start, each stage
-`jennings.memo.orbit` ([memo.md](memo.md)), which gives what `NativeMPU.orbit` gives without
+`awhbitahl.memo.orbit` ([memo.md](memo.md)), which gives what `MPU.orbit` gives without
 emulating what it has seen; tests hold the two equal on the closure. `Closure.calls` counts
 write-only memory too (the device registers a play routine stores to, say), so it can exceed a
 closure of the feed locations by the calls that first write it, and exceed
@@ -836,7 +836,7 @@ pushes the return and sets A). A run is a function of the values its feed holds 
 starts: two runs of a segment that find the same values there execute the same instructions,
 make the same accesses and stores and end alike.
 
-`jennings.coverage.segments.cut` runs the calls natively (`jennings_core::cut_calls`) and
+`awhbitahl.segments.cut` runs the calls natively (`awhbitahl_core::cut_calls`) and
 gives, per segment, each feed location with the one value every such read found (or that
 they differ), each location it stores with the number of runs storing it and the one value
 those runs left (or that they differ), and the most cycles a run took; with them the calls'
@@ -1109,7 +1109,7 @@ and its loads are kept apart from `accesses` as `reads`. `verify` checks:
 **Loads made again.** A load of an input is a *read*. Its *window* runs from its instruction to
 the next instruction that reads an input, the next arrival at a cut PC (in a call that is cut:
 from call `lead` on), or the call's return. For each of the 255 other bytes the read is made
-again from its instruction's start (`jennings_core::Check`, `inputs.check`), stepped beside the
+again from its instruction's start (`awhbitahl_core::Check`, `inputs.check`), stepped beside the
 call's own run. The read is *dependent*, and named with what changed, where a run made again
 
 - arrives at another instruction (`edge`); makes another access, step by step, data, stack or
@@ -1175,11 +1175,11 @@ stack page that is not an input as memory silently: the joint route lists it in 
 
 ### Counters and state nothing follows
 
-`jennings.coverage.counters` reads two things off the flows of a routine's instructions, not off
+`awhbitahl.counters` reads two things off the flows of a routine's instructions, not off
 the values its cells take.
 
 ```python
-from jennings.coverage import counters as K
+from awhbitahl import counters as K
 
 K.loose(ram, play)        # (0x1AFF, 0x1B17): state that taints no address and no control
 K.recognise(ram, play)    # Counter(cell, steps, use, sites, period, indexed), ...
@@ -1190,7 +1190,7 @@ memo.orbit(mpu, play, 0, max_cycles, limit, fibre="auto")
 persistent and outside the feed set: they carry state from call to call, and by the taint
 nothing they hold reaches an address, a control transfer or a feed location, only themselves
 and bytes stored. That is what a memoising orbit gains from setting apart: the rest of the
-state repeats without them. `jennings.memo.orbit(..., fibre="auto")` takes them as its fibre
+state repeats without them. `awhbitahl.memo.orbit(..., fibre="auto")` takes them as its fibre
 ([memo.md](memo.md#fibre-and-tape)); the fibre changes how much is run, never what is found, so
 nothing rests on the taint being complete.
 

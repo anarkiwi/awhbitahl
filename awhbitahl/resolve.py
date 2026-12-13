@@ -4,12 +4,11 @@ forward in :mod:`.vsa` from an unknown state, splitting per index value at index
 constant memory so a table entry's bytes stay paired (see ``docs/coverage.md``)."""
 
 import numpy as np
-
-from jennings.coverage._core import EXEC, FALLTHRU, OPERAND, TAKEN, WRITE
-from awhbitahl.smc import _carry, _refine
-from cloudchaymber.vsa import TOP8, TOP16, bits, from_bool, is_single, step, template
-from cloudchaymber.vsa import word, writes
+from cloudchaymber.vsa import TOP8, TOP16, bits, from_bool, is_single, step, template, word, writes
 from jennings.isa import is_read, is_rmw, is_store, mode
+
+from awhbitahl.coverage._core import EXEC, FALLTHRU, OPERAND, TAKEN, WRITE
+from awhbitahl.smc import _carry, _refine
 
 __all__ = ["DEPTH", "Tables", "split_table"]
 

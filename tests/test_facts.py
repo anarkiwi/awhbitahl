@@ -5,18 +5,15 @@ import dataclasses
 import random
 import types
 
-import numpy as np
-import pytest
-
 import facts_reference as FR
 import helpers as H
+import numpy as np
+import pytest
 from test_memo import _soup
+
 from awhbitahl import certificate as V
 from awhbitahl import components as C
 from awhbitahl import facts as F
-from jennings.memory import NATIVE
-
-pytestmark = pytest.mark.skipif(not NATIVE, reason="native core not built")
 
 #: Init leaves a counter; play steps it through a table and stores the entry.
 PLAYER = """

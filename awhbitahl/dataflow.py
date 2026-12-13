@@ -4,17 +4,12 @@
 registers, flags and bytes its value came from; a branch maps ``"PC"`` to its condition.
 """
 
-from deity_informant import lift, lifter
-from deity_informant.lifter import bus_only
+from cloudchaymber.isa import REGISTER_NAMES, bus_only, lift
 
 __all__ = ["REGISTERS", "flow"]
 
-# PcodeVM register index -> name, from the lifter's own register varnodes (flags lose "F").
-REGISTERS = {
-    vn[1]: name[1:] if len(name) == 2 and name[0] == "F" else name
-    for name, vn in vars(lifter).items()
-    if isinstance(vn, list) and len(vn) == 3 and vn[0] == "r"
-}
+#: PcodeVM register index -> name, flags without the ``F``.
+REGISTERS = dict(REGISTER_NAMES)
 
 
 def flow(mem, pc, loads=(), stores=(), operands=None, addresses=None, *, addressed=True):
