@@ -85,8 +85,8 @@ cov.save("run.npz")
 total = CoverageMap.load("a.npz")
 total |= CoverageMap.load("b.npz")    # OR flags, add hits, union the sets
 
-from deity_informant import lift
-from deity_informant.vm import run_sub
+from cloudchaymber.isa import lift
+from cloudchaymber.vm import run_sub
 from awhbitahl.coverage import CoverageVM
 vm = CoverageVM(mem)                  # any PcodeVM driver
 run_sub(vm, 0x1000, {}, lift)
@@ -311,7 +311,7 @@ and stack); their stores and loads are correspondingly imprecise.
 hold (a `256**w`-bit mask); each pcode op is evaluated over the product of its input sets with
 the semantics of `PcodeVM`, and `step` adds the JSR/RTS/RTI/BRK stack traffic, so on singleton
 sets it is the concrete machine. Operand bytes enter through the `prov` bindings of
-`deity_informant.lifter.template`, so a self-modified operand contributes every value its bytes
+`cloudchaymber.isa.template`, so a self-modified operand contributes every value its bytes
 may hold.
 
 **Fixpoint.** One joined state per instruction address and innermost pending return address,
@@ -423,8 +423,8 @@ assert not missing and not check(smc, mpu.cov) and not smc.hazards
 ```
 
 `CoverageMPU.irq()`/`nmi()` always enter through the current vector. To make
-deity-informant's `run_irq`/`run_irq_driven` follow a rewritten vector, pass
-`handler=vector(0xFFFE)` (`from deity_informant import vector`, deity-informant >= 0.6.1),
+cloudchaymber's `run_irq`/`run_irq_driven` follow a rewritten vector, pass
+`handler=vector(0xFFFE)` (`from cloudchaymber.vm import vector`),
 which reads the vector from `vm.mem` at each entry.
 
 ## Explaining partial branches
