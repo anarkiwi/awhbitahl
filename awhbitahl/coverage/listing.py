@@ -1,5 +1,6 @@
 """Static 6502 listing for coverage reporting: recursive-descent disassembly from entry
-points and the code a run executed, each instruction on its own source line, with a ``.jcov`` sidecar."""
+points and the code a run executed, each instruction on its own source line, with a
+``.jcov`` sidecar."""
 
 import numpy as np
 from cloudchaymber.isa import ILLEGAL_OPCODES
