@@ -1,10 +1,10 @@
-"""The P-Code MPU the coverage tool records in: py65's surface over every access the engine
-makes."""
+"""The P-Code MPU the coverage tool records in (``cloudchaymber.vm.PcodeMPU``): py65's surface
+over every access the engine makes, its tables jennings' MPU's."""
 
 import pytest
+from cloudchaymber.vm import PcodeMPU as MPU
+from jennings.devices.mpu6502 import MPU as JenningsMPU
 from jennings.memory import ObservableMemory
-
-from awhbitahl.coverage.engine import PcodeMPU as MPU
 
 
 @pytest.mark.parametrize("dummies", [True, False])
@@ -33,3 +33,13 @@ def test_bus_dummies_are_the_python_engines_to_clear(dummies):
     ]
     assert mpu.bus_dummies is dummies
     assert seen == (both if dummies else data)
+
+
+@pytest.mark.parametrize("table", ["disassemble", "cycletime", "extracycles"])
+def test_the_tables_are_jennings(table):
+    assert list(getattr(MPU, table)) == list(getattr(JenningsMPU, table))
+
+
+def test_the_instruct_table_names_jennings():
+    names = [f.__name__ for f in MPU.instruct]
+    assert names == [f.__name__ for f in JenningsMPU.instruct] and len(names) == 256

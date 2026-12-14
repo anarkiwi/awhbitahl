@@ -3,11 +3,11 @@
 import random
 
 import pytest
+from cloudchaymber.vm import PcodeMPU as MPU
 from helpers import step_observed
 from jennings.opcodes import MODE_LEN, OPCODES
 
 from awhbitahl import dataflow
-from awhbitahl.coverage.engine import PcodeMPU as MPU
 
 REGS = ("A", "X", "Y")
 FLAGS = {"C": 0x01, "Z": 0x02, "I": 0x04, "D": 0x08, "V": 0x40, "N": 0x80}

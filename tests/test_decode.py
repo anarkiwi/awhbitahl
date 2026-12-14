@@ -8,13 +8,13 @@ import jennings
 import numpy as np
 import pytest
 from cloudchaymber import vsa
+from cloudchaymber.vm import PcodeMPU as MPU
 from helpers import step_observed
 from jennings import isa
 from jennings.disassembler import Disassembler
 from jennings.opcodes import MEM_MODES, OPCODES
 
 from awhbitahl import dataflow, decoding
-from awhbitahl.coverage.engine import PcodeMPU as MPU
 from awhbitahl.decoding import (
     DTYPE,
     INDEX,

@@ -4,6 +4,7 @@ import sys
 import numpy as np
 import pytest
 from cloudchaymber.isa import lift
+from cloudchaymber.vm import PcodeMPU as MPU
 from cloudchaymber.vm import run_sub
 from helpers import build_mpu, load_program, run_to
 
@@ -18,7 +19,6 @@ from awhbitahl.coverage import (
     CoverageMPU,
     CoverageVM,
 )
-from awhbitahl.coverage.engine import PcodeMPU as MPU
 
 ORG = 0x0800
 

@@ -2,12 +2,12 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from cloudchaymber.vm import PcodeMPU as MPU
 from cloudchaymber.vsa import TOP8, bits, from_values
 from jennings.assembler import Assembler
 
 from awhbitahl.coverage import CoverageMPU
 from awhbitahl.coverage.elf import load_elf
-from awhbitahl.coverage.engine import PcodeMPU as MPU
 from awhbitahl.coverage.listing import Listing
 from awhbitahl.resolve import _View, split_table
 

@@ -9,9 +9,8 @@ from __future__ import annotations
 
 import re
 
+from cloudchaymber.vm import PcodeMPU as MPU
 from jennings.assembler import Assembler
-
-from awhbitahl.coverage.engine import PcodeMPU as MPU
 
 __all__ = ["IO", "assemble", "assemble_end", "lo", "hi"]
 

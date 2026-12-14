@@ -4,11 +4,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from cloudchaymber.vm import PcodeMPU as MPU
 from coverage_data import load_coverage
 
 from awhbitahl.coverage import RETURN, TAKEN, CoverageMPU, call
 from awhbitahl.coverage.elf import line_starts, load_elf, sidecars, write_sidecars
-from awhbitahl.coverage.engine import PcodeMPU as MPU
 from awhbitahl.coverage.plugin import load_sidecar
 from awhbitahl.coverage.report import write_data
 

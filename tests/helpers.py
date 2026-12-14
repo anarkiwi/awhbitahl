@@ -1,11 +1,10 @@
 """Helpers shared by the tests: programs assembled into 64 KiB images."""
 
 import numpy as np
+from cloudchaymber.vm import PcodeMPU as MPU
 from cloudchaymber.vm import PcodeVM
 from jennings.acme import assemble
 from jennings.assembler import Assembler
-
-from awhbitahl.coverage.engine import PcodeMPU as MPU
 
 #: The test programs' I/O block: their device registers and inputs live here.
 IO = range(0xB000, 0xC000)

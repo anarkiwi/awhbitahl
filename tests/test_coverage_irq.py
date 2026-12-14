@@ -1,10 +1,10 @@
 import numpy as np
 import pytest
+from cloudchaymber.vm import PcodeMPU as MPU
 from helpers import assemble_block, poke
 from jennings.assembler import Assembler
 
 from awhbitahl.coverage import READ, CoverageMap, CoverageMPU
-from awhbitahl.coverage.engine import PcodeMPU as MPU
 from awhbitahl.coverage.report import held
 from awhbitahl.smc import (
     VECTORS,

@@ -1,11 +1,9 @@
 """Coverage recording in the engine VM and MPU, re-exported by :mod:`awhbitahl.coverage`."""
 
 import numpy as np
-from cloudchaymber.vm import PcodeVM
+from cloudchaymber.vm import JAM as _JAM
+from cloudchaymber.vm import PcodeMPU, PcodeVM
 from jennings.isa import is_branch, length
-
-from awhbitahl.coverage.engine import JAM as _JAM
-from awhbitahl.coverage.engine import PcodeMPU
 
 __all__ = [
     "EXEC",

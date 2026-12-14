@@ -5,10 +5,10 @@ edges, control dependence and the branches a coverage map saw go one way."""
 import collections
 
 import numpy as np
+from cloudchaymber.vm import JAM as _JAM
 from jennings.isa import is_branch, length, s8
 
 from awhbitahl.coverage._core import EXEC, FALLTHRU, TAKEN
-from awhbitahl.coverage.engine import JAM as _JAM
 
 __all__ = [
     "LEN",

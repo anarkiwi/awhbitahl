@@ -7,11 +7,11 @@ from pathlib import Path
 import jennings
 import numpy as np
 import pytest
+from cloudchaymber.vm import PcodeMPU as MPU
 from coverage_data import load_coverage
 from helpers import build_mpu, run_to
 
 from awhbitahl.coverage import CoverageMap, CoverageMPU
-from awhbitahl.coverage.engine import PcodeMPU as MPU
 from awhbitahl.coverage.listing import Listing
 from awhbitahl.coverage.plugin import PLUGIN_NAME, FileReporter6502, Plugin6502, load_sidecar
 from awhbitahl.coverage.report import executed_arcs, write_data

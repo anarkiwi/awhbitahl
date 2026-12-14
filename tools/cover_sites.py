@@ -11,10 +11,10 @@ from __future__ import annotations
 import argparse
 import sys
 
+from cloudchaymber.vm import PcodeMPU as MPU
 from jennings.disassembler import Disassembler
 
 from awhbitahl import segments as S
-from awhbitahl.coverage.engine import PcodeMPU as MPU
 
 
 def _hex(text):
