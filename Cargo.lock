@@ -41,13 +41,13 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "jennings-core"
-version = "0.38.0"
-source = "git+https://github.com/anarkiwi/jennings?tag=v0.38.0#89f4c9ff29d641ed6be67b9d57388f143dd1aaea"
+version = "0.38.1"
+source = "git+https://github.com/anarkiwi/jennings?tag=v0.38.1#20e287bbb286556ab700f19b9ebcc6fe02264c41"
 
 [[package]]
 name = "jennings-machine"
-version = "0.38.0"
-source = "git+https://github.com/anarkiwi/jennings?tag=v0.38.0#89f4c9ff29d641ed6be67b9d57388f143dd1aaea"
+version = "0.38.1"
+source = "git+https://github.com/anarkiwi/jennings?tag=v0.38.1#20e287bbb286556ab700f19b9ebcc6fe02264c41"
 dependencies = [
  "jennings-core",
  "pyo3",

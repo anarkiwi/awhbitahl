@@ -1,11 +1,16 @@
 # Native drivers
 
 `awhbitahl._native` holds the orbit and certification drivers over jennings' 6510 core.
-`awhbitahl.native.MPU` wraps a jennings `MPU`: each driver copies the MPU's registers and
-memory in (`MPU.save_state`, jennings' docs/native.md#state), runs on its own `Cpu` and
-`FlatMemory` with the GIL released, and loads the state it leaves back into the MPU. A memory
-with a watched or observed address is refused, since the copy has none of its hooks. Every
-other attribute is the jennings MPU's. `mpu_of` makes one from a jennings MPU, a
+`awhbitahl.native.MPU` wraps a jennings `MPU`: each driver takes the MPU's registers and
+memory layout (`MPU.save_state(ram=False)`, jennings' docs/native.md#state), runs its own
+`Cpu` with the GIL released over a `FlatMemory` on the memory's own RAM (its buffer,
+`FlatMemory::with_shared_ram`), and loads the registers and layout it leaves back into the MPU;
+the RAM is as the run left it. A memory with watched or observed addresses gives the drive its
+hooks (`NativeMemory.hooks`), run by jennings' own `jennings_machine::hooks::PyHooks`: its
+callbacks fire at the same accesses in the same order as on the jennings core, and the first
+exception stops the drive and is raised once the MPU has its state back. They see the MPU's
+registers as they were when the drive began and its RAM as the run leaves it. A `Core` runs one
+drive at a time; another, from a thread or a callback, raises `RuntimeError`. Every other attribute is the jennings MPU's. `mpu_of` makes one from a jennings MPU, a
 `NativeMemory` or bytes; `machine_of` gives the `awhbitahl._native.Machine` of a
 `jennings.machine.Machine`; `Cancel` cancels the drivers of both extensions run in its scope.
 
@@ -118,5 +123,6 @@ location made again with its other `values`; `awhbitahl.segments.cut` unpacks it
 
 A driver claims its core and memory for the running thread; independent MPUs run in parallel
 threads. The drivers run on a memory with nothing mapped or watched (`FlatMemory::plain`)
-through `RamBus`, its RAM without page checks. See
+through `RamBus`, its RAM without page checks, and on any other through its hooks; the
+memoised orbit needs a plain one. See
 [coverage.md](coverage.md#components-and-cover-calls).

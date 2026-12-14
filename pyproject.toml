@@ -20,7 +20,7 @@ classifiers = [
     "License :: OSI Approved :: Apache Software License",
     "Topic :: System :: Emulators",
 ]
-dependencies = ["jennings>=0.38.0", "cloudchaymber>=0.3.0", "numpy>=1.23", "tqdm>=4.60"]
+dependencies = ["jennings>=0.38.1", "cloudchaymber>=0.3.0", "numpy>=1.23", "tqdm>=4.60"]
 
 [project.optional-dependencies]
 dev = ["pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "black", "isort", "pylint", "maturin", "py65", "pyelftools>=0.31", "coverage>=7.4", "networkx>=3.0", "pysayme>=0.6.0"]

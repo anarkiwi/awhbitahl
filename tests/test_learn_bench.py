@@ -30,3 +30,12 @@ def test_learned_results_are_saved_and_compared_with_another_build(tmp_path, cap
     got["learn"]["deps"] = b""
     saved.write_bytes(pickle.dumps(got))
     assert learn_bench.main([*args, "--against", str(dump)]) == 1
+
+
+def test_certify_is_timed_on_request(tmp_path, capsys):
+    ram, _ = image(COUNTERS)
+    states = tmp_path / "t.pkl"
+    states.write_bytes(pickle.dumps({"play": PLAY, "states": [bytes(ram)], "volatile": []}))
+    assert learn_bench.main([str(states), "--calls", "64", "--certify"]) == 0
+    rec = json.loads(capsys.readouterr().out)
+    assert rec["certify_s"] >= 0 and rec["accesses"] > 0

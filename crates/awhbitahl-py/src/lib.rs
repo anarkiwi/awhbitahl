@@ -1,8 +1,9 @@
 //! `awhbitahl._native`: orbits, certification drivers and their state for Python, over a
-//! copy of a jennings MPU's core.
+//! jennings MPU.
 //!
-//! A [`Core`] drives its own [`Cpu`] and [`FlatMemory`] on the state a jennings MPU saves
-//! (``NativeMPU.save_state``) and gives the result back (``load_state``) after every drive.
+//! A [`Core`] drives its own [`Cpu`] on the registers and memory layout a jennings MPU saves
+//! (``NativeMPU.save_state(ram=False)``) over the memory's own RAM, and gives the registers
+//! and layout back (``load_state``) after every drive.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -17,13 +18,15 @@ use awhbitahl_core::{
     Fetches, Given, Grain, Graph, Learn, Opcodes, Placed, Segment, Slots, Stored, Valued, BASE,
     CONST, MAX_FORKS, MAX_SEGMENTS, REG,
 };
+use jennings_core::flat::{Access, Hooks, WATCHES};
 use jennings_core::{
     run_to_rts, Accesses, AddrSet, Bus, Cpu, DevBus, FlatBus, FlatMemory, NoHooks, RamBus, Remap,
     Stop, CPU_STATE,
 };
+use jennings_machine::hooks::{PyHooks, Subs};
 use jennings_machine::Devices;
 use pyo3::buffer::PyBuffer;
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyRange, PyRangeMethods};
 
@@ -216,8 +219,45 @@ fn reason(s: Stop) -> &'static str {
     }
 }
 
-/// The bus a [`Core`] drives on: its own memory, with no hooks.
-type CoreBus<'a> = FlatBus<'a, NoHooks>;
+/// The hooks of the MPU's memory a [`Core`] drives: none for a plain memory, else its
+/// Python callbacks (`NativeMemory.hooks`) as jennings runs them.
+enum CoreHooks<'a> {
+    Plain(NoHooks),
+    Py(PyHooks<'a>),
+}
+
+impl Hooks for CoreHooks<'_> {
+    fn read_hit(&mut self, mem: &FlatMemory, addr: u16, access: Access) -> Option<u8> {
+        match self {
+            CoreHooks::Plain(h) => h.read_hit(mem, addr, access),
+            CoreHooks::Py(h) => h.read_hit(mem, addr, access),
+        }
+    }
+
+    fn write_hit(&mut self, mem: &FlatMemory, addr: u16, v: u8, access: Access) -> u8 {
+        match self {
+            CoreHooks::Plain(h) => h.write_hit(mem, addr, v, access),
+            CoreHooks::Py(h) => h.write_hit(mem, addr, v, access),
+        }
+    }
+
+    fn observe_load(&mut self, mem: &FlatMemory, addr: u16) {
+        match self {
+            CoreHooks::Plain(h) => h.observe_load(mem, addr),
+            CoreHooks::Py(h) => h.observe_load(mem, addr),
+        }
+    }
+
+    fn observe_store(&mut self, mem: &FlatMemory, addr: u16, v: u8) {
+        match self {
+            CoreHooks::Plain(h) => h.observe_store(mem, addr, v),
+            CoreHooks::Py(h) => h.observe_store(mem, addr, v),
+        }
+    }
+}
+
+/// The bus a [`Core`] drives on: the MPU's memory with its hooks.
+type CoreBus<'a, 'h> = FlatBus<'a, CoreHooks<'h>>;
 
 /// Devices and the call schedule of a ``jennings.machine.Machine`` (``Machine(devices,
 /// period, entry)``), built in this extension.
@@ -240,17 +280,47 @@ impl PyMachine {
     }
 }
 
-/// The drivers over a jennings MPU: ``Core(mpu)``, ``mpu`` anything with ``save_state`` and
-/// ``load_state`` (``jennings.devices.mpu6502.NativeMPU``).
+/// The drivers over a jennings MPU: ``Core(mpu)``, ``mpu`` a
+/// ``jennings.devices.mpu6502.NativeMPU`` (``save_state``, ``load_state`` and a memory
+/// exporting its RAM as a writable buffer). One drive at a time: another raises RuntimeError.
 #[pyclass(module = "awhbitahl._native", name = "Core", frozen)]
 pub struct Core {
     mpu: Py<PyAny>,
     stop: AtomicBool,
+    held: Mutex<Option<Held>>,
+}
+
+/// The memory a [`Core`] drives over the MPU's memory's own RAM, kept between drives.
+struct Held {
+    memory: Py<PyAny>,
+    _ram: PyBuffer<u8>,
+    flat: FlatMemory,
+}
+
+impl Held {
+    fn of(memory: &Bound<'_, PyAny>) -> PyResult<Held> {
+        let ram = PyBuffer::<u8>::get(memory)?;
+        if ram.readonly() || !ram.is_c_contiguous() || ram.len_bytes() != 0x10000 {
+            return Err(PyValueError::new_err(
+                "the MPU's memory is not a writable buffer of its RAM",
+            ));
+        }
+        // SAFETY: `_ram` keeps the memory's RAM alive and in place while `flat` lives, and
+        // the MPU's own core does not run while a drive holds its state.
+        let flat = unsafe { FlatMemory::with_shared_ram(ram.buf_ptr() as *mut u8) };
+        Ok(Held {
+            memory: memory.clone().unbind(),
+            _ram: ram,
+            flat,
+        })
+    }
 }
 
 impl Core {
-    /// Run `f` on a copy of the MPU's core and memory, detached from the interpreter if
-    /// `detach`, and give the MPU the state it leaves.
+    /// Run `f` on the MPU's state over its memory's own RAM, detached from the interpreter
+    /// if `detach`, and give the MPU back its registers and memory layout. Watched and
+    /// observed addresses call the memory's callbacks as jennings would; the first exception
+    /// stops the run and is raised once the MPU has its state back.
     fn drive<R: Send>(
         &self,
         py: Python<'_>,
@@ -258,29 +328,58 @@ impl Core {
         f: impl FnOnce(&mut Cpu, &mut CoreBus, &AtomicBool) -> R + Send,
     ) -> PyResult<R> {
         let mpu = self.mpu.bind(py);
-        let state: Vec<u8> = mpu.call_method0("save_state")?.extract()?;
+        let memory = mpu.getattr("memory")?;
+        let mut slot = self
+            .held
+            .try_lock()
+            .map_err(|_| PyRuntimeError::new_err("this core is already driving"))?;
+        let held = match slot.take() {
+            Some(h) if h.memory.bind(py).is(&memory) => h,
+            _ => Held::of(&memory)?,
+        };
+        let state: Vec<u8> = mpu.call_method1("save_state", (false,))?.extract()?;
         if state.len() < CPU_STATE {
             return Err(PyValueError::new_err("a core state cut short"));
         }
         let mut cpu = Cpu::new();
         cpu.load_state(&state[..CPU_STATE])
             .map_err(PyValueError::new_err)?;
-        let mem = FlatMemory::new();
+        let mem = &held.flat;
         mem.load_state(&state[CPU_STATE..])
             .map_err(PyValueError::new_err)?;
+        let carried = memory.call_method0("hooks")?;
+        let subs = if carried.is_none() {
+            if mem.watched() {
+                mem.load_watches(&[0; WATCHES])
+                    .map_err(PyValueError::new_err)?;
+            }
+            None
+        } else {
+            Some(Subs::from_py(&carried, mem)?)
+        };
         self.stop.store(false, Ordering::Relaxed);
         let _scope = Entered::new(&self.stop);
         let stop = &self.stop;
         let run = move || {
-            let r = f(&mut cpu, &mut mem.bus(&mut NoHooks), stop);
+            let mem = &held.flat;
+            let mut hooks = match &subs {
+                Some(s) => CoreHooks::Py(PyHooks::new(s, Some(stop))),
+                None => CoreHooks::Plain(NoHooks),
+            };
+            let r = f(&mut cpu, &mut mem.bus(&mut hooks), stop);
             mem.set_now(cpu.cycles);
             let mut out = cpu.save_state();
-            out.extend(mem.save_state());
-            (r, out)
+            out.extend(mem.save_state_with(false));
+            let err = match &mut hooks {
+                CoreHooks::Py(h) => h.take_err(),
+                CoreHooks::Plain(_) => None,
+            };
+            (r, out, err, held)
         };
-        let (r, out) = if detach { py.detach(run) } else { run() };
+        let (r, out, err, held) = if detach { py.detach(run) } else { run() };
+        *slot = Some(held);
         mpu.call_method1("load_state", (PyBytes::new(py, &out),))?;
-        Ok(r)
+        err.map_or(Ok(r), Err)
     }
 }
 
@@ -291,6 +390,7 @@ impl Core {
         Core {
             mpu,
             stop: AtomicBool::new(false),
+            held: Mutex::new(None),
         }
     }
 

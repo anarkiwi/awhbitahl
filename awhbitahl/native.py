@@ -1,9 +1,9 @@
 """awhbitahl's native drivers over a jennings MPU (:mod:`awhbitahl._native`).
 
 :class:`MPU` is a ``jennings.devices.mpu6502.NativeMPU`` with the orbit and certification
-drivers: each runs on a copy of the MPU's core and memory (``save_state``) and gives the MPU
-the state it leaves (``load_state``); everything else is the MPU's own. A memory with watched
-or observed addresses is refused.
+drivers: each runs the MPU's registers and memory layout (``save_state(ram=False)``) over
+the memory's own RAM and gives the MPU back the state it leaves (``load_state``), the memory's
+hooks running as on the MPU (docs/native.md); everything else is the MPU's own.
 """
 
 from jennings.devices.mpu6502 import Cancel as _JenningsCancel

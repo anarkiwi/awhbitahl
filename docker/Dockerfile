@@ -42,5 +42,6 @@ COPY . .
 COPY --from=build /wheels /wheels
 RUN python -c "import glob, zipfile; z = zipfile.ZipFile(glob.glob('/wheels/*.whl')[0]); \
 [z.extract(n, '.') for n in z.namelist() if n.startswith('awhbitahl/_native')]" \
+    && pip install --no-cache-dir --no-deps /wheels/*.whl \
     && python -c "from awhbitahl import native; native.mpu_of()"
 CMD ["docker/check.sh"]
