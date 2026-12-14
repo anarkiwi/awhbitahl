@@ -17,11 +17,13 @@ HOSTED = {"awhbitahl.coverage.pytest_plugin": "pytest"}
 
 
 def modules():
-    """The dotted names of every module of the installed awhbitahl package, ascending."""
+    """The dotted names of every module of the installed awhbitahl package, ascending, but
+    ``__main__`` modules: importing one runs the program."""
     pkg = importlib.import_module("awhbitahl")
     names = {"awhbitahl"}
     for info in pkgutil.walk_packages(pkg.__path__, "awhbitahl."):
-        names.add(info.name)
+        if not info.name.endswith(".__main__"):
+            names.add(info.name)
     return sorted(names)
 
 
