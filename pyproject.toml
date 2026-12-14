@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "awhbitahl"
-version = "0.2.0"
+version = "0.3.0"
 description = "Orbits and certificates of repeatedly called 6502/6510 routines: memoised orbits, components, segments, run facts and their verification over the jennings core."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -22,7 +22,7 @@ classifiers = [
 ]
 dependencies = [
     "jennings>=0.38.1",
-    "cloudchaymber>=0.3.0",
+    "cloudchaymber>=0.6.0",
     "numpy>=1.23",
     "tqdm>=4.60",
     "networkx>=3.0",
@@ -32,9 +32,6 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "black", "isort", "pylint", "maturin", "py65", "pysayme>=0.6.0"]
-
-[project.scripts]
-awhbitahl = "awhbitahl.cli:main"
 
 [project.entry-points.pytest11]
 awhbitahl_cov6502 = "awhbitahl.coverage.pytest_plugin"

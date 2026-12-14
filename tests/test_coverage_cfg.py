@@ -5,7 +5,7 @@ import itertools
 import networkx as nx
 import numpy as np
 import pytest
-from jennings.opcodes import OPCODES
+from cloudchaymber.isa import OPCODES
 
 import awhbitahl.coverage
 from awhbitahl.coverage import FALLTHRU, RETURN, TAKEN, CoverageMPU, call

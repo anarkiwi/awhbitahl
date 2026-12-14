@@ -6,8 +6,8 @@ soon, :func:`cover` stops where jennings' components say every access and edge h
 
 import numpy as np
 from cloudchaymber import masks
+from cloudchaymber.isa import OPCODES
 from jennings.memory import NativeMemory
-from jennings.opcodes import OPCODES
 
 from awhbitahl import components
 from awhbitahl.native import Remap, mpu_of

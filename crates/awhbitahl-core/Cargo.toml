@@ -9,4 +9,4 @@ repository.workspace = true
 
 [dependencies]
 jennings-core.workspace = true
-di-sem.workspace = true
+cloudchaymber-sem.workspace = true

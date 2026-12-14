@@ -6,8 +6,8 @@ import collections
 
 import networkx as nx
 import numpy as np
+from cloudchaymber.isa import is_branch, length, s8
 from cloudchaymber.vm import JAM as _JAM
-from jennings.isa import is_branch, length, s8
 
 from awhbitahl.coverage._core import EXEC, FALLTHRU, TAKEN
 
