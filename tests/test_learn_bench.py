@@ -39,3 +39,12 @@ def test_certify_is_timed_on_request(tmp_path, capsys):
     assert learn_bench.main([str(states), "--calls", "64", "--certify"]) == 0
     rec = json.loads(capsys.readouterr().out)
     assert rec["certify_s"] >= 0 and rec["accesses"] > 0
+
+
+def test_the_stages_of_certify_are_timed_on_request(tmp_path, capsys):
+    ram, _ = image(COUNTERS)
+    states = tmp_path / "t.pkl"
+    states.write_bytes(pickle.dumps({"play": PLAY, "states": [bytes(ram)], "volatile": []}))
+    assert learn_bench.main([str(states), "--calls", "64", "--stages"]) == 0
+    got = json.loads(capsys.readouterr().out)["stages"]
+    assert got["route"] == "Certificate" and set(got) == {"route", "certify", "verify", "valued"}

@@ -35,6 +35,12 @@ RUN cargo fmt --all --check \
     && cargo test --workspace --locked --release \
     && maturin build --release --locked -i python -o /wheels
 
+FROM python:${PYTHON_VERSION}-slim-trixie AS wheelcheck
+COPY --from=build /wheels /wheels
+COPY tools/import_all.py /check/import_all.py
+RUN pip install --no-cache-dir /wheels/*.whl \
+    && cd /check && python -I import_all.py
+
 FROM pydeps AS test
 ENV OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 PYTHONPATH=/src
 WORKDIR /src

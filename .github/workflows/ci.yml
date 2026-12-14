@@ -27,5 +27,13 @@ jobs:
           tags: awhbitahl:test
           cache-from: type=gha,scope=py${{ matrix.python }}
           cache-to: type=gha,mode=max,scope=py${{ matrix.python }}
+      - name: Wheel imports with declared dependencies only
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: wheelcheck
+          build-args: PYTHON_VERSION=${{ matrix.python }}
+          cache-from: type=gha,scope=py${{ matrix.python }}
       - name: Test
         run: timeout 2700 docker run --rm --init awhbitahl:test

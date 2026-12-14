@@ -9,6 +9,7 @@
 //! dependence graph to its strongly connected components.
 
 pub mod census;
+pub mod compose;
 pub mod facts;
 mod flow;
 pub mod graph;

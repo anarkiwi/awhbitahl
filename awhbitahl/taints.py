@@ -127,15 +127,14 @@ def taint_classes(state, cert, written, remap, census=None, replayed=None):
     again, m = cen.prefix(cen.calls), C.machine(state)
     learner = Learner({}, written, bits=bool(getattr(cert, "masks", ())))
     args = (cert.pc, cert.acc, cert.max_cycles)
-    for cls in tqdm(
-        range(cen.classes), desc="verify", unit="class", disable=cen.classes <= C.CHUNK
-    ):
-        m.restore(cen, cls)
-        m.learn(learner, *args, 1, remap)
-        m.restore(cen, cls)
-        m.census(again, *args, 1, remap)
-        if again.class_of(again.calls - 1) != cls:
-            return None
+    with tqdm(
+        total=cen.classes, desc="verify", unit="class", disable=cen.classes <= C.CHUNK
+    ) as progress:
+        for start in range(0, cen.classes, C.CHUNK):
+            stop = min(cen.classes, start + C.CHUNK)
+            if m.learn_classes(learner, cen, again, start, stop, *args, remap) is not None:
+                return None
+            progress.update(stop - start)
     return learner
 
 
