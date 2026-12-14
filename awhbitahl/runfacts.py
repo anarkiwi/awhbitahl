@@ -10,6 +10,7 @@ from tqdm import tqdm
 
 from awhbitahl import certificate as V
 from awhbitahl import components as C
+from awhbitahl import compose as K
 from awhbitahl import facts as F
 from awhbitahl.facts import LIMIT, MAX_CYCLES, TAINT, union
 from awhbitahl.native import mpu_of
@@ -214,6 +215,8 @@ def valued(state, pc, cert, acc, volatile, limit=LIMIT):
     values each code cell held when fetched where the certificate bounds them, the values each
     data cell of the feed held, and the bytes dead at entry."""
     mine = F.Facts(acc, frozenset({pc} | {q for e in cert.edges for q in e}))
+    if isinstance(cert, V.Composed):
+        return composed_valued(state, pc, cert, mine, volatile)
     ran = C.Calls(state, pc, max_cycles=MAX_CYCLES)
     run = {"limit": limit, "max_cycles": MAX_CYCLES}
     passes = F.Passes(state, pc, cert, mine, **run, calls=ran)
@@ -231,6 +234,111 @@ def valued(state, pc, cert, acc, volatile, limit=LIMIT):
         dead,
         live,
     )
+
+
+def _bits(raw, n):
+    """``n`` rows of the values set in 32-byte bitsets ``raw``."""
+    bits = np.unpackbits(np.frombuffer(raw, np.uint8), bitorder="little").reshape(n, 256)
+    return [set(np.flatnonzero(b).tolist()) for b in bits]
+
+
+def _lead_noted(state, pc, cert, stores, asked):
+    """``(slots, pairs, open, fetched, stored, early)`` of the whole calls before ``cert``'s
+    first cut call (``stores`` the bool bytes stored), ``asked`` the bool code and data bytes
+    whose values are asked for;
+    ``fetched`` ``{addr: (values, kind)}`` as the composed runs note them."""
+    if not cert.lead:
+        return {}, {}, set(), {}, {}, set()
+    slots, pairs, shut = F.slots(state, pc, cert.lead, stores, max_cycles=MAX_CYCLES)
+    got = F.valued(state, pc, cert.lead, asked[0], max_cycles=MAX_CYCLES, pairs=False)
+    cells, bits, seen, other = got.cells()
+    cells = np.frombuffer(cells, np.uint16).tolist()
+    kinds = [int(f) | int(o) << 1 for f, o in zip(seen, other)]
+    fetched = {a: (v, k) for a, v, k in zip(cells, _bits(bits, len(cells)), kinds) if k}
+    held = F.stored_values(state, pc, cert.lead, asked[1], max_cycles=MAX_CYCLES)
+    early, m = set(), mpu_of(NativeMemory(bytes(state)[:0x10000]))
+    for _ in range(cert.lead):
+        _, log = m.run_to_rts_accesses(pc, cert.acc, MAX_CYCLES)
+        log = np.asarray(log, np.int64)
+        _, first = np.unique(log & 0xFFFF, return_index=True)
+        early.update((log[first][(log[first] >> 16 & 1) == 0] & 0xFFFF).tolist())
+    return slots, pairs, set(shut), fetched, {a: set(v) for a, v in held.items()}, early
+
+
+def _seen(noted):
+    """``({addr: values}, {addr: kind})`` of the fetches a native ``noted`` holds."""
+    addrs, raw = noted["fetched"]
+    return dict(zip(addrs, _bits(raw, len(addrs)))), dict(zip(addrs, noted["kind"]))
+
+
+# pylint: disable-next=too-many-arguments,too-many-positional-arguments
+def _fetched(state, pc, cert, noted, lead, cells):
+    """``(values, open)`` of the code bytes ``cells`` as composed certificate ``cert``'s runs
+    (``noted``) and lead calls (``lead``, as :func:`_lead_noted` has them) fetch them; a byte
+    a run fetches other than as an operand and some run stores is composed again held whole."""
+    image, feed = np.frombuffer(bytes(state)[:0x10000], np.uint8), set(cert.feed)
+    seen, kind = _seen(noted)
+    written = set(noted["stored"][0])
+    moving = {a for a in cells if a not in feed and kind.get(a, 0) & 2 and a in written}
+    exact, shut = {}, set(moving)
+    if moving:
+        vol = tuple(range(lo, hi) for lo, hi in cert.volatile)
+        run = {"acc": cert.acc, "max_cycles": cert.max_cycles}
+        try:
+            comp = K.compose(state, pc, volatile=vol, whole=moving, **run)
+            exact = _seen(K.noted(state, comp, pc, **run))[0]
+            held = {c for cs in comp.cells for c in cs}
+            shut = set()
+        except K.Refused:
+            held = set()
+        exact = {a: v for a, v in exact.items() if a in held & moving}
+    values = {}
+    for a in map(int, cells):
+        got = exact.get(a, seen.get(a, set())) | lead.get(a, (set(), 0))[0]
+        values[a] = sorted({int(image[a])} | got)
+    return values, shut
+
+
+def composed_valued(state, pc, cert, mine, volatile):
+    """The :class:`Valued` of composed certificate ``cert`` (accesses and instructions
+    ``mine``): what its runs and lead calls show, a unit's cell's values widened past its mask,
+    a byte no run stores bound, and a byte dead where no run loads it before storing it."""
+    loaded, stores, code = F.footprint(mine, state)
+    data = stores & (~code | loaded)
+    for lo, hi in F.exclude(_spans(volatile)):
+        data[lo:hi] = False
+    noted = K.noted(state, cert.composition(), pc, acc=cert.acc, max_cycles=cert.max_cycles)
+    lead = _lead_noted(state, pc, cert, stores, (code & stores, data))
+    keys = np.frombuffer(noted["slots"], np.uint64).astype(np.int64)
+    twos = np.frombuffer(noted["pairs"], np.uint64).astype(np.int64)
+    bad = set(noted["open"]) | lead[2]
+    bad |= {int(q) for q in np.unique(keys >> 36) if stores[q]}
+    at = F.union(F._decoded([keys], bad, F._address), lead[0])  # pylint: disable=protected-access
+    pairs = F.union(F._decoded([twos], bad, F._pair), lead[1])  # pylint: disable=protected-access
+    left = F.differ(at, mine.accesses, bad)
+    shut = left | bad
+    at = {q: v for q, v in at.items() if q[0] not in shut}
+    pairs = {q: v for q, v in pairs.items() if q[0] not in shut}
+    image, feed = np.frombuffer(bytes(state)[:0x10000], np.uint8), set(cert.feed)
+    fetched, open_ = _fetched(state, pc, cert, noted, lead[3], np.flatnonzero(code & stores))
+    addrs, raw = noted["stored"]
+    held = dict(zip(addrs, _bits(raw, len(addrs))))
+    still = set(np.flatnonzero(data).tolist()) - set(held)
+    values = {
+        a: tuple(sorted({int(image[a])} | held.get(a, set()) | lead[4].get(a, set())))
+        for a in np.flatnonzero(data).tolist()
+        if a in feed or a in still
+    }
+    values = F.widened(values, cert.masks)
+    fetched = {a: tuple(v) for a, v in F.widened(fetched, cert.masks).items() if a not in open_}
+    early = set(noted["early"]) | lead[5]
+    cand = loaded & stores
+    for lo, hi in F.exclude(_spans(volatile)):
+        cand[lo:hi] = False
+    dead = [a for a in np.flatnonzero(cand).tolist() if a not in early]
+    live = [a for a in np.flatnonzero(cand).tolist() if a in early]
+    data_open = set(np.flatnonzero(data).tolist()) - feed - still
+    return Valued((at, pairs, shut), (values, data_open), (fetched, open_), dead, live)
 
 
 def _spans(volatile):

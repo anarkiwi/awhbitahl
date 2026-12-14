@@ -4,6 +4,7 @@ edges, control dependence and the branches a coverage map saw go one way."""
 
 import collections
 
+import networkx as nx
 import numpy as np
 from cloudchaymber.vm import JAM as _JAM
 from jennings.isa import is_branch, length, s8
@@ -113,8 +114,6 @@ def control_dependence(edges, exit_=-1):
     """``{node: {branch}}``: the nodes with two or more successors in the graph of ``edges``
     (``(src, dst)`` pairs) each node is directly control dependent on, by the postdominator
     tree with the virtual exit ``exit_`` after every node without successors."""
-    import networkx as nx  # pylint: disable=import-outside-toplevel
-
     g = nx.DiGraph()
     g.add_edges_from(edges)
     rg = g.reverse(copy=True)

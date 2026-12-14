@@ -1,111 +1,89 @@
-# Segmentation by dependence graph, and orbit composition (design)
+# Composed orbits
 
-Status: a design. Nothing in this note is implemented in awhbitahl yet; the patch it builds on
-(`segment-links`) is kept outside the tree until it is carried over.
+`awhbitahl.compose` certifies a routine called again and again whose joint orbit is far
+longer than any of its parts: three voices that each repeat within a few thousand calls can
+repeat together only millions of calls away. [Segments](coverage.md#segments) cut calls at a
+PC and certify each part on state no other part reads. Composition drops that condition: the
+parts may read each other's state, and their orbits are composed along what they read.
 
-## Problem
+`certificate.certify` takes this route where neither a cover point nor segments certify; the
+result is a `Composed` certificate, and `runfacts.certify` proves its run facts from the same
+runs. `certificate.COMPOSED_FIRST` takes it first, which tests use to hold it to the others.
 
-A routine called again and again, for example a music player's play routine, can have a
-joint orbit far longer than any of its parts. Three voices that each repeat within a few
-thousand calls can still have a combined first repeat hundreds of thousands of calls away.
-[segments.md](coverage.md#segments) cuts calls at chosen PCs and certifies each part on the
-state it reads. This only works when the parts share no state, or share only state that one
-part carries alone.
+## Segments and units
 
-The design below replaces "the parts share nothing" with an explicit graph of what they share:
+A call is cut at the first PC that every call reaches alike (`compose.cut_of`); the calls
+before the cuts settle are left whole, as the lead. Each run of a segment starts from the
+registers every run of it found (`regs`), and a run's registers are checked against the next
+segment's at the end.
 
-1. Segment the routine by the strongly connected components (SCCs) of a cell dependence graph.
-2. Classify each edge between segments by taint as data or control.
-3. Compose the segments' orbits along the control edges with a trellis instead of the full
-   product state.
+A unit is a set of segments followed together. Its node is the values, under their masks, of
+the state cells it owns: a cell's owner is the unit that stores it last in the call. A unit
+that stores a cell a later unit owns exports it: its node carries whether it stored the cell
+and the value it left, and the owner takes that value as its own.
 
-## Segments from the dependence graph
+A unit's link is a cell it reads of another unit's node. Units are ordered so that each reads
+only units before it; units that read each other, or store one cell in turns, are merged into
+one. The order comes from what the runs read, never from where a call runs the segments.
 
-The nodes are the state cells (memory bytes and registers) a call reads before writing. There
-is an edge from `a` to `b` when a call's value of `b` depends on the entry value of `a`
-(`taint.rs`, `Learn`). The graph is condensed to its SCCs (`graph.rs`). Each SCC is a set of
-cells that must be followed together. The condensation is a DAG, and a segment is an SCC with
-the code that writes its cells.
+## Masks
 
-Learned control dependence over-approximates. `Learn` labels conditions per PC across loop
-iterations, so a loop shared by several voices makes every voice's position control-dependent
-on every other's. On commando this merges all three voices' `posoff`/`patoff`/`notec` into a
-single SCC of nine cells. Segmenting by the graph needs control dependence per iteration (per
-dynamic instance of the condition), not per PC.
+The masks are the bits of each state cell that some address or control transfer of a later
+segment or call depends on. Every situation run is tainted bit by bit (`learn_units`, one
+learner per segment, each run held to its starting registers), and the bits a segment's end
+values need are those any later segment or call needs, to a fixed point (`compose.needs`).
+A cross-read is a link only where some needed bit flows from it, and a link reads only those
+bits.
 
-## Per-edge taint classification
+Masks, units and the writable memory settle together in rounds: each round composes, taints
+its situations, and lays the units out again from the facts, until nothing changes. The first
+round starts from the facts of whole calls cut at the PC.
 
-A cross-segment edge is classified by single-pass data taint. Each (segment, cell) source is
-one bit, and a source is active only in runs of its own segment. The taint follows the
-semantics table's value flow through registers, memory and the stack. It records which bits
-reach:
+## Following a unit
 
-- control: branch conditions and computed transfers;
-- address: the effective addresses of loads and stores;
-- data: stored values only.
+A situation is a unit's node and the values of its links. Each distinct situation is run once,
+as the unit's segments alone on a template of the memory with an undo log; every later call
+that meets it is a lookup. A run is refused where it ends anywhere but its cut or the return,
+reads a volatile address before writing it, or stores outside the writable memory.
 
-An edge whose bits reach only stored data is a **data** edge. A data edge does not order the
-segments: the downstream segment's control is independent of it. The cells it feeds are
-**loose**: their values stay open in the facts, and nothing treats a loose cell as a constant.
-An edge whose bits reach a condition or an address is a **control** edge, and becomes a link.
+A unit is followed through the phases of the units it reads. Upstream units of short orbit are
+folded into its state; reads of the others are events. Between events the unit steps through
+situations that read no unfolded link, and each such stretch is followed once and jumped over
+after. Its orbit is the first repeat of its state at an event with the phase of its unfolded
+upstream units; the least preperiod is found by bisection. The joint orbit is the largest
+preperiod and the least common multiple of the periods, made least over the owned cells.
 
-The rules a certificate keeps:
+The segments' longest runs together must stay within the cycle limit.
 
-- verify re-derives the classification, and a break check covers a misclassified edge;
-- every control link corresponds to an overrun or a mirror in the run facts, otherwise it is a
-  facts bug;
-- the control links form a DAG, and a cycle is an error to report, not to break.
+## The certificate and its check
 
-On Skydive (cut at $1051; segment 0 the header, 1 to 3 the voices) the classification gives:
+A `Composed` certificate records the cut, lead, segments and their registers, the units with
+their cells, links and exports, the masks, the writable memory, each unit's orbit and the
+joint one, and every access and edge the runs make. `verify` composes again from the recorded
+layout and checks that:
 
-- data-only edges: vibrato and arpeggio table reads across voices, and two loose bytes;
-- control edges: frequency-table overruns at the frequency lookup (`LDA freqsh,y` with
-  `y = note * 2`), which carry one voice's note into the next voice's frequency state;
-- the header's tempo counter and frame counter feed every voice by control;
-- the control links form the DAG v2 to v1 to v0, with no cycle.
+- every run ends where its segment ends and holds to the run rules above;
+- the units' orbits and the joint orbit are those recorded;
+- the accesses and edges are those recorded;
+- the taint of the runs gives exactly the recorded masks and, laid out again, the recorded
+  units.
 
-The edge set grows with the observation window, so it is learned until it stops growing, then
-certified. A header cell whose storers have no dependences of their own (it is written from
-constants only) is not linked: linking a cell with many values multiplies the search for no
-gain.
+## Run facts
 
-## Orbit composition by trellis
-
-With segments ordered by their control DAG, each segment is a deterministic machine. Its input
-is the control values its upstream links deliver each call, and its output is its own state
-and the control values it emits downstream. The joint orbit is the product of these machines.
-Enumerating the product state is what makes the joint first repeat expensive.
-
-A trellis composes them instead. Its stages are calls, and its nodes at a stage are the
-reachable `(segment state, upstream link values)` pairs of one segment. The segments are
-processed in topological order: a segment's trellis is built from the link values its
-upstream segments' trellises emit. Each segment keeps only the distinct nodes per stage
-(Viterbi-style merging of paths that reach the same node), so its cost is the number of
-distinct nodes, not the product of the upstream periods.
-
-A segment's period follows from the first stage at which its node set repeats together with
-the upstream link sequence that drives it. The joint period is the least common multiple of
-the segments' periods along each chain, and the preperiod is the largest preperiod along it.
-The joint facts are the union of the segments' facts over their nodes, because a segment's
-accesses depend only on its node.
-
-What the certificate records and verify replays:
-
-- the segments, their links and the classification of every cross edge;
-- per segment, its node set per stage up to its repeat, and the link sequence it was driven by;
-- the composed period and preperiod.
-
-Verify checks that each segment's runs from its recorded nodes reproduce its successors and
-emitted link values, and that the composition reproduces the joint repeat. This needs no run
-of the whole product.
+The run facts of a `Composed` certificate come from its situation runs and its lead calls:
+each data access placed in its instruction, the values each writable byte held when fetched
+and as stored, and the bytes a run loads before storing. A unit's cell holds the masked value
+of its node in a run, so its values are widened to every byte that agrees with one of them on
+the mask; a byte no run stores holds what the lead left it. A code byte a run fetches other
+than as an operand, stores, and no unit owns is bound by composing again with it held whole,
+and left open where that is refused. A byte is scratch only where no run of any segment loads
+it before storing it.
 
 ## Reference cases
 
-- emomyst `tempo_fx`: the tempo effect sets 82 or 83 frames per row. The joint first repeat
-  is at call 669,527 (preperiod 517,759, period 151,768); the unmodified song repeats at call
-  8,084. The 44-cell SCC core (tempo, countdowns, positions, flags) is a genuine cycle from
-  position to tempo to countdown to position, so this is one segment, and the cost is the
-  song's real length, not a wrong fact.
-- Skydive: three voice segments under a header, linked v2 to v1 to v0 by frequency-table
-  overruns. This is the first target for the trellis.
-- commando: needs per-iteration control dependence before its voices separate.
+- commando: the header and the three voices are each a unit of their own.
+- commando `skydive_vibrato_pwl`: the header, then voice 2, voice 1 reading voice 2's note
+  through a frequency-table overrun and the header, and voice 0 reading voices 2 and 1 and
+  the header.
+- emomyst `tempo_fx`: certified by its cover point at preperiod 517,759, period 151,768.
+- ghouls song 20: no PC cuts its calls alike; its cover point certifies it.

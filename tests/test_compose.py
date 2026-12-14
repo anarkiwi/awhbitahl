@@ -1,0 +1,257 @@
+"""awhbitahl.compose: calls cut into segments, followed as units of the state they read."""
+
+import dataclasses
+import json
+import pickle
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+import test_segments as G
+
+from awhbitahl import certificate as V
+from awhbitahl import components as C
+from awhbitahl import compose as K
+from awhbitahl import runfacts as R
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+import compose_compare  # noqa: E402  pylint: disable=wrong-import-position
+
+PLAY = G.PLAY
+IO = (0xB000, 0xC000)
+
+#: As :data:`~test_segments.VOICES`, each voice putting out the other's position.
+OUTS = G.HEAD + """
+    ldy peer,x
+    lda pos,y
+    sta $b402,x
+""" + G.TAIL
+
+#: The voice run second turns ``skew`` over where the first's position is odd, and puts out
+#: a byte where it is set: it reads a unit before it.
+FOLLOWS = G.HEAD + """
+    cpx #0
+    bne +
+    lda pos+1
+    and #1
+    beq +
+    lda skew
+    eor #1
+    sta skew
+    and #1
+    beq +
+    sta $b404
++
+""" + G.TAIL
+
+#: As :data:`FOLLOWS`, but the voice run first reading the position of the one run after it.
+LEADS = FOLLOWS.replace("cpx #0", "cpx #1").replace("pos+1", "pos").replace("skew\n", "skew+1\n")
+
+#: As :data:`~test_segments.VOICES`, the header stepping the operand of an immediate load.
+PATCHES = """
+    lda imm+1
+    clc
+    adc #1
+    and #3
+    sta imm+1
+imm lda #0
+    sta $b406
+""" + G.HEAD + G.TAIL
+
+
+def orbit_of(rows):
+    """``(mu, lam)`` of the first repeat of ``rows``, the least ``mu`` with it."""
+    seen = {}
+    for t, row in enumerate(map(bytes, rows)):
+        if row in seen:
+            lam = t - seen[row]
+            mu = 0
+            while (rows[mu] != rows[mu + lam]).any():
+                mu += 1
+            return mu, lam
+        seen[row] = t
+    raise AssertionError("no repeat in the calls run")
+
+
+def direct(ram, got, calls):
+    """Each call's entry values of ``got``'s unit cells, under their masks, run call by call."""
+    cells = [c for cs in got.cells for c in cs]
+    _stop, rows = C.machine(ram).trajectory(PLAY, 0, C.MAX_CYCLES, calls, cells)
+    masks = np.array([got.masks[c] for c in cells], np.uint8)
+    return rows & masks
+
+
+def composed(src, a, b, **kw):
+    ram, s = G.image(src, a, b)
+    probes = (0, 1, a * b - 1, a * b, 2 * a * b + 3)
+    got = K.compose(ram, PLAY, probes=probes, **kw)
+    return ram, s, got, probes
+
+
+def check(ram, got, probes):
+    rows = direct(ram, got, max(probes) + got.lead + 1)
+    mu, lam = orbit_of(rows[got.lead :])
+    assert (got.preperiod, got.period) == (got.lead + mu, lam)
+    probed = np.concatenate(
+        [np.frombuffer(b, np.uint8).reshape(len(probes), -1) for b in got.stats["probed"]], axis=1
+    )
+    assert (probed == rows[[got.lead + t for t in probes]]).all()
+
+
+@pytest.mark.parametrize("src", [G.VOICES, OUTS])
+def test_voices_putting_out_each_other_s_state_are_units_of_their_own(src):
+    ram, s, got, probes = composed(src, 67, 71)
+    assert got.cuts == (s["loop"],) and got.groups == ((0,), (1,), (2,))
+    assert got.cells == ((), (s["pos"] + 1,), (s["pos"],))
+    assert got.links == ((), (), ()), "a read only put out is not a link"
+    assert got.orbits == ((0, 1), (0, 71), (0, 67))
+    check(ram, got, probes)
+
+
+def test_voices_reading_each_other_s_state_as_an_address_are_one_unit():
+    ram, _, got, probes = composed(G.PEER, 7, 11)
+    assert got.groups == ((0,), (1, 2)), "every access made is claimed, so its address is state"
+    check(ram, got, probes)
+
+
+def test_a_unit_reading_one_followed_before_it_links_to_it():
+    ram, s, got, probes = composed(FOLLOWS, 7, 11)
+    assert got.groups == ((0,), (1,), (2,))
+    assert s["skew"] in got.cells[2] and got.masks[s["skew"]] == 1
+    (link,) = got.links[2]
+    assert link[1] == s["pos"] + 1 and link[2] == 1 and link[3] == 1, "only the low bit is read"
+    assert got.orbits[1] == (0, 11) and got.period == 2 * 7 * 11
+    check(ram, got, probes)
+
+
+def test_units_are_ordered_by_what_they_read_not_by_where_a_call_runs_them():
+    ram, s, got, probes = composed(LEADS, 7, 11)
+    assert got.groups == ((0,), (2,), (1,)), "the voice run first reads the other's position"
+    assert got.cells == ((), (s["pos"],), (s["pos"] + 1, s["skew"] + 1))
+    (link,) = got.links[2]
+    assert link[1] == s["pos"] and link[2] == 1 and link[3] == 1
+    check(ram, got, probes)
+
+
+def test_voices_reading_each_other_s_state_are_merged_into_one_unit():
+    ram, s, got, probes = composed(G.LEANS, 7, 11)
+    assert got.groups == ((0,), (1, 2)), "neither is followed before the other reads it"
+    assert got.links == ((), ()) and got.cells[1] == (s["pos"], s["pos"] + 1)
+    check(ram, got, probes)
+
+
+def test_calls_left_whole_before_the_cut_are_the_lead():
+    ram, s = G.image(G.ONCE, 7, 11)
+    got = K.compose(ram, PLAY, probes=(0, 5, 80))
+    assert got.lead > 0 and got.starts == (PLAY, s["loop"], s["loop"])
+    assert got.orbits == ((0, 1), (0, 11), (0, 7)) and got.preperiod == got.lead
+    check(ram, got, (0, 5, 80))
+
+
+def test_a_volatile_read_before_a_write_is_refused():
+    ram, _ = G.image(G.READS_IO, 7, 11)
+    with pytest.raises(K.Refused) as e:
+        K.compose(ram, PLAY, volatile=(range(*IO),))
+    assert e.value.failed == "volatile"
+    assert K.compose(ram, PLAY).period == 77, "nothing is volatile unless given"
+
+
+def test_segments_whose_longest_runs_pass_the_cycle_limit_are_refused():
+    ram, _ = G.image(G.VOICES, 67, 71)
+    with pytest.raises(K.Refused, match="take 87 cycles together") as e:
+        K.compose(ram, PLAY, max_cycles=86)
+    assert e.value.failed == "cycles", "both voices wrap only after the calls traced"
+    assert K.compose(ram, PLAY, max_cycles=87).period == 67 * 71
+    with pytest.raises(K.Refused) as e:
+        K.compose(ram, PLAY, max_cycles=74)
+    assert e.value.failed == "calls"
+
+
+def test_calls_no_pc_cuts_alike_are_refused():
+    ram, _ = G.image(G.WAVERS, 1, 1)
+    with pytest.raises(K.Refused) as e:
+        K.compose(ram, PLAY)
+    assert e.value.failed == "segments"
+
+
+def facts(ram, monkeypatch, composed_first):
+    monkeypatch.setattr(V, "COMPOSED_FIRST", composed_first)
+    return R.certify([bytes(ram)], PLAY, ())
+
+
+def superset(mine, theirs):
+    """The fields of run facts ``mine`` that are a strict superset of ``theirs``'; raises
+    where one is neither equal nor a superset."""
+    wider = []
+    for name in ("accesses", "slots", "bases", "cells", "fetches"):
+        a, b = getattr(mine, name), getattr(theirs, name)
+        if a == b:
+            continue
+        assert set(b) <= set(a) and all(set(b[k]) <= set(a[k]) for k in b), name
+        wider.append(name)
+    assert set(mine.scratch) <= set(theirs.scratch), "scratch is never wider"
+    assert (mine.executed, mine.edges) == (theirs.executed, theirs.edges)
+    return wider
+
+
+@pytest.mark.parametrize(
+    "src,a,b",
+    [
+        (G.VOICES, 67, 71),
+        (FOLLOWS, 7, 11),
+        (LEADS, 7, 11),
+        (G.LEANS, 7, 11),
+        (G.ONCE, 7, 11),
+        (PATCHES, 7, 11),
+    ],
+)
+def test_the_composed_route_claims_what_the_joint_route_certifies(src, a, b, monkeypatch):
+    ram, _ = G.image(src, a, b)
+    joint = facts(ram, monkeypatch, False)
+    mine = facts(ram, monkeypatch, True)
+    monkeypatch.setattr(V, "COMPOSED_FIRST", True)
+    cert = V.certify(ram, PLAY, 1 << 20)
+    monkeypatch.setattr(V, "COMPOSED_FIRST", False)
+    plain = V.certify(ram, PLAY, 1 << 20)
+    assert isinstance(cert, V.Composed) and not isinstance(plain, V.Composed)
+    assert (cert.preperiod, cert.period) == (plain.preperiod, plain.period)
+    assert (cert.accesses, cert.edges) == (plain.accesses, plain.edges)
+    assert V.verify(ram, cert) == V.Verdict(True, calls=cert.calls)
+    assert V.from_dict(json.loads(json.dumps(cert.to_dict()))) == cert
+    assert not superset(mine, joint), "the same facts"
+
+
+def test_a_composed_certificate_not_what_the_calls_do_fails_where_it_breaks(monkeypatch):
+    ram, s = G.image(FOLLOWS, 7, 11)
+    monkeypatch.setattr(V, "COMPOSED_FIRST", True)
+    cert = V.certify(ram, PLAY, 1 << 20)
+    orbits = (cert.orbits[0], (0, 7), *cert.orbits[2:])
+    assert V.verify(ram, dataclasses.replace(cert, orbits=orbits)).failed == "orbit"
+    masks = tuple((c, 0xFF) for c, _ in cert.masks)
+    assert V.verify(ram, dataclasses.replace(cert, masks=masks)).failed == "masks"
+    wide = tuple(lk[:2] + (0xFF,) + lk[3:] for lk in cert.units[2][2])
+    units = (*cert.units[:2], cert.units[2][:2] + (wide,) + cert.units[2][3:])
+    got = V.verify(ram, dataclasses.replace(cert, units=units))
+    assert got.failed == "units", "a link reading more bits than the runs need is no fixed point"
+    writable = tuple(w for w in cert.writable if not w[0] <= s["skew"] < w[1])
+    assert V.verify(ram, dataclasses.replace(cert, writable=writable)).failed == "store"
+    other = bytearray(ram)
+    other[s["len"]] = 9
+    assert V.verify(bytes(other), cert).failed == "input"
+
+
+def test_the_tool_sets_the_routes_side_by_side(tmp_path, capsys):
+    ram, _ = G.image(FOLLOWS, 7, 11)
+    path = tmp_path / "in.pkl"
+    path.write_bytes(pickle.dumps({"states": [bytes(ram)], "play": PLAY, "volatile": []}))
+    out = tmp_path / "out.json"
+    assert compose_compare.main([str(path), "--json", str(out)]) == 0
+    rec = json.loads(out.read_text())["0"]
+    assert rec["route"] == "Composed" and rec["joint"]["route"] == "Certificate"
+    assert rec["orbit"] == rec["joint"]["orbit"] == [0, 154]
+    assert rec["same"] == {"accesses": True, "edges": True}
+    assert set(rec["facts"].values()) == {"equal"}
+    assert capsys.readouterr().out.startswith("0 {")
+    assert compose_compare.main([str(path), "--states", "0", "--no-joint"]) == 0
+    assert "joint" not in json.loads(capsys.readouterr().out.split(" ", 1)[1])

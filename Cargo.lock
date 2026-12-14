@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "awhbitahl-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cloudchaymber-sem",
  "jennings-core",
@@ -12,7 +12,7 @@ dependencies = [
 
 [[package]]
 name = "awhbitahl-py"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "awhbitahl-core",
  "jennings-core",

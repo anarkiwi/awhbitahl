@@ -454,29 +454,42 @@ def masked(rows, cells, masks):
     return np.ascontiguousarray(rows & m)
 
 
-def bit_masks(got, cells):
-    """``{loc: mask}`` of the ``cells`` of a bit-tracking ``Learner`` result ``got`` whose
-    mask is not every bit: the bits some address or control site depends on, with every bit
-    of a location an end-of-call value's such bits depend on, to a fixed point."""
+def bit_facts(got):
+    """``(sites, deps)`` of a bit-tracking ``Learner`` result ``got``: ``{loc: bits}`` some
+    address or control site depends on, and ``{dst: [(src, rows)]}`` its end-of-call values'
+    8x8 bit rows."""
     s = np.frombuffer(got.get("bit_sites", b""), np.uint64).astype(np.int64)
     s = s[(s >> 26) & 3 != 3]
-    need = {}
+    sites = {}
     for loc, bits in zip(((s >> 8) & 0x3FFFF).tolist(), (s & 0xFF).tolist()):
-        need[loc] = need.get(loc, 0) | bits
+        sites[loc] = sites.get(loc, 0) | bits
     keys = np.frombuffer(got.get("bit_deps", b""), np.uint64).astype(np.int64)
     rows = np.frombuffer(got.get("bit_rows", b""), np.uint64)
     deps = {}
     for dst, src, m in zip((keys >> 32).tolist(), (keys & 0xFFFFFFFF).tolist(), rows.tolist()):
         deps.setdefault(dst, []).append((src, m))
+    return sites, deps
+
+
+def through(rows, bits):
+    """The source bits 8x8 bit ``rows`` take ``bits`` of their destination from."""
+    out = 0
+    for i in range(8):
+        if bits >> i & 1:
+            out |= rows >> (8 * i) & 0xFF
+    return out
+
+
+def bit_masks(got, cells):
+    """``{loc: mask}`` of the ``cells`` of a bit-tracking ``Learner`` result ``got`` whose
+    mask is not every bit: the bits some address or control site depends on, with every bit
+    of a location an end-of-call value's such bits depend on, to a fixed point."""
+    need, deps = bit_facts(got)
     todo = list(need)
     while todo:
         dst = todo.pop()
-        mask = need[dst]
         for src, m in deps.get(dst, ()):
-            bits = 0
-            for i in range(8):
-                if mask >> i & 1:
-                    bits |= m >> (8 * i) & 0xFF
+            bits = through(m, need[dst])
             if bits & ~need.get(src, 0):
                 need[src] = need.get(src, 0) | bits
                 todo.append(src)

@@ -1045,8 +1045,26 @@ impl Learn {
         }
     }
 
+    /// Take every register as a constant from here on in this call, as a segment of a cut call
+    /// starts with the registers it holds.
+    pub(crate) fn hold_registers(&mut self) {
+        self.finish();
+        self.prev = None;
+        for r in 0..16 {
+            let l = (REG + r) as usize;
+            if self.stamp[l] != self.call {
+                self.stamp[l] = self.call;
+                self.dirty.push(REG + r);
+            }
+            self.taint[l] = 0;
+            if let Some(b) = self.bits.as_mut() {
+                b.taint[l] = 0;
+            }
+        }
+    }
+
     /// Fold the call's end-of-call taints into the dependences and start the next call.
-    fn end_call(&mut self) {
+    pub(crate) fn end_call(&mut self) {
         self.finish();
         for k in 0..self.dirty.len() {
             let l = self.dirty[k] as usize;

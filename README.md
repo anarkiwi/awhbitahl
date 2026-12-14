@@ -27,6 +27,7 @@ facts = runfacts.certify(states_from_init, play, volatile)   # accesses, edges, 
 | `awhbitahl.orbit`, `awhbitahl.memo` | an entry's calls to the first repeated state, natively and without emulating what was seen ([docs/memo.md](docs/memo.md)) |
 | `awhbitahl.runfacts` | the run facts of a routine from each start state, each proven by a verified certificate |
 | `awhbitahl.components`, `certificate`, `segments`, `driven`, `inputs`, `counters` | autonomous components by data and control taint, their cover calls, certificates verified by replay ([docs/coverage.md](docs/coverage.md#components-and-cover-calls)) |
+| `awhbitahl.compose` | calls cut into segments grouped into units by the state they read, and their orbits composed ([docs/segmentation.md](docs/segmentation.md)) |
 | `awhbitahl.facts` | accesses, edges, self-modified values, scratch bytes and access slots as plain data ([docs/facts.md](docs/facts.md)) |
 | `awhbitahl.native` | the MPU wrapper and the native drivers on a copy of a jennings core's state ([docs/native.md](docs/native.md)) |
 | `awhbitahl.coverage` | 6502 code coverage: coverage maps, coverage.py reports on listings, ELF sources, the `--cov6502` pytest plugin ([docs/coverage.md](docs/coverage.md)) |
@@ -34,8 +35,7 @@ facts = runfacts.certify(states_from_init, play, volatile)   # accesses, edges, 
 | `awhbitahl.decoding`, `awhbitahl.dataflow` | instruction decoding, roles and value-set transfer ([docs/decoding.md](docs/decoding.md)); each instruction's output-to-input dependencies |
 
 Machines with device models answer the reads of the orbits and proofs as `machine=`
-([docs/devices.md](docs/devices.md)). [docs/segmentation.md](docs/segmentation.md) is the
-design of graph segmentation and trellis composition.
+([docs/devices.md](docs/devices.md)).
 
 ## Command line
 

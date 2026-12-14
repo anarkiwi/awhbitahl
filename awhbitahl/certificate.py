@@ -1,3 +1,4 @@
+# pylint: disable=too-many-lines
 """A cover claim as a certificate, and its check by replay (``docs/coverage.md``).
 
 :func:`certify` records what :func:`~awhbitahl.components.cover_calls` claims, or
@@ -14,6 +15,7 @@ import numpy as np
 from tqdm import tqdm
 
 from awhbitahl import components as C
+from awhbitahl import compose as K
 from awhbitahl import driven as D
 from awhbitahl import inputs as I
 from awhbitahl import memo
@@ -24,6 +26,7 @@ from awhbitahl.native import REG, periods_of
 __all__ = [
     "Certificate",
     "Segmented",
+    "Composed",
     "Open",
     "Verdict",
     "Closure",
@@ -40,6 +43,8 @@ __all__ = [
     "closure",
 ]
 
+#: Whether :func:`certify` composes units first, for tests holding that route to the others.
+COMPOSED_FIRST = False
 #: Registers a call hands the next that the taint gives no entry taint: SP and B.
 CARRIED = (REG + 3, REG + 12)
 #: Every register a call hands the next (A is set at each call): X, Y, SP and the flags.
@@ -183,9 +188,122 @@ class Segmented(_Claim):
         return math.lcm(*(lam for _, lam in self.cycles))
 
 
+@dataclass(frozen=True)
+class Composed(_Claim):  # pylint: disable=too-many-instance-attributes
+    """What a cover claim by composed units asserts for one state and entry
+    (``docs/segmentation.md``).
+
+    Attributes:
+        state, pc, acc, max_cycles, remap, accesses, edges, inputs, reads, feed, preperiod,
+            period: as :class:`Certificate` has them; ``feed`` every unit's cells.
+        masks: ``(location, mask)`` of every bit of the writable memory the runs need.
+        volatile, cuts, lead, starts: as :class:`Segmented` has them.
+        regs: per segment the 16 registers its runs start with.
+        groups, cells, links, units: per unit its segments, the cells it owns, the cells it
+            reads of others, and the native spec of all three with its exports.
+        writable: ``(lo, hi)`` ranges of the memory some run may store to.
+        orbits: per unit ``(mu, lam)`` of its cells from call ``lead``.
+    """
+
+    state: str
+    pc: int
+    acc: int
+    max_cycles: int
+    remap: str | None
+    volatile: tuple
+    cuts: tuple
+    lead: int
+    starts: tuple
+    regs: tuple
+    groups: tuple
+    cells: tuple
+    links: tuple
+    units: tuple = field(repr=False)
+    writable: tuple
+    orbits: tuple
+    feed: tuple
+    preperiod: int
+    period: int
+    masks: tuple
+    accesses: dict = field(repr=False)
+    edges: tuple = field(repr=False)
+    inputs: tuple = ()
+    reads: tuple = field(default=(), repr=False)
+
+    @property
+    def calls(self):
+        """The calls claimed to make every access and take every edge."""
+        return self.preperiod + self.period
+
+    def composition(self):
+        """The :class:`~awhbitahl.compose.Composition` this claims."""
+        return K.Composition(
+            self.lead,
+            self.cuts,
+            self.starts,
+            self.regs,
+            self.groups,
+            self.cells,
+            dict(self.masks),
+            self.links,
+            self.writable,
+            self.orbits,
+            self.preperiod,
+            self.period,
+            np.unique(_access_keys(self.accesses)).astype(np.uint64),
+            np.unique(_edge_keys(self.edges)).astype(np.uint64),
+            units=self.units,
+            volatile=self.volatile,
+        )
+
+
 def from_dict(d):
-    """The :class:`Certificate` or :class:`Segmented` whose ``to_dict`` gave ``d``."""
+    """The :class:`Certificate`, :class:`Segmented` or :class:`Composed` whose ``to_dict``
+    gave ``d``."""
+    if "orbits" in d:
+        return Composed.from_dict(d)
     return (Segmented if "cuts" in d else Certificate).from_dict(d)
+
+
+def by_composition(state, pc, *, acc=0, max_cycles=C.MAX_CYCLES, exclude=(C.STACK,)):
+    """The :class:`Composed` of the calls of ``pc`` from ``state``
+    (:func:`~awhbitahl.compose.compose`), ``exclude`` outside the stack page volatile.
+
+    Raises:
+        awhbitahl.compose.Refused: a run or the composition is refused.
+    """
+    volatile = _volatile(_spans(exclude))
+    got = K.compose(
+        state,
+        pc,
+        acc=acc,
+        max_cycles=max_cycles,
+        volatile=tuple(range(lo, min(hi, 0x10000)) for lo, hi in volatile),
+    )
+    return Composed(
+        state=state_digest(state),
+        pc=pc,
+        acc=acc,
+        max_cycles=max_cycles,
+        remap=None,
+        volatile=tuple(tuple(v) for v in got.volatile),
+        cuts=got.cuts,
+        lead=got.lead,
+        starts=got.starts,
+        regs=got.regs,
+        groups=got.groups,
+        cells=got.cells,
+        links=K._nested(got.links),  # pylint: disable=protected-access
+        units=K._nested(got.units),  # pylint: disable=protected-access
+        writable=got.writable,
+        orbits=got.orbits,
+        feed=tuple(sorted(c for cs in got.cells for c in cs)),
+        preperiod=got.preperiod,
+        period=got.period,
+        masks=tuple(sorted(got.masks.items())),
+        accesses=_accesses(got.accesses.astype(np.int64)),
+        edges=_edges(got.edges.astype(np.int64)),
+    )
 
 
 class Segmenting(RuntimeError):
@@ -580,6 +698,10 @@ def _joint(state, pc, limit, how):
     learned = min(learn, limit)
     comps = C.learn(state, pc, learned, exclude=exclude, **kw)
     ran = C.Calls(state, pc, comps.persistent, **kw)
+    if COMPOSED_FIRST:
+        got = _composed(state, pc, how)
+        if isinstance(got, Composed):
+            return got, comps
 
     def segmented(afford=None):
         if not how.get("segments", True):
@@ -631,9 +753,24 @@ def _joint(state, pc, limit, how):
     if calls is None:
         cut = cut or segmented()
         if isinstance(cut, str):
-            return ended(replace(_open(comps, ran), segments=cut))
+            got = _composed(state, pc, how)
+            if isinstance(got, Composed):
+                return ended(got)
+            return ended(replace(_open(comps, ran), segments="%s; %s" % (cut, got)))
         return ended(cut[0])
     return ended(_covered(state, pc, how, ran, comps, calls))
+
+
+def _composed(state, pc, how):
+    """The :class:`Composed` of the calls of ``pc`` from ``state`` (``how`` as :func:`_joint`
+    takes it), else why there is none."""
+    if how["remap"] is not None or how["inputs"]:
+        return "composed: none under a remap or with inputs"
+    run = {"acc": how["acc"], "max_cycles": how["max_cycles"], "exclude": how["spans"]}
+    try:
+        return by_composition(state, pc, **run)
+    except K.Refused as e:
+        return "composed: %s: %s" % (e.failed, e.detail)
 
 
 def _covered(state, pc, how, ran, comps, calls):  # pylint: disable=too-many-arguments
@@ -680,6 +817,10 @@ def _mismatch(state, cert, remap_id, inputs=None):
         if any(mu < cert.lead or lam < 1 for mu, lam in cert.cycles):
             return "a preperiod is at least the leading calls and a period at least 1"
         return _driven_mismatch(cert)
+    if isinstance(cert, Composed):
+        if len(cert.regs) != len(cert.starts) or len(cert.orbits) != len(cert.groups):
+            return "registers per segment and an orbit per unit"
+        return None
     if cert.preperiod < 0 or cert.period < 1:
         return "a preperiod is at least 0 and a period at least 1"
     if any(loc not in cert.feed or not 0 <= m < 0xFF for loc, m in cert.masks):
@@ -906,6 +1047,9 @@ def verify(
         return Verdict(False, "input", why)
     if isinstance(cert, Segmented):
         return _verify_segments(state, cert, remap)
+    if isinstance(cert, Composed):
+        got = K.check(state, cert.composition(), cert.pc, acc=cert.acc, max_cycles=cert.max_cycles)
+        return Verdict(True, calls=cert.calls) if got is None else Verdict(False, *got)
     failure, acc, edges = _replay(state, cert, remap)
     if failure:
         return Verdict(False, *failure, calls=cert.calls)

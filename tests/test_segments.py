@@ -210,8 +210,9 @@ def test_a_voice_whose_state_leans_on_another_s_depends_on_it():
         S.examine(ram, PLAY, 40, cuts, free=free, values=values)
     assert e.value.failed == "autonomy"
     got = V.certify(ram, PLAY, 60, exclude=(C.STACK, IO))
-    assert isinstance(got, V.Open) and got.segments.startswith("repeat: the state of segment 0")
-    assert got == dataclasses.replace(got, segments=""), "the reason is not compared"
+    assert isinstance(got, V.Composed), "the segments' units are composed instead"
+    assert got.groups == ((0,), (1, 2)) and (got.preperiod, got.period) == (0, 77)
+    assert V.verify(ram, got).ok
     joint = V.certify(ram, PLAY, 77 * 4)
     assert isinstance(joint, V.Certificate)
 
@@ -327,8 +328,10 @@ def test_a_segment_reading_a_volatile_address_before_writing_it_is_refused():
     got = V.certify(ram, PLAY, 60, exclude=(C.STACK, IO))
     assert isinstance(got, V.Open)
     assert got.segments == (
-        "volatile: segment 0 (from $%04X) reads volatile $B41B before writing it" % PLAY
+        "volatile: segment 0 (from $%04X) reads volatile $B41B before writing it; " % PLAY
+        + "composed: volatile: segment 1 reads volatile $B41B before writing it"
     )
+    assert got == dataclasses.replace(got, segments=""), "the reason is not compared"
     cert = V.certify(ram, PLAY, 60, exclude=(C.STACK,))
     assert isinstance(cert, V.Segmented) and cert.volatile == ()
     got = V.verify(ram, dataclasses.replace(cert, volatile=((0xB400, 0xB420),)))

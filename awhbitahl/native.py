@@ -228,6 +228,15 @@ class MPU:
         :class:`Census`; ``"sp"`` unless the last call ended otherwise."""
         return self._core.census(census, pc, acc, max_cycles, calls, remap)
 
+    # pylint: disable-next=too-many-arguments,too-many-positional-arguments
+    def learn_classes(self, learner, census, again, start, stop, pc, acc, max_cycles, remap=None):
+        """Each class ``start`` to ``stop`` of a :class:`Census`: its first call restored and
+        added to ``learner``, then restored again and added to ``again``; the first class whose
+        call ``again`` places in another class, None where none is."""
+        return self._core.learn_classes(
+            learner, census, again, start, stop, pc, acc, max_cycles, remap
+        )
+
     def restore(self, census, cls):
         """Set the registers and memory to the state the first call of class ``cls`` of a
         :class:`Census` run from this core's memory started from."""
