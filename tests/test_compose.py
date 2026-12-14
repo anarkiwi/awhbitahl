@@ -48,6 +48,17 @@ FOLLOWS = G.HEAD + """
 #: As :data:`FOLLOWS`, but the voice run first reading the position of the one run after it.
 LEADS = FOLLOWS.replace("cpx #0", "cpx #1").replace("pos+1", "pos").replace("skew\n", "skew+1\n")
 
+#: As :data:`~test_segments.VOICES`, the header stepping the operand of an immediate load.
+PATCHES = """
+    lda imm+1
+    clc
+    adc #1
+    and #3
+    sta imm+1
+imm lda #0
+    sta $b406
+""" + G.HEAD + G.TAIL
+
 
 def orbit_of(rows):
     """``(mu, lam)`` of the first repeat of ``rows``, the least ``mu`` with it."""
@@ -186,7 +197,14 @@ def superset(mine, theirs):
 
 @pytest.mark.parametrize(
     "src,a,b",
-    [(G.VOICES, 67, 71), (FOLLOWS, 7, 11), (LEADS, 7, 11), (G.LEANS, 7, 11), (G.ONCE, 7, 11)],
+    [
+        (G.VOICES, 67, 71),
+        (FOLLOWS, 7, 11),
+        (LEADS, 7, 11),
+        (G.LEANS, 7, 11),
+        (G.ONCE, 7, 11),
+        (PATCHES, 7, 11),
+    ],
 )
 def test_the_composed_route_claims_what_the_joint_route_certifies(src, a, b, monkeypatch):
     ram, _ = G.image(src, a, b)
