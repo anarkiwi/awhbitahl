@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: test
+          build-args: PYTHON_VERSION=${{ matrix.python }}
+          load: true
+          tags: awhbitahl:test
+          cache-from: type=gha,scope=py${{ matrix.python }}
+          cache-to: type=gha,mode=max,scope=py${{ matrix.python }}
+      - name: Test
+        run: timeout 2700 docker run --rm --init awhbitahl:test

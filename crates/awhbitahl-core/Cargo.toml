@@ -1,0 +1,12 @@
+[package]
+name = "awhbitahl-core"
+description = "Orbits and certification of repeatedly called 6502 routines over the jennings core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+jennings-core.workspace = true
+di-sem.workspace = true
