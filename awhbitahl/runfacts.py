@@ -1,7 +1,6 @@
 """Run facts of an entry called again and again: proven from each start state by a certificate
 and its verification, or, from a code state, observed (docs/runfacts.md)."""
 
-import collections
 from typing import NamedTuple
 
 import numpy as np
@@ -279,8 +278,8 @@ def _fetched(state, pc, cert, noted, lead, cells):
     a run fetches other than as an operand and some run stores is composed again held whole."""
     image, feed = np.frombuffer(bytes(state)[:0x10000], np.uint8), set(cert.feed)
     seen, kind = _seen(noted)
-    stored = set(noted["stored"][0])
-    moving = {a for a in cells if a not in feed and kind.get(a, 0) & 2 and a in stored}
+    written = set(noted["stored"][0])
+    moving = {a for a in cells if a not in feed and kind.get(a, 0) & 2 and a in written}
     exact, shut = {}, set(moving)
     if moving:
         vol = tuple(range(lo, hi) for lo, hi in cert.volatile)

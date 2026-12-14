@@ -19,6 +19,7 @@ from tqdm import tqdm
 
 from awhbitahl import certificate as V
 from awhbitahl import components as C
+from awhbitahl import facts as F
 from awhbitahl import runfacts
 
 #: The learners timed: by data and control, and explicit.
@@ -58,11 +59,7 @@ def stages(doc):
         return {**out, "route": "Open"}
     V.verify(state, cert, taint=runfacts.TAINT)
     out["verify"], t = round(time.perf_counter() - t, 3), time.perf_counter()
-    acc = {}
-    for (q, kind), at in cert.accesses.items():
-        key = (q, kind == C.STORE)
-        acc[key] = acc.get(key, frozenset()) | frozenset(at)
-    runfacts.valued(state, pc, cert, acc, volatile)
+    runfacts.valued(state, pc, cert, F.accesses(cert), volatile)
     out["valued"] = round(time.perf_counter() - t, 3)
     return {**out, "route": type(cert).__name__}
 
@@ -92,7 +89,7 @@ def main(argv=None):
             (args.dump / name).write_bytes(pickle.dumps(got))
         if args.against:
             want = pickle.loads((args.against / name).read_bytes())
-            rec["equal"] = {mode: got[mode] == want[mode] for mode in got if mode in want}
+            rec["equal"] = {mode: v == want[mode] for mode, v in got.items() if mode in want}
             bad += not all(rec["equal"].values())
         print(json.dumps(rec), flush=True)
     return 1 if bad else 0
