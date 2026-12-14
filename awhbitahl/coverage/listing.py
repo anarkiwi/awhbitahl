@@ -1,10 +1,11 @@
 """Static 6502 listing for coverage reporting: recursive-descent disassembly from entry
-points and observed execution, one instruction per source line, with a ``.jcov`` sidecar."""
+points and the code a run executed, each instruction on its own source line, with a
+``.jcov`` sidecar."""
 
 import numpy as np
+from cloudchaymber.isa import ILLEGAL_OPCODES
 from jennings.devices.mpu6502 import MPU
 from jennings.disassembler import Disassembler
-from jennings.opcodes import ILLEGAL_OPCODES
 from jennings.utils.addressing import AddressParser
 
 from awhbitahl.coverage._core import EXEC, OPERAND, READ, WRITE

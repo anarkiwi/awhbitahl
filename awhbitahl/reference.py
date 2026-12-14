@@ -137,7 +137,7 @@ class _Reference:  # pylint: disable=too-many-instance-attributes
         """The bus cycle of the instruction's access of ``addr``."""
         mpu, inst = self.mpu, self.inst
         tm = inst["tm"]
-        got = importlib.import_module("jennings.isa").addresses(
+        got = importlib.import_module("cloudchaymber.isa").addresses(
             self.ram, mpu.pc, mpu.x, mpu.y, mpu.sp, mpu.a
         )
         order = got["stack"] + got["ptr"]
@@ -175,7 +175,7 @@ class _Reference:  # pylint: disable=too-many-instance-attributes
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments,too-many-locals
 def reference_orbit(image, pc, acc, max_cycles, limit, machine, volatile=(), entries=None):
-    """``(end, states, accesses, edges)`` of calls of ``pc`` on ``machine`` from the 64 KiB
+    """``(end, states, accesses, edges)`` of calls of ``pc`` on ``machine`` from the whole-memory
     ``image``, as ``NativeMPU.orbit(..., machine=)`` gives them over all RAM, run in Python
     over ``NativeMPU.step``; ``machine``'s devices must be Python objects. Each call's
     ``(A, X, Y, P)`` at entry is added to the set ``entries`` where one is given."""

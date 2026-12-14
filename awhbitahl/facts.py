@@ -12,16 +12,14 @@ from dataclasses import dataclass, field
 from functools import reduce
 
 import numpy as np
-from jennings.isa import RMW_MNEMONICS
+from cloudchaymber.isa import MODE_LEN, OPCODES, RMW_MNEMONICS
 from jennings.machine import cap
-from jennings.opcodes import OPCODES
 from tqdm import tqdm
 
 from awhbitahl import certificate as V
 from awhbitahl import components as C
 from awhbitahl import memo
 from awhbitahl.coverage.cfg import instruction_bytes, stored_first
-from awhbitahl.decoding import LENGTH
 from awhbitahl.entry import entered, stub
 from awhbitahl.native import Cancel, Stored, Valued
 from awhbitahl.threads import _beside
@@ -109,7 +107,7 @@ def exclude(volatile):
 
 
 def _flat(image):
-    """The first 64 KiB of `image` as bytes."""
+    """`image`'s address space as bytes."""
     return bytes(image)[:0x10000]
 
 
@@ -947,7 +945,8 @@ def fetches(image, pc, calls, mask, *, max_cycles=MAX_CYCLES):
 
 #: The per-opcode tables :meth:`~awhbitahl.native.MPU.fetch_calls` reads
 #: operand bytes by: instruction length and whether they form an address or transfer.
-FETCH_TABLES = (LENGTH.astype(np.uint8).tobytes(), ADDRESSING.astype(np.uint8).tobytes())
+LENGTH = np.array([MODE_LEN[OPCODES[op][1]] for op in range(256)], np.uint8)
+FETCH_TABLES = (LENGTH.tobytes(), ADDRESSING.astype(np.uint8).tobytes())
 
 
 # pylint: disable-next=too-many-arguments

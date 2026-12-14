@@ -11,6 +11,7 @@ from collections import defaultdict
 from typing import NamedTuple
 
 import numpy as np
+from cloudchaymber.isa import MEM_MODES, MODE_LEN, OPCODES
 from cloudchaymber.vsa import (
     TOP8,
     TOP16,
@@ -24,7 +25,6 @@ from cloudchaymber.vsa import (
     word,
     writes,
 )
-from jennings.opcodes import MEM_MODES, MODE_LEN, OPCODES
 
 from awhbitahl.coverage._core import EXEC, RETURN, TAKEN
 from awhbitahl.coverage.plugin import save_sidecar

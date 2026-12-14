@@ -4,7 +4,7 @@
 //! conditions of the branches the writing instruction is control dependent on), or in explicit
 //! mode by data alone, value apart from address, constant reads named by where they happen.
 //!
-//! Locations are the 64 KiB of memory, [`REG`] plus a `PcodeVM` register index and, in
+//! Locations are the address space, [`REG`] plus a `PcodeVM` register index and, in
 //! explicit mode, [`CONST`] plus the PC of an instruction loading a constant.
 
 use std::collections::{HashMap, HashSet};
@@ -13,7 +13,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 use crate::census::{Census, Classes};
 use crate::flow::{Kind, FLOW};
 use crate::orbit::Keys;
-use di_sem::{BitRule, NO_GATE, OR_GATE};
+use cloudchaymber_sem::{BitRule, NO_GATE, OR_GATE};
 use jennings_core::access::{Accesses, Remap};
 use jennings_core::bus::Bus;
 use jennings_core::cpu::Cpu;
@@ -550,7 +550,7 @@ impl Learn {
     }
 
     /// This learner tracking, beside each location's sources, which bits of them each bit
-    /// of its value may depend on (di-sem's bit rules), in [`Learned`]'s `bit_*` (not in
+    /// of its value may depend on (cloudchaymber-sem's bit rules), in [`Learned`]'s `bit_*` (not in
     /// explicit mode).
     pub fn with_bits(mut self) -> Self {
         self.bits = Some(Box::new(BitTaint::new()));

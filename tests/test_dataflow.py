@@ -3,9 +3,9 @@
 import random
 
 import pytest
+from cloudchaymber.isa import MODE_LEN, OPCODES
 from cloudchaymber.vm import PcodeMPU as MPU
 from helpers import step_observed
-from jennings.opcodes import MODE_LEN, OPCODES
 
 from awhbitahl import dataflow
 

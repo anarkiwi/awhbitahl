@@ -10,9 +10,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from cloudchaymber.isa import template
+from cloudchaymber.isa import addresses, template
 from helpers import COUNTERS, IO, image
-from jennings.isa import addresses
 
 from awhbitahl import components as C
 from awhbitahl.coverage.cfg import LEN
@@ -272,10 +271,7 @@ m !byte 0
 
 
 #: :data:`GATE` with ``n`` an index: every bit of it reaches an address.
-GATE_READ = """
-    ldx n
-    lda $0400,x
-""" + GATE
+GATE_READ = "\n    ldx n\n    lda $0400,x\n" + GATE
 
 
 def test_a_missed_dependence_is_a_conflict_that_widening_closes():
@@ -460,13 +456,14 @@ def test_learning_each_class_once_is_learning_every_call(src, explicit):
 
 
 def test_remap_redirects_what_a_call_reads_and_suppresses_its_writes():
-    ram, s = image("""
+    src = """
 ld  lda $0400
     sta $0401
 st  inc $0402
     inc $0403
     rts
-""")
+"""
+    ram, s = image(src)
     table = np.full(0x10000, -1, np.int32)
     table[0x0400] = 0x0403
     zero = np.full(0x10000, -1, np.int32)
@@ -505,11 +502,12 @@ def test_a_learner_runs_in_chunks_and_long_runs_show_progress(monkeypatch):
 
 
 def test_a_counter_depends_on_itself_explicitly_but_components_drop_it():
-    ram, s = image("""
+    src = """
     inc c
     rts
 c   !byte 0
-""")
+"""
+    ram, s = image(src)
     c = s["c"]
     flows = C.explicit(ram, PLAY, 4)
     assert flows.deps[c] == frozenset({c}) and flows.calls == 4
@@ -607,13 +605,14 @@ def test_one_store_serving_three_voices_keeps_each_voice_apart():
 
 
 def test_explicit_flows_follow_a_remap_and_zero_reads_are_empty():
-    ram, s = image("""
+    src = """
 ld  lda $0400
     sta $0401
 st  inc $0402
     inc $0403
     rts
-""")
+"""
+    ram, s = image(src)
     table = np.full(0x10000, -1, np.int32)
     table[0x0400] = 0x0403
     zero = np.full(0x10000, -1, np.int32)
@@ -988,11 +987,12 @@ def test_calls_see_the_accesses_and_edges_an_orbit_does(src):
 
 
 def test_calls_name_a_redirected_access_by_its_address():
-    ram, s = image("""
+    src = """
 ld  lda $0400
     sta $0401
     rts
-""")
+"""
+    ram, s = image(src)
     table = np.full(0x10000, -1, np.int32)
     table[0x0400], table[0x0401] = 0x0403, -2
     remap = Remap({s["ld"]: table, s["ld"] + 3: table})

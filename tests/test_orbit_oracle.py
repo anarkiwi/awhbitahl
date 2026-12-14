@@ -9,9 +9,9 @@ import numpy as np
 import progs as W
 import pytest
 from cloudchaymber import masks
+from cloudchaymber.isa import OPCODES
 from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
-from jennings.opcodes import OPCODES
 
 from awhbitahl import orbit
 

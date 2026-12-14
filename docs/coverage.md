@@ -516,7 +516,7 @@ the edges over its calls with each call's last instruction leading to the exit (
 then has a `Learner` taint each class's first call, which taints every location (64 KiB of
 memory and the registers, `REG + index`) with the entry locations its value came from:
 
-- data, per instruction, from deity-informant's `di-sem` table (`flow.rs`): each opcode's
+- data, per instruction, from deity-informant's `cloudchaymber-sem` table (`flow.rs`): each opcode's
   dependences on symbolic registers, operand bytes and accesses, from the same lifter
   templates the core is generated from. A load depends on its address and the byte it reads,
   a store's byte on the value stored; `PHA`/`PLA` flow through the stack page, `JSR`/`RTS`/
@@ -740,7 +740,7 @@ set. Call `preperiod + period` equals call `preperiod` at entry, so by induction
 call repeats one of the `period` before it, and writes no address they did not.
 
 **Masks.** The learner taints bits as well as bytes (`Learner(bits=True)`): each location's
-bits carry the input bits they came from, by the bit rules of deity-informant's `di-sem`
+bits carry the input bits they came from, by the bit rules of deity-informant's `cloudchaymber-sem`
 (an `AND` with a constant keeps its bits, an addition carries only upward, a shift moves
 bits, a comparison or flag reaches every bit of its inputs), and every address, control
 transfer and end-of-call value names the bits of each location it depends on.
@@ -758,7 +758,7 @@ What is assumed, not checked:
 - the routine has no input but those given as `inputs` ([inputs](#inputs)): a call is
   `run_to_rts` on flat RAM with `A = acc` (and `remap`), so other I/O registers read back what
   was stored and nothing changes between calls;
-- the native core is the machine, and `flow.rs` (deity-informant's `di-sem`) names every
+- the native core is the machine, and `flow.rs` (deity-informant's `cloudchaymber-sem`) names every
   input of each opcode's outputs and addresses, and every input bit of each output bit;
 - locations in `exclude` (by default the stack page; the caller adds its I/O ranges) carry
   no state from call to call. `Verdict.assumed` is every such location the claim leans on; where it is empty the
