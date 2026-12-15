@@ -528,3 +528,19 @@ def test_the_tools_cut_list_and_certify_state_dumps(tmp_path, capsys):
     (tmp_path / "leans.bin").write_bytes(bytes(image(LEANS)[0]))
     assert cover_compare.main([str(tmp_path / "leans.bin"), "--pc", "1000", "--limit", "60"]) == 0
     assert "segments: repeat: the state of segment 0" in capsys.readouterr().out
+
+
+def test_a_composition_is_checked_against_its_calls_run_whole(monkeypatch):
+    """Past its own recomposition, a composed claim's first calls are run whole: an access it
+    leaves out, or a call that does not return, refuses it."""
+    ram, _ = image(LEANS)
+    got = V.certify(ram, PLAY, 60, exclude=(C.STACK, IO))
+    assert isinstance(got, V.Composed) and V.verify(ram, got).ok
+    monkeypatch.setattr(V.K, "check", lambda *_, **__: None)
+    first = next(iter(got.accesses))
+    fewer = dataclasses.replace(got, accesses={k: v for k, v in got.accesses.items() if k != first})
+    assert V.verify(ram, fewer).failed == "accesses"
+    stuck = bytearray(ram)
+    stuck[PLAY] = 0x02
+    jammed = dataclasses.replace(got, state=V.state_digest(bytes(stuck)))
+    assert V.verify(bytes(stuck), jammed).failed == "replay"

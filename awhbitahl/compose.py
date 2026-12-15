@@ -28,6 +28,9 @@ CHAIN = 1 << 26
 LEARN = 4096
 #: The most rounds of growing masks, units and writable memory.
 ROUNDS = 256
+#: The most calls the check runs whole, and the calls among them it compares unit cells at.
+PREFIX = 1 << 20
+SAMPLES = 64
 
 Refused = S.Refused
 
@@ -38,7 +41,8 @@ class Composition:  # pylint: disable=too-many-instance-attributes
 
     Per unit, ``cells`` it owns (each under its mask) and ``orbits`` ``(mu, lam)`` from call
     ``lead``; ``preperiod`` and ``period`` of all of them together from call 0; ``stats``
-    counts of situations, events, jumped calls and rounds.
+    counts of situations, events, jumped calls and rounds; per segment, ``stack``
+    ``(address, value)`` of the stack bytes its runs read before writing.
     """
 
     lead: int
@@ -60,6 +64,7 @@ class Composition:  # pylint: disable=too-many-instance-attributes
     units: tuple = field(default=(), repr=False)
     volatile: tuple = ()
     whole: tuple = ()
+    stack: tuple = ()
 
 
 def _spans(addrs):
@@ -120,6 +125,28 @@ def _regs(trace, entry):
                     return None
                 regs[loc - REG] = v
         out.append(tuple(regs))
+    return out
+
+
+def _stack(trace):
+    """Per segment of ``trace``, ``(address, value)`` of the stack bytes it starts with that
+    its runs or a later segment's read before the call writes them, each the one value every
+    run found; None where runs found one otherwise. The first segment pushes its own."""
+    n = len(trace.starts)
+
+    def of(rows, seg):
+        rows = rows[(rows[:, 0] == seg) & (rows[:, 1] >= 0x100) & (rows[:, 1] < 0x200)]
+        return rows[:, 1].tolist(), rows[:, -1].tolist()
+
+    out, later = [()] * n, {}
+    for seg in range(n - 1, 0, -1):
+        held = {}
+        for loc, v in zip(*of(trace.feed, seg)):
+            if v < 0 or held.setdefault(loc, v) != v:
+                return None
+        wrote = set(of(trace.stores, seg)[0])
+        held.update((a, v) for a, v in later.items() if a not in wrote and a not in held)
+        out[seg], later = tuple(sorted(held.items())), held
     return out
 
 
@@ -334,6 +361,28 @@ class _Run:  # pylint: disable=too-many-instance-attributes
         )
 
 
+def _probes(comp):
+    """:data:`SAMPLES` calls after the lead, spread over the first :data:`PREFIX` calls of
+    ``comp``'s orbit."""
+    span = max(1, min(PREFIX, comp.preperiod + comp.period) - comp.lead)
+    return sorted({int(t) for t in np.linspace(0, span - 1, SAMPLES)})
+
+
+def _probed_alike(state, comp, how, probes, probed):
+    """Whether the cells of ``comp``'s units, under their masks, at each call of ``probes``
+    of the calls ``how`` ``(pc, acc, max_cycles)`` run whole from ``state``, are ``probed``."""
+    cells = [c for cs in comp.cells for c in cs]
+    if not cells:
+        return True
+    pc, acc, max_cycles = how
+    rows = C.trajectory(state, pc, cells, comp.lead + probes[-1], acc=acc, max_cycles=max_cycles)
+    rows = rows[[comp.lead + t for t in probes]] & np.array(
+        [comp.masks[c] for c in cells], np.uint8
+    )
+    got = [np.frombuffer(b, np.uint8).reshape(len(probes), -1) for b in probed]
+    return np.array_equal(np.concatenate(got, axis=1), rows)
+
+
 def _units(groups, layout, masks):
     """The native unit specs of ``groups`` laid out as ``layout`` under ``masks``."""
     return [
@@ -373,6 +422,15 @@ def _seed(core, run, state, fixed=False):
     return real
 
 
+def _segs(starts, regs, stack):
+    """The native segment specs of segments from ``starts`` with ``regs`` and ``stack``."""
+    n = len(starts)
+    return [
+        (starts[s], s == 0, starts[s + 1] if s + 1 < n else None, list(regs[s]), list(stack[s]))
+        for s in range(n)
+    ]
+
+
 def _setup(state, pc, acc, max_cycles, volatile):
     """``(run, lead, accesses, edges, trace, machine)`` of a composition of the calls of
     ``pc`` from ``state``: the rounds' :class:`_Run`, the lead and its accesses and edges."""
@@ -381,14 +439,12 @@ def _setup(state, pc, acc, max_cycles, volatile):
         raise Refused("segments", "no PC cuts every call alike")
     cut, lead, trace = found
     m, lead_acc, lead_edges = _lead(state, pc, acc, max_cycles, lead)
-    regs = _regs(trace, regs16(m))
+    regs, stack = _regs(trace, regs16(m)), _stack(trace)
     if regs is None:
         raise Refused("registers", "a segment starts with registers that differ between runs")
-    n = len(trace.starts)
-    segs = [
-        (trace.starts[s], s == 0, trace.starts[s + 1] if s + 1 < n else None, list(regs[s]))
-        for s in range(n)
-    ]
+    if stack is None:
+        raise Refused("stack", "a segment starts with stack bytes that differ between runs")
+    segs = _segs(trace.starts, regs, stack)
     volatile_at = {a for r in volatile for a in r}
     writable = {
         int(a)
@@ -491,6 +547,7 @@ def _composition(run, lead, led, laid, got, stats):  # pylint: disable=too-many-
         stats,
         tuple(units),
         tuple(run.volatile),
+        stack=tuple(tuple(tuple(b) for b in s[4]) for s in run.segs),
     )
 
 
@@ -505,11 +562,8 @@ def _rerun(state, comp, pc, acc, max_cycles):
     """``(run, accesses, edges, machine)``: the :class:`_Run` ``comp`` names for the calls of
     ``pc`` from ``state``, and its lead's access and edge keys."""
     m, lead_acc, lead_edges = _lead(state, pc, acc, max_cycles, comp.lead)
-    n = len(comp.starts)
-    segs = [
-        (comp.starts[s], s == 0, comp.starts[s + 1] if s + 1 < n else None, list(comp.regs[s]))
-        for s in range(n)
-    ]
+    stack = comp.stack or [()] * len(comp.starts)
+    segs = _segs(comp.starts, comp.regs, stack)
     writable = {a for lo, hi in comp.writable for a in range(lo, hi)}
     entry = (m.a, m.x, m.y, m.sp, m.p)
     run = _Run(bytes(m.memory), entry, pc, acc, max_cycles, comp.cuts[0], segs, writable, [])
@@ -519,13 +573,21 @@ def _rerun(state, comp, pc, acc, max_cycles):
 
 def check(state, comp, pc, *, acc=0, max_cycles=C.MAX_CYCLES):
     """``(failed, detail)`` where ``comp`` (a :class:`Composition`) is not what the calls of
-    ``pc`` from ``state`` do, None where every run it names is as it claims and its masks and
-    units are the fixed point its own runs' taint gives."""
+    ``pc`` from ``state`` do, None where every run it names is as it claims, runs alike with
+    the writable memory outside its state changed, its units' cells at sampled calls are those
+    of the calls run whole, and its masks and units are the fixed point its own runs' taint
+    gives."""
     run, lead_acc, lead_edges, m = _rerun(state, comp, pc, acc, max_cycles)
     core, units = _core(), [tuple(u) for u in comp.units]
-    got = core.compose_units(*run.args(units), CHAIN, [], tables())
+    probes = _probes(comp)
+    got = core.compose_units(*run.args(units), CHAIN, probes, tables(), every=True)
     if "failed" in got:
         return got["failed"], got["detail"]
+    wrong = core.verify_transitions(*run.args(units), got["every"])
+    if wrong is not None:
+        return wrong["failed"], wrong["detail"]
+    if not _probed_alike(state, comp, (pc, acc, max_cycles), probes, got["probed"]):
+        return "probes", "the units' cells run whole differ from the composed nodes"
     orbits = tuple((u[0], u[1]) for u in got["units"])
     if (orbits, comp.lead + got["mu"], got["lam"]) != (comp.orbits, comp.preperiod, comp.period):
         return "orbit", "the units' orbits are %r from call %d" % (orbits, comp.lead)
