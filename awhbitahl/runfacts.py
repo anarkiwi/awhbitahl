@@ -181,14 +181,17 @@ class Valued:
             as a lifter's run facts hold them (``slots``, ``bases``).
         open: the instructions whose accesses no fixed count places.
         cells, fetches: ``{addr: tuple of values}`` of the bound data cells and code cells.
-        cells_open, fetches_open: the cells of each kind the calls do not bound.
+        cells_open, fetches_open: the cells of each kind the calls do not bound, a data cell
+            that may hold every value among them.
         dead, live: the bytes no call loads before storing it, and those some call does.
     """
 
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments
     def __init__(self, placed, cells, fetches, dead, live):
         self.slots, self.pairs, self.open = placed
-        self.cells, self.cells_open = cells
+        every = {a for a, v in cells[0].items() if len(v) == 0x100}
+        self.cells = {a: v for a, v in cells[0].items() if a not in every}
+        self.cells_open = set(cells[1]) | every
         self.fetches, self.fetches_open = fetches
         self.dead, self.live = frozenset(dead), frozenset(live)
 

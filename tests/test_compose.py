@@ -255,3 +255,66 @@ def test_the_tool_sets_the_routes_side_by_side(tmp_path, capsys):
     assert capsys.readouterr().out.startswith("0 {")
     assert compose_compare.main([str(path), "--states", "0", "--no-joint"]) == 0
     assert "joint" not in json.loads(capsys.readouterr().out.split(" ", 1)[1])
+
+
+#: :data:`~test_segments.VOICES` as a subroutine of play: the cut falls inside it, and the
+#: last segment returns through the address the first pushed.
+CALLED = """
+    jsr voices
+    sta $b408
+    rts
+voices
+""" + G.VOICES
+
+
+def test_a_segment_returning_from_a_subroutine_entered_before_its_cut_takes_its_stack():
+    """Segments after the first start with the return address the first pushed, whatever
+    the image's stack page held, and each run hands it on unchanged."""
+    ram, s = G.image(CALLED, 7, 11)
+    ram = bytearray(ram)
+    ram[0x100:0x200] = bytes(range(0x100))
+    got = K.compose(bytes(ram), PLAY, probes=(0, 1, 76, 77, 157))
+    assert got.starts == (PLAY, s["loop"], s["loop"]) and got.orbits[1:] == ((0, 11), (0, 7))
+    ret = (PLAY + 2).to_bytes(2, "little")
+    sp = C.machine(bytes(ram)).sp
+    want = {(0x100 + sp - 3, ret[0]), (0x100 + sp - 2, ret[1])}
+    assert got.stack[0] == () and got.stack[1] == got.stack[2]
+    assert want <= set(got.stack[2]), "the second segment hands on what it never reads"
+    check(bytes(ram), got, (0, 1, 76, 77, 157))
+    assert V.verify(bytes(ram), V.certify(bytes(ram), PLAY, 1 << 20)).ok
+
+
+def _transitions(src, a, b):
+    ram, _ = G.image(src, a, b)
+    comp = K.compose(ram, PLAY)
+    run, *_ = K._rerun(ram, comp, PLAY, 0, C.MAX_CYCLES)
+    units = [tuple(u) for u in comp.units]
+    got = K._core().compose_units(
+        *run.args(units), K.CHAIN, K._probes(comp), K.tables(), every=True
+    )
+    return ram, comp, run, units, got
+
+
+def test_every_transition_a_composition_follows_is_run_again_alike():
+    """Each situation run, run again on memory changed outside the units' state, steps to the
+    node it stepped to; one recorded as stepping elsewhere is refused."""
+    _ram, _comp, run, units, got = _transitions(G.PEER, 7, 11)
+    core = K._core()
+    assert got["every"] and core.verify_transitions(*run.args(units), got["every"]) is None
+    k, u, node, links, nxt = got["every"][-1]
+    other = bytes(v ^ 1 for v in nxt)
+    wrong = core.verify_transitions(*run.args(units), [(k, u, node, links, other)])
+    assert wrong["failed"] == "transition"
+
+
+def test_a_composition_s_nodes_are_compared_with_the_calls_run_whole():
+    """The units' cells of the calls run whole, at sampled calls, are the composed nodes."""
+    ram, comp, _run, _units, got = _transitions(G.PEER, 7, 11)
+    probes = K._probes(comp)
+    how = (PLAY, 0, C.MAX_CYCLES)
+    assert K._probed_alike(ram, comp, how, probes, got["probed"])
+    bad = [bytes(v ^ 0xFF for v in b) for b in got["probed"]]
+    assert not K._probed_alike(ram, comp, how, probes, bad)
+    assert K._probed_alike(
+        ram, dataclasses.replace(comp, cells=((),) * len(comp.cells)), how, [0], []
+    )

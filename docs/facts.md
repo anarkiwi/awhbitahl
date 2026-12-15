@@ -187,7 +187,8 @@ every state by its certificate, as where the closure stays open). A cell is boun
 fetch of it forms an address or a transfer (`ADDRESSING`) or it is in the certificate's feed;
 where some cell is not, the values are taken over `certificate.closure`'s calls to the whole
 state's repeat (`how` `closure`), and where that does not close within `limit` calls on the
-certificate's accesses and edges, the cells left are `open`. Records hold `cells` (`{"addr":
+certificate's accesses and edges, the cells left are `open`. A data cell that may hold every
+value bounds nothing and is open (`runfacts.Valued`). Records hold `cells` (`{"addr":
 values}`), `cells_by` and `cells_open`.
 
 ## Stored values

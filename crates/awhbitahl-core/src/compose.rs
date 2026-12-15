@@ -332,6 +332,10 @@ impl<B: Bus> Bus for Noting<'_, B> {
     }
 }
 
+fn stack(loc: u32) -> bool {
+    (0x100..0x200).contains(&loc)
+}
+
 /// How a run of a segment ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exit {
@@ -410,6 +414,8 @@ pub struct SegSpec {
     pub end: Option<u16>,
     /// The registers by `PcodeVM` index at each start (the call's entry's for the first).
     pub regs: [u8; 16],
+    /// The stack bytes its runs read before writing, each with the value every start holds.
+    pub stack: Vec<(u16, u8)>,
 }
 
 /// A cell a unit's segment reads of an earlier unit's node, or of its own node where earlier
@@ -498,6 +504,8 @@ pub struct Followed {
 
 /// A situation run: the unit, its node, and the value of each of its links.
 pub type Situation = (usize, Vec<u8>, Vec<u8>);
+/// A situation run: its class, the situation and the node it steps to.
+pub type Transition = (u64, Situation, Vec<u8>);
 
 /// The composition: each unit's orbit, what every situation run touched, each segment's most
 /// cycles and the registers each read before writing.
@@ -519,6 +527,8 @@ pub struct Composed {
     pub live: Vec<u16>,
     /// The first situation run of each class: a learner's taint of every other is its first's.
     pub situations: Vec<Situation>,
+    /// Where asked for, every situation run with its class and the node it steps to.
+    pub every: Vec<Transition>,
     /// The last instructions of the runs that return.
     pub exits: Vec<u16>,
     /// What the runs showed beside, where asked for.
@@ -603,9 +613,13 @@ struct Runner<'a> {
     live: Vec<u16>,
     /// Per segment, the distinct registers its runs left.
     left: Vec<FxSet<[u8; 16]>>,
+    /// Per segment, the distinct bytes its runs left where the next segment's stack is.
+    stacked: Vec<FxSet<Vec<u8>>>,
     situations: Vec<Situation>,
     /// The classes of the situations run.
     classes: FxSet<u64>,
+    /// Where asked for, every situation run with its class and the node it steps to.
+    every: Option<Vec<Transition>>,
     noted: Option<Noted>,
     exits: FxSet<u16>,
 }
@@ -624,10 +638,23 @@ impl<'a> Runner<'a> {
             wrote: vec![FxSet::default(); n],
             live: vec![0; n],
             left: vec![FxSet::default(); n],
+            stacked: vec![FxSet::default(); n],
             situations: Vec::new(),
             classes: FxSet::default(),
+            every: None,
             noted: None,
             exits: FxSet::default(),
+        }
+    }
+
+    /// A situation run of class `class`: the first of its class kept to be learned, and
+    /// every one where asked for.
+    fn ran(&mut self, class: u64, sit: Situation, out: &[u8]) {
+        if let Some(e) = self.every.as_mut() {
+            e.push((class, sit.clone(), out.to_vec()));
+        }
+        if self.classes.insert(class) {
+            self.situations.push(sit);
         }
     }
 
@@ -676,6 +703,10 @@ impl<'a> Runner<'a> {
                     let a = 0x100 | base.wrapping_sub(k as u8) as u16;
                     undo.push((a, self.ram.0[a as usize]));
                     self.ram.0[a as usize] = byte;
+                }
+                for &(a, v) in &spec.stack {
+                    undo.push((a, self.ram.0[a as usize]));
+                    self.ram.0[a as usize] = v;
                 }
                 cpu.pc = spec.start;
             }
@@ -772,6 +803,13 @@ impl<'a> Runner<'a> {
         for &loc in &self.w.feed {
             if loc >= REG {
                 self.live[s] |= 1 << (loc - REG);
+            } else if stack(loc) {
+                let held = spec.stack.iter().any(|&(a, _)| a as u32 == loc);
+                let pushed = spec.first || loc + 2 > 0x100 + p.cpu.sp as u32;
+                if !held && !pushed {
+                    let how = format!("segment {s} reads stack ${loc:04X} before writing it");
+                    return Err(refuse("stack", how));
+                }
             } else if p.volatile.contains(loc as u16) {
                 let how = format!("segment {s} reads volatile ${loc:04X} before writing it");
                 return Err(refuse("volatile", how));
@@ -780,7 +818,7 @@ impl<'a> Runner<'a> {
             }
         }
         for &loc in &self.w.wrote {
-            if loc >= REG || (0x100..0x200).contains(&loc) || p.volatile.contains(loc as u16) {
+            if loc >= REG || stack(loc) || p.volatile.contains(loc as u16) {
                 continue;
             }
             if !p.writable.contains(loc as u16) {
@@ -792,6 +830,13 @@ impl<'a> Runner<'a> {
             self.wrote[s].insert(loc);
         }
         self.left[s].insert(regs(cpu));
+        let next = &p.segs[(s + 1) % p.segs.len()];
+        let bytes = next
+            .stack
+            .iter()
+            .map(|&(a, _)| self.ram.0[a as usize])
+            .collect();
+        self.stacked[s].insert(bytes);
         self.accesses.extend(self.w.accesses.iter().copied());
         self.edges.extend(self.w.edges.iter().copied());
         Ok(())
@@ -818,6 +863,17 @@ impl<'a> Runner<'a> {
                     }
                 }
                 let sp = if first { self.prog.cpu.sp } else { want[3] };
+                let held = &self.prog.segs[next].stack;
+                for got in &self.stacked[s] {
+                    if let Some(k) = (0..held.len()).find(|&k| got[k] != held[k].1) {
+                        let how = format!(
+                            "segment {s} leaves stack ${:04X} at {:#x}, segment {next} starts \
+                             it at {:#x}",
+                            held[k].0, got[k], held[k].1
+                        );
+                        return Err(refuse("stack", how));
+                    }
+                }
                 if got[3] != sp {
                     let how = format!("segment {s} leaves the stack at {:#x}, not {sp:#x}", got[3]);
                     return Err(refuse("registers", how));
@@ -882,8 +938,60 @@ impl Done {
 /// touched, the orbit of every unit's cells together, and each unit's cells at each call of
 /// `probes`; with `noted`, what the runs show beside told to it.
 pub fn compose(prog: &Program, probes: &[u64], noted: Option<Noted>) -> Result<Composed, Refusal> {
+    compose_every(prog, probes, noted, false)
+}
+
+/// Run each of `every` (situations run by [`compose_every`]) again on a memory whose writable
+/// and stack bytes outside every unit's cells, exports, links and segment stack bytes are
+/// changed: a run that does not step to the node it stepped to, or runs as another class,
+/// read one of them.
+pub fn verify_transitions(prog: &Program, every: &[Transition]) -> Result<(), Refusal> {
+    let mut keep = vec![false; 0x10000];
+    for u in prog.units {
+        for &(c, _) in u.cells.iter().chain(&u.exports) {
+            if c < 0x10000 {
+                keep[c as usize] = true;
+            }
+        }
+        for l in &u.links {
+            if l.cell < 0x10000 {
+                keep[l.cell as usize] = true;
+            }
+        }
+    }
+    for s in prog.segs {
+        for &(a, _) in &s.stack {
+            keep[a as usize] = true;
+        }
+    }
+    let mut ram = *prog.ram;
+    for a in 0..=0xFFFFu16 {
+        if (prog.writable.contains(a) || stack(a as u32)) && !keep[a as usize] {
+            ram[a as usize] ^= 0xA5;
+        }
+    }
+    let poisoned = Program { ram: &ram, ..*prog };
+    let mut runner = Runner::new(&poisoned);
+    for (class, (u, node, links), out) in every {
+        let (got, _, c) = runner.step(*u, node, links, None)?;
+        if got != *out || c != *class {
+            let how = format!("unit {u} runs otherwise from {node:?} with links {links:?}");
+            return Err(refuse("transition", how));
+        }
+    }
+    Ok(())
+}
+
+/// [`compose`], with `every` each situation run and its class in [`Composed::every`].
+pub fn compose_every(
+    prog: &Program,
+    probes: &[u64],
+    noted: Option<Noted>,
+    every: bool,
+) -> Result<Composed, Refusal> {
     let mut runner = Runner::new(prog);
     runner.noted = noted;
+    runner.every = every.then(Vec::new);
     let mut done: Vec<Done> = Vec::new();
     for (u, unit) in prog.units.iter().enumerate() {
         let late = |w: usize| w >= u;
@@ -946,6 +1054,7 @@ pub fn compose(prog: &Program, probes: &[u64], noted: Option<Noted>) -> Result<C
         cycles: runner.cycles,
         live: runner.live,
         situations: runner.situations,
+        every: runner.every.unwrap_or_default(),
         exits: {
             let mut v: Vec<u16> = runner.exits.into_iter().collect();
             v.sort_unstable();
@@ -1015,9 +1124,7 @@ impl Tables<'_> {
             None => self.link_values(units, &here, t),
         };
         let (out, read, class) = runner.step(self.u, &here, &all, None)?;
-        if runner.classes.insert(class) {
-            runner.situations.push((self.u, here, all.clone()));
-        }
+        runner.ran(class, (self.u, here, all.clone()), &out);
         f.runs += 1;
         let n = self.nodes.id(&out);
         let unfolded: Vec<usize> = (0..read.len())
@@ -1313,6 +1420,7 @@ mod tests {
             first,
             end,
             regs,
+            stack: Vec::new(),
         }
     }
 

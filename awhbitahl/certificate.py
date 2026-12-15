@@ -199,6 +199,7 @@ class Composed(_Claim):  # pylint: disable=too-many-instance-attributes
         masks: ``(location, mask)`` of every bit of the writable memory the runs need.
         volatile, cuts, lead, starts: as :class:`Segmented` has them.
         regs: per segment the 16 registers its runs start with.
+        stack: per segment ``(address, value)`` of the stack bytes its runs start with.
         groups, cells, links, units: per unit its segments, the cells it owns, the cells it
             reads of others, and the native spec of all three with its exports.
         writable: ``(lo, hi)`` ranges of the memory some run may store to.
@@ -229,6 +230,7 @@ class Composed(_Claim):  # pylint: disable=too-many-instance-attributes
     edges: tuple = field(repr=False)
     inputs: tuple = ()
     reads: tuple = field(default=(), repr=False)
+    stack: tuple = ()
 
     @property
     def calls(self):
@@ -254,6 +256,7 @@ class Composed(_Claim):  # pylint: disable=too-many-instance-attributes
             np.unique(_edge_keys(self.edges)).astype(np.uint64),
             units=self.units,
             volatile=self.volatile,
+            stack=self.stack,
         )
 
 
@@ -291,6 +294,7 @@ def by_composition(state, pc, *, acc=0, max_cycles=C.MAX_CYCLES, exclude=(C.STAC
         lead=got.lead,
         starts=got.starts,
         regs=got.regs,
+        stack=got.stack,
         groups=got.groups,
         cells=got.cells,
         links=K._nested(got.links),  # pylint: disable=protected-access
@@ -1049,6 +1053,7 @@ def verify(
         return _verify_segments(state, cert, remap)
     if isinstance(cert, Composed):
         got = K.check(state, cert.composition(), cert.pc, acc=cert.acc, max_cycles=cert.max_cycles)
+        got = got or _prefix(state, cert)
         return Verdict(True, calls=cert.calls) if got is None else Verdict(False, *got)
     failure, acc, edges = _replay(state, cert, remap)
     if failure:
@@ -1096,6 +1101,27 @@ def verify(
         how = "%s is tainted by %s, outside the feed set" % (C.location(dst), C.location(src))
         return Verdict(False, "autonomy", how, **found)
     return Verdict(True, **found)
+
+
+def _prefix(state, cert):
+    """``(failed, detail)`` where the first :data:`~awhbitahl.compose.PREFIX` of composed
+    ``cert``'s calls, run whole from ``state``, make an access or take an edge it does not
+    claim, or one does not return; None where they stay within it."""
+    keys = _access_keys(cert.accesses)
+    stores = np.union1d(keys[keys >> 16 & 1 == 1] & 0xFFFF, np.arange(C.STACK.start, C.STACK.stop))
+    spans = [range(lo, min(hi, 0x10000)) for lo, hi in cert.volatile]
+    cells = memo.state_cells(keep=[range(int(a), int(a) + 1) for a in stores], volatile=spans)
+    args = (cert.pc, cert.acc, cert.max_cycles, min(cert.calls, K.PREFIX))
+    end, calls, acc, edges = C.machine(state).orbit(*args, cells=cells)
+    if end not in ("open", "closed"):
+        return "replay", "call %d ended as %r" % (calls - 1, end)
+    acc, edges = np.asarray(acc, np.int64), np.asarray(edges, np.int64)
+    if (
+        np.setdiff1d(acc, _access_keys(cert.accesses)).size
+        or np.setdiff1d(edges, _edge_keys(cert.edges)).size
+    ):
+        return "accesses", "the calls run whole make accesses or take edges it does not claim"
+    return None
 
 
 def _orbit(m, cert, limit, **state):

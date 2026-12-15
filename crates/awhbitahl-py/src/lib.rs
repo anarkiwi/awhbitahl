@@ -1928,7 +1928,7 @@ fn learned_dict<'py>(
     Ok(d)
 }
 
-type SegArgs = (u16, bool, Option<u16>, Vec<u8>);
+type SegArgs = (u16, bool, Option<u16>, Vec<u8>, Vec<(u16, u8)>);
 type SituationArgs = (usize, Vec<u8>, Vec<u8>);
 type LinkArgs = (
     usize,
@@ -1952,7 +1952,7 @@ fn specs(
     use awhbitahl_core::compose::{Link, SegSpec, UnitSpec};
     let segs: Vec<SegSpec> = segs
         .into_iter()
-        .map(|(start, first, end, regs)| {
+        .map(|(start, first, end, regs, stack)| {
             let mut r = [0u8; 16];
             for (i, v) in regs.into_iter().take(16).enumerate() {
                 r[i] = v;
@@ -1962,6 +1962,7 @@ fn specs(
                 first,
                 end,
                 regs: r,
+                stack,
             }
         })
         .collect();
@@ -2020,9 +2021,67 @@ fn refusal<'py>(
     Ok(out)
 }
 
+/// ``(class, unit, node, links, next)`` situation runs as ``compose_units`` gives them.
+type TransitionArgs = (u64, usize, Vec<u8>, Vec<u8>, Vec<u8>);
+
+/// None where each of ``every`` (``compose_units``'s, with ``every``) runs again alike on a
+/// memory whose writable and stack bytes outside the units' cells, links and segments' stack
+/// bytes are changed, else a dict of ``failed`` and ``detail``.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn verify_transitions<'py>(
+    py: Python<'py>,
+    ram: &[u8],
+    regs: (u8, u8, u8, u8, u8),
+    pc: u16,
+    acc: i64,
+    max_cycles: u64,
+    cuts: Vec<u16>,
+    segs: Vec<SegArgs>,
+    units: Vec<UnitArgs>,
+    writable: Vec<(u32, u32)>,
+    volatile: Vec<(u32, u32)>,
+    every: Vec<TransitionArgs>,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
+    use awhbitahl_core::compose::{verify_transitions, Program};
+    let ram: &[u8; 0x10000] = ram
+        .try_into()
+        .map_err(|_| PyValueError::new_err("ram is 64 KiB"))?;
+    let cpu = cpu_of(regs);
+    let cut = addr_set_of(&cuts);
+    let (segs, units) = specs(segs, units)?;
+    let (writable, volatile) = (addr_set(&writable), addr_set(&volatile));
+    let every: Vec<_> = every
+        .into_iter()
+        .map(|(k, u, n, l, o)| (k, (u, n, l), o))
+        .collect();
+    let got = py.detach(|| {
+        verify_transitions(
+            &Program {
+                ram,
+                cpu: &cpu,
+                pc,
+                acc: acc as u8,
+                max_cycles,
+                cuts: &cut,
+                segs: &segs,
+                units: &units,
+                writable: &writable,
+                volatile: &volatile,
+                chain: 0,
+            },
+            &every,
+        )
+    });
+    match got {
+        Err(r) => Ok(Some(refusal(py, r)?)),
+        Ok(()) => Ok(None),
+    }
+}
+
 /// Follow every unit (``awhbitahl_core::compose``) of the calls of ``pc`` from ``ram`` and
-/// ``regs``, cut at ``cuts`` into segments ``segs`` (``(start, first, end, regs)``, ``regs``
-/// 16 by ``PcodeVM`` index) grouped into ``units`` (``(segments, [(cell, mask)], [(segment,
+/// ``regs``, cut at ``cuts`` into segments ``segs`` (``(start, first, end, regs, stack)``,
+/// ``regs`` 16 by ``PcodeVM`` index, ``stack`` ``[(address, value)]``) grouped into ``units`` (``(segments, [(cell, mask)], [(segment,
 /// cell, mask, unit or None for its own, column, next, [(unit, export)])], [(cell, mask)]
 /// exports)``): a dict of ``failed``, ``detail`` and ``at`` where a
 /// run or the composition is refused, else of ``units`` (per unit ``(mu, lam, runs, steps,
@@ -2034,9 +2093,10 @@ fn refusal<'py>(
 /// ``slots``, ``pairs`` (uint64 keys) and ``open`` as ``slot_calls`` places them, ``fetched``
 /// (instruction bytes) and ``stored`` (writable bytes), each ``(addresses, 32-byte value
 /// bitsets)``, ``kind`` per byte fetched (bit 1 where other than as an operand), and
-/// ``early`` (bytes a run loads before storing).
+/// ``early`` (bytes a run loads before storing). With ``every``, ``every`` holds each situation
+/// run as ``(class, unit, node, links, next node)``.
 #[pyfunction]
-#[pyo3(signature = (ram, regs, pc, acc, max_cycles, cuts, segs, units, writable, volatile, chain, probes=Vec::new(), tables=None))]
+#[pyo3(signature = (ram, regs, pc, acc, max_cycles, cuts, segs, units, writable, volatile, chain, probes=Vec::new(), tables=None, every=false))]
 #[allow(clippy::too_many_arguments)]
 fn compose_units<'py>(
     py: Python<'py>,
@@ -2053,8 +2113,9 @@ fn compose_units<'py>(
     chain: u64,
     probes: Vec<u64>,
     tables: Option<Vec<Bound<'py, PyAny>>>,
+    every: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    use awhbitahl_core::compose::{compose, Noted, Program};
+    use awhbitahl_core::compose::{compose_every, Noted, Program};
     let ram: &[u8; 0x10000] = ram
         .try_into()
         .map_err(|_| PyValueError::new_err("ram is 64 KiB"))?;
@@ -2083,7 +2144,7 @@ fn compose_units<'py>(
         Some(_) => return Err(PyValueError::new_err("tables are six")),
     };
     let got = py.detach(|| {
-        compose(
+        compose_every(
             &Program {
                 ram,
                 cpu: &cpu,
@@ -2099,6 +2160,7 @@ fn compose_units<'py>(
             },
             &probes,
             noted,
+            every,
         )
     });
     let c = match got {
@@ -2129,6 +2191,17 @@ fn compose_units<'py>(
         .map(|(u, n, l)| (*u, PyBytes::new(py, n), PyBytes::new(py, l)))
         .collect();
     out.set_item("situations", sits)?;
+    if every {
+        let all: Vec<_> = c
+            .every
+            .iter()
+            .map(|(k, (u, n, l), o)| {
+                let b = |v: &[u8]| PyBytes::new(py, v);
+                (*k, *u, b(n), b(l), b(o))
+            })
+            .collect();
+        out.set_item("every", all)?;
+    }
     out.set_item("exits", c.exits.clone())?;
     if let Some(n) = &c.noted {
         out.set_item("noted", noted_dict(py, n)?)?;
@@ -2262,6 +2335,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(periods_of, m)?)?;
     m.add_function(wrap_pyfunction!(follow_units, m)?)?;
     m.add_function(wrap_pyfunction!(compose_units, m)?)?;
+    m.add_function(wrap_pyfunction!(verify_transitions, m)?)?;
     m.add_function(wrap_pyfunction!(learn_units, m)?)?;
     m.add("REG", REG)?;
     m.add("CONST", CONST)?;

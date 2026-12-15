@@ -17,6 +17,11 @@ before the cuts settle are left whole, as the lead. Each run of a segment starts
 registers every run of it found (`regs`), and a run's registers are checked against the next
 segment's at the end.
 
+A segment that starts inside a subroutine reads the return address its caller pushed. Each
+segment's stack bytes read before written are recorded from the traced calls (`stack`) and set
+at its start, and every run of a segment must leave the next segment's stack bytes as that
+segment starts with them; any other stack read before a write is refused (`stack`).
+
 A unit is a set of segments followed together. Its node is the values, under their masks, of
 the state cells it owns: a cell's owner is the unit that stores it last in the call. A unit
 that stores a cell a later unit owns exports it: its node carries whether it stored the cell
@@ -66,7 +71,26 @@ layout and checks that:
 - the units' orbits and the joint orbit are those recorded;
 - the accesses and edges are those recorded;
 - the taint of the runs gives exactly the recorded masks and, laid out again, the recorded
-  units.
+  units;
+- every situation run, run again alone on a memory whose writable and stack bytes outside the
+  units' cells, exports, links and segment stack bytes are changed, steps to the node it
+  stepped to through the same class of run (`verify_transitions`);
+- at `SAMPLES` calls spread over the first `PREFIX` calls of the orbit, the units' cells of the
+  calls run whole are the composed nodes;
+- the first `PREFIX` calls, run whole, make no access and take no edge the claim lacks, and
+  each returns.
+
+The transition reruns carry the proof. The composition follows only its tabulated transitions
+(a situation to its next node, with its accesses and edges), so checking each transition once,
+independently of the others and of the memory outside the claimed state, covers every step of
+the claimed orbit at a cost in distinct situations rather than calls. The runs whole are a
+bounded check of how the composition chains the transitions: they stop at `PREFIX` calls
+whatever the orbit's length, so a claim is never verified by running its whole orbit.
+
+They do not compare the whole memory's orbit. The composed orbit is that of the units' masked
+cells, which repeat no later than the whole memory and often sooner: a byte no later run reads
+(an output, or a counter that steers nothing) can keep the whole memory from repeating while
+every access already has, so requiring the two orbits to be equal would refuse a correct claim.
 
 ## Run facts
 
@@ -76,7 +100,8 @@ and as stored, and the bytes a run loads before storing. A unit's cell holds the
 of its node in a run, so its values are widened to every byte that agrees with one of them on
 the mask; a byte no run stores holds what the lead left it. A code byte a run fetches other
 than as an operand, stores, and no unit owns is bound by composing again with it held whole,
-and left open where that is refused. A byte is scratch only where no run of any segment loads
+and left open where that is refused. A data cell that may hold every value bounds nothing and
+is open, in this route as in the others. A byte is scratch only where no run of any segment loads
 it before storing it.
 
 ## Reference cases
