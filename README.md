@@ -1,7 +1,7 @@
 # awhbitahl
 
-Observation, orbits and certification of repeatedly called 6502/6510 routines, and 6502 code
-coverage, over
+Observation, init provenance, orbits and certification of repeatedly called 6502/6510
+routines, and 6502 code coverage, over
 [jennings](https://github.com/anarkiwi/jennings)' native core and
 [cloudchaymber](https://github.com/anarkiwi/cloudchaymber)'s instruction semantics.
 
@@ -15,17 +15,19 @@ pip install awhbitahl[dev]     # + test and lint tooling
 ## Use
 
 ```python
-from awhbitahl import memo, runfacts
+from awhbitahl import memo, provenance, runfacts
 from awhbitahl.native import mpu_of
 
 mpu = mpu_of(image)                            # a jennings MPU with awhbitahl's drivers
 end, states, accesses, edges = memo.orbit(mpu, play, 0, 200_000, 100_000)
-facts = runfacts.certify(states_from_init, play, volatile)   # accesses, edges, certificates
+starts = provenance.starts(image, init, volatile, accs=range(songs))   # what init leaves per song
+facts = runfacts.certify([s.memory for s in starts], play, volatile)  # accesses, edges, certificates
 ```
 
 | Module | What |
 |---|---|
 | `awhbitahl.trace` | observed facts of a host-driven program: starts, edges, stored values, stack heights, page-1 accesses and effective addresses ([docs/trace.md](docs/trace.md)) |
+| `awhbitahl.provenance` | init's runs per value of `A`: the start states they leave, their I/O to replay, the addresses they store, and each written byte's provenance ([docs/provenance.md](docs/provenance.md)) |
 | `awhbitahl.orbit`, `awhbitahl.memo` | an entry's calls to the first repeated state, natively and without emulating what was seen ([docs/memo.md](docs/memo.md)) |
 | `awhbitahl.runfacts` | the run facts of a routine from each start state, each proven by a verified certificate |
 | `awhbitahl.components`, `certificate`, `segments`, `driven`, `inputs`, `counters` | autonomous components by data and control taint, their cover calls, certificates verified by replay ([docs/coverage.md](docs/coverage.md#components-and-cover-calls)) |
