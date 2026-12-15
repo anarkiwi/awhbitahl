@@ -1,6 +1,7 @@
 """awhbitahl: orbits and certificates of repeatedly called 6502/6510 routines.
 
-The native drivers over a jennings MPU (:mod:`awhbitahl.native`), memoised orbits
+What a run does (:mod:`awhbitahl.trace`), the native drivers over a jennings MPU
+(:mod:`awhbitahl.native`), memoised orbits
 (:mod:`awhbitahl.memo`), autonomous components (:mod:`awhbitahl.components`), segments
 (:mod:`awhbitahl.segments`), certificates and their verification (:mod:`awhbitahl.certificate`),
 run facts (:mod:`awhbitahl.facts`, :mod:`awhbitahl.runfacts`) and the orbit of an entry

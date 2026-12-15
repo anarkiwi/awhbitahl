@@ -1,0 +1,80 @@
+# Observation
+
+`awhbitahl.trace` observes what a host-driven program does on jennings' native core: the
+instructions it runs, the transfers between them, the values it stores, its stack heights and its
+page-1 accesses, and on request the effective addresses of every memory instruction. These are
+observed facts of the runs the driver makes, not certified ones ([run facts](facts.md)).
+
+```python
+from awhbitahl import trace
+
+facts = trace.collect(state, lambda s: [s.call(tick) for _ in range(3000)])
+facts = trace.collect(state, driver, max_cycles=10_000_000, progress=True, total=3000, ea=True)
+facts.starts, facts.edges, facts.writes, facts.page1, facts.heights, facts.entry_sp
+facts.ea                                   # with ea=True: {pc: {opcode: record}}
+trace.Facts.loads(facts.dumps())           # JSON; to_dict() / from_dict() for plain data
+```
+
+## Collect
+
+`trace.collect(image, driver, max_cycles=10_000_000, progress=False, total=None, ea=False)` runs
+`driver(session)` twice on the native core over a copy of `image` (64 KiB). A `trace.Session`
+holds the core: `session.call(pc, a=0)` is `run_to_rts` within `max_cycles` cycles, and
+`session.mem` / `session.mpu` are the core's memory and MPU, which a driver may set up between
+calls. `Session(image, max_cycles, traced, pbar, ea=None)` is also usable alone, untraced, as a
+native core over a copy of an image.
+
+1. The traced pass gives the instruction starts and the `(pc, next pc)` transfers within each
+   call, and each start's stack height: SP at the instruction's start minus SP at its call's
+   entry (pushes negative). Traced calls are folded in numpy as they accumulate.
+2. The observed pass gives the values stored to each address and the instructions whose data
+   accesses (pushes and pulls excluded) reached page 1, with the `[lo, hi]` page-1 addresses each
+   reached. With `ea=True` it also records the effective-address evidence (below).
+
+`progress` shows a tqdm bar of calls per pass (`total` per pass, if known).
+
+## Facts
+
+`trace.Facts` is a dataclass of plain dicts and lists:
+
+| Field | Meaning |
+|---|---|
+| `starts` | executed instruction starts, ascending |
+| `edges` | `(pc, next)` transfers |
+| `writes` | `{address: [value, ...]}` the values stored to each address |
+| `page1` | `{pc: [lo, hi]}` the instructions whose accesses other than pushes and pulls reached $0100-$01FF |
+| `heights` | `{pc: [height, ...]}` the stack heights each start was seen at |
+| `entry_sp` | `{entry: [sp, ...]}` SP after the call's return address, per entry called |
+| `banks` | on a banked host, `{pc: [configuration, ...]}` the bank configurations each start ran in |
+| `entry_port` | on a banked host, `{entry: [[dir, data], ...]}` the port registers each entry was called with |
+| `ea` | with `ea=True`, the effective-address evidence |
+
+`collect` fills every field but `banks` and `entry_port`, which a banked host's machine records
+itself. `Facts.to_dict` / `from_dict` and `dumps` / `loads` keep every field; `ea` is absent from
+the dict when empty.
+
+## Effective-address evidence
+
+With `ea=True` the observed pass sees every data access and folds it per executed
+`(pc, opcode)` into fixed-size abstractions, so the evidence does not grow with the run (accesses
+are buffered up to `trace.EA.LIMIT` and folded in numpy between calls). An opcode's mode is
+cloudchaymber's (`cloudchaymber.isa.OPCODES`, the modes `trace.MODES`); the core makes exactly the
+mode's data accesses (two pointer bytes before an indirect access, a load and a store for a
+read-modify-write), which `tests/test_trace.py` checks for every opcode. `Facts.ea` is
+`{pc: {opcode: record}}` (`trace.EA.records`):
+
+| Field | Meaning |
+|---|---|
+| `mode` | `zp`, `abs`, `zpx`, `zpy`, `absx`, `absy`, `indx` or `indy` |
+| `n` | executions |
+| `addr` | the data addresses |
+| `index` | the index register's values (`X` for `zpx`/`absx`/`indx`, else `Y`) |
+| `base` | the operand base (`address - index`, in page 0 for `zp` modes), or the zero-page pointer's address for `(zp),Y` and the operand for `(zp,X)` |
+| `ptr` | the pointer values (`(zp),Y`: `address - Y`; `(zp,X)`: the address) |
+
+Each interval is `cloudchaymber.strided.Strided` (`Strided.from_list`, or
+`trace.EA.strided(record, field)`, None for a field the record lacks) serialized as
+`[lo, hi, stride, bits]`: the least strided interval `{lo + k * stride}` holding every value seen
+(Balakrishnan and Reps' value-set analysis; stride 0 for one value) and `bits`, a hexadecimal bit
+set of the lattice points seen (bit `k` for `lo + k * stride`), `null` once the lattice exceeds
+`strided.CAP` points. An 8-bit index is therefore always exact.
