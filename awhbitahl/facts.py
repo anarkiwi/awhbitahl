@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from functools import reduce
 
 import numpy as np
-from cloudchaymber.isa import MODE_LEN, OPCODES, RMW_MNEMONICS
+from cloudchaymber.isa import MODE_LEN, OPCODES, RMW_MNEMONICS, length
 from jennings.machine import cap
 from tqdm import tqdm
 
@@ -542,19 +542,25 @@ def _replayed_apart(machine, shut):
 
 def song_data(facts, image):
     """bool [65536]: the bytes the loads of `facts` read, minus those its stores may write,
-    minus the bytes of its instructions in `image`."""
+    minus the bytes of its instructions (:func:`footprint`'s ``code``)."""
     loaded, stored, code = footprint(facts, image)
     return loaded & ~stored & ~code
 
 
 def footprint(facts, image):
     """bool [65536] ``(loaded, stored, code)``: the bytes the loads and stores of `facts`
-    take and those of its instructions in `image`."""
+    take and those of its instructions, each executed instruction in every form its opcode
+    takes: each opcode the ``fetches`` of `facts` hold at it, where it has them, and the one
+    `image` holds."""
     loaded, stored, ran = (np.zeros(0x10000, bool) for _ in range(3))
     for (_, store), at in facts.accesses.items():
         (stored if store else loaded)[list(at)] = True
     ran[list(facts.executed)] = True
     code = instruction_bytes(np.frombuffer(_flat(image), np.uint8), ran)
+    fetched = getattr(facts, "fetches", None) or {}
+    for pc in facts.executed & fetched.keys():
+        for op in fetched[pc]:
+            code[[(pc + i) & 0xFFFF for i in range(length(op))]] = True
     return loaded, stored, code
 
 

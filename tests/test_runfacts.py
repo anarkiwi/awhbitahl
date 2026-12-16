@@ -4,6 +4,7 @@ the values of cells and of patched code, and scratch bytes."""
 import progs as W
 import pytest
 
+from awhbitahl import facts as F
 from awhbitahl import runfacts
 
 #: Play steps a counter through a table (an indexed read), a pointer's table (an indirect read
@@ -115,3 +116,32 @@ def test_a_cell_that_may_hold_every_value_is_open():
     placed = ({}, {}, set())
     got = runfacts.Valued(placed, ({1: tuple(range(256)), 2: (0, 1)}, {3}), ({}, set()), (), ())
     assert got.cells == {2: (0, 1)} and got.cells_open == {1, 3}
+
+
+#: Play patches a ``NOP`` into ``BIT abs`` before running it and reads the patched form's
+#: operand low byte, an operand byte of the image's one-byte form's successor.
+WIDENED = """
+play:   LDA #$2C
+        STA smc
+        LDA smc+1
+        STA $C010
+smc:    NOP
+        .byte $00,$20
+        RTS
+"""
+
+
+def test_a_patched_opcode_counts_its_longer_forms_operands_as_code():
+    """The fetches hold ``BIT abs`` and the image's ``NOP`` at the patched cell: the run
+    instruction's operand bytes are code, so the operand read is no song data."""
+    facts, labels = valued_facts(WIDENED)
+    smc = labels["smc"]
+    assert set(facts.fetches[smc]) == {0x2C, 0xEA}
+    image = bytes(W.assemble(WIDENED, 0x1000)[0])
+    loaded, stored, code = F.footprint(facts, image)
+    assert loaded[smc + 1] and stored[smc] and not stored[smc + 1 : smc + 3].any()
+    assert code[smc : smc + 3].all() and not code[smc + 4]
+    assert not F.song_data(facts, image)[smc + 1]
+    bare = F.Facts(facts.accesses, facts.executed)
+    assert not F.footprint(bare, image)[2][smc + 1 : smc + 3].any()
+    assert F.song_data(bare, image)[smc + 1]

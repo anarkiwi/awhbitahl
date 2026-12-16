@@ -169,7 +169,10 @@ With `values`, every kind also holds `slots`, `pairs`, `slots_by`, `slots_open`,
 `cells_by`, `cells_open`, `scratch` and `live`, as below.
 
 `footprint(facts, image)` gives the bool [65536] masks `(loaded, stored, code)` of any facts
-with `accesses` and `executed`; `song_data` is `loaded & ~stored & ~code`, and `runs(mask)`
+with `accesses` and `executed`. `code` holds every byte of each executed instruction in each
+form its opcode takes: the opcode `image` holds there and, for facts with `fetches` (a
+`runfacts.Certified`), every opcode fetched there, so a self-modified opcode's longer form
+counts its operand bytes as code. `song_data` is `loaded & ~stored & ~code`, and `runs(mask)`
 its inclusive `[lo, hi]` runs.
 
 ## Cells
