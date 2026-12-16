@@ -261,3 +261,27 @@ def test_init_only_byte_varies_over_the_states_values():
     assert dom.values(labels["sel"], 1, 0xFF) == [2]
     got = synth.synth(states, labels["play"], [W.IO], facts, quiet=True)
     assert side(got, labels["br"], labels["arm"]).outcome == "infeasible"
+
+
+#: An arm on a counter equal to a song-data limit no song's counter reaches.
+RELATION = """
+play:   LDA cnt
+        CMP lim
+br:     BEQ arm
+        EOR #$01
+        STA cnt
+        RTS
+arm:    STA $C000
+        RTS
+cnt:    .byte 0
+lim:    .byte 5
+"""
+
+
+def test_relation_solved_on_the_root_the_domain_lets_take_it():
+    """``CMP lim`` relates the counter, stored only 0 or 1, to the song-data limit: the run
+    changes the limit to the counter's value, never the counter to 5."""
+    got, labels = synthesized(RELATION)
+    assert side(got, labels["br"], labels["arm"]).outcome == "closed"
+    ((addr, mask, value),) = got.runs[0].changed
+    assert addr == labels["lim"] and mask == 0xFF and value in (0, 1)

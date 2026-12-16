@@ -3,7 +3,6 @@ entries with only the bits each side needs changed, each accepted state's orbit 
 Every frontier side ends closed, infeasible, needing a byte no state reads, or open
 (docs/synth.md)."""
 
-import itertools
 from typing import NamedTuple
 
 import numpy as np
@@ -305,7 +304,9 @@ class _Search:
 
     def __init__(self, side, need, ctx):
         self.side, self.need, self.ctx = side, need, ctx
-        self.tried = {"situations": 0, "keys": 0, "candidates": 0, "certified": 0}
+        self.tried = dict.fromkeys(
+            ("situations", "keys", "untainted", "candidates", "certified"), 0
+        )
         self.refused, self.unread, self.keys, self.sources = {}, set(), set(), 0
 
     def refuse(self, why, addrs=()):
@@ -313,30 +314,40 @@ class _Search:
         self.unread.update(addrs)
 
     def candidates(self, mem, regs, log, taint):
-        """The changes to try from a situation: each value root of the side's chain set to
-        each cube of its cover, the roots jointly, then each tainted location's tainted bits
-        flipped one at a time and together."""
-        per = []
-        values = [r for r in self.need.roots if "value" in r.uses]
-        for k, root in enumerate(values):
-            loc = self._loc(root, log)
-            if loc is not None:
-                per.append([c for m, b in self._covers(k) for c in self._set(loc, mem, regs, m, b)])
-        out = [c for got in per for c in got]
-        if len(per) > 1:
-            out += [sum(c, ()) for c in itertools.product(*per)]
+        """The changes to try from a situation: the side's value roots solved (:meth:`_solved`),
+        then each tainted location's tainted bits flipped one at a time and together."""
+        out = self._solved(mem, regs, log)
         for loc, bits in sorted(taint.items()):
             out += self._flips(loc, mem, regs, bits)
         return list(dict.fromkeys(out))
 
-    def _covers(self, k):
-        """The cubes of value root ``k``: the cover, or over the relation every cover's of the
-        first root and every value of another that some cover is not empty for."""
+    def _solved(self, mem, regs, log):
+        """Changes of one value root each: the first set to each cube of its cover with the
+        others as they are, then each other over its values where the first, as it is, is in
+        the cover the relation gives them."""
+        values = [r for r in self.need.roots if "value" in r.uses]
+        locs = [self._loc(r, log) for r in values]
+        if not values or locs[0] is None:
+            return []
         if self.need.relation is None:
-            return self.need.cubes or ()
-        if k == 0:
-            return sorted({c for cov in self.need.relation.values() for c in cov})
-        return sorted({(0xFF, key[k - 1]) for key, cov in self.need.relation.items() if cov})
+            covers = self.need.cubes or ()
+            return [c for m, b in covers for c in self._set(locs[0], mem, regs, m, b)]
+        if None in locs:
+            return []
+        cur = [int(_value(mem, regs, loc)) for loc in locs]
+        out = [
+            c
+            for m, b in self.need.relation.get(tuple(cur[1:]), ())
+            for c in self._set(locs[0], mem, regs, m, b)
+        ]
+        for k in range(1, len(locs)):
+            for (change,) in self._flips(locs[k], mem, regs, 0xFF, every=True):
+                key = list(cur[1:])
+                key[k - 1] = change[2]
+                cover = self.need.relation.get(tuple(key), ())
+                if any(cur[0] & m == b for m, b in cover):
+                    out.append((change,))
+        return out
 
     def key(self, mem, regs, log):
         """The situation on the needed bits: per value root, its location, the last
@@ -374,13 +385,16 @@ class _Search:
         v = cur & ~mask | bits
         return [((loc, mask, v),)] if v in self.ctx.dom.values(loc, cur, mask) else []
 
-    def _flips(self, loc, mem, regs, bits):
+    def _flips(self, loc, mem, regs, bits, every=False):
         """Each tainted bit of ``loc`` flipped alone, then all of them, where its domain
-        allows."""
+        allows; with ``every``, each value its domain allows."""
         if loc >= REG:
             return self._reg(loc, regs, lambda v: True)
         cur = int(mem[loc])
-        allowed = set(self.ctx.dom.values(loc, cur, bits))
+        allowed = self.ctx.dom.values(loc, cur, bits)
+        if every:
+            return [((loc, bits, v),) for v in allowed]
+        allowed = set(allowed)
         flips = [1 << i for i in range(8) if bits >> i & 1] + [bits]
         return [((loc, f, cur ^ f),) for f in dict.fromkeys(flips) if cur ^ f in allowed]
 
@@ -456,7 +470,8 @@ class _Search:
             return "unread", "needs " + ", ".join(f"${a:04X}" for a in sorted(self.unread))
         refused = ", ".join(f"{n} {w}" for w, n in sorted(self.refused.items()))
         return "open", (
-            f"{t['situations']} situations, {t['keys']} distinct on the needed bits, "
+            f"{t['situations']} situations, {t['keys']} distinct on the needed bits "
+            f"({t['untainted']} with no variable entry bit reaching the branch), "
             f"{t['candidates']} candidates" + (f"; refused: {refused}" if refused else "")
         )
 
@@ -481,6 +496,8 @@ def _search(search, sources, ctx, taints):
             if (src.label, cls) not in taints:
                 taints[(src.label, cls)] = _taint(mem, regs, ctx.pc, ctx.variable)
             taint = taints[(src.label, cls)].get(branch, {})
+            if not taint:
+                search.tried["untainted"] += 1
             for ch in search.candidates(mem, regs, log, taint):
                 got = search.attempt(mem, regs, ch)
                 if got is not None:

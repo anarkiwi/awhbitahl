@@ -56,8 +56,10 @@ In each situation, the side's needed bits come from two sources:
 
 Candidates are tried in this order:
 
-1. Each value root, with the bits of each cube of its cover set.
-2. The value roots jointly.
+1. With one value root, the root with the bits of each cube of its cover set.
+2. With several (a relation), the first root with each cube of the cover the others' values
+   give, the others as they are. Then each other root over the values of its kind, where the
+   first root's value is in the cover they give.
 3. Each tainted location with each tainted bit flipped alone, then with all of them flipped,
    where its kind allows the value.
 
