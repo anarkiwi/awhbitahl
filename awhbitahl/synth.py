@@ -180,7 +180,7 @@ def _sites(facts, store):
 
 
 def _proof_args(mems, facts, volatile, stored, fixed):
-    """The arguments :func:`cloudchaymber.frontier.infeasible` and ``stored_bits`` share."""
+    """The arguments :func:`cloudchaymber.frontier.unreachable` and ``stored_bits`` share."""
     return {
         "stored": stored,
         "volatile": tuple(volatile),
@@ -873,7 +873,7 @@ def synth(states, pc, volatile, facts, *, quiet=False):
                 held = FR.stored_bits(
                     image, executed, edges, [pc], **args, writes=_sites(joined, True)
                 )
-            proof = FR.infeasible(image, executed, edges, [pc], held=held, **args)
+            proof = FR.unreachable(image, executed, edges, [pc], held=held, **args)
             sides = FR.frontier(image, executed, edges, fetches)
         todo = [f for f in sides if f[:2] not in done or done[f[:2]].outcome in OUTCOMES[2:]]
         added = 0

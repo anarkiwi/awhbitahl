@@ -112,7 +112,7 @@ seen alike, event for event. A refused candidate is never certified.
 | Outcome | Meaning | `why` |
 |---|---|---|
 | `closed` | a run took it, or an accepted call took it on the way | the source state, its call class and the changed `(loc, mask, value)` |
-| `unreachable` | the code alone makes it so, whatever any variable byte holds: `cloudchaymber.frontier.infeasible` proves it with the fixed bytes fixed and the stored bytes held to their stored bits | the flag and its value |
+| `unreachable` | the code alone makes it so, whatever any variable byte holds: `cloudchaymber.frontier.unreachable` proves it with the fixed bytes fixed and the stored bytes held to their stored bits | the flag and its value |
 | `unread` | every candidate that took the side read a byte the song set does not read there | those addresses |
 | `open` | otherwise | situations, distinct keys, candidates, and refusals by reason; or that no certified call executes the branch |
 
