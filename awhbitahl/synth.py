@@ -14,8 +14,9 @@ from jennings.memory import NativeMemory
 from tqdm import tqdm
 
 from awhbitahl import components as C
+from awhbitahl import facts as F
 from awhbitahl import runfacts as R
-from awhbitahl.facts import MAX_CYCLES, footprint, runs, union
+from awhbitahl.facts import MAX_CYCLES, footprint, union
 from awhbitahl.native import REG, Learner, mpu_of
 
 __all__ = [
@@ -69,7 +70,7 @@ class Side(NamedTuple):
 class Run(NamedTuple):
     """An accepted run taking ``side`` from the entry of call class ``call`` of start state
     ``source`` (a song state's label or ``("synthetic", k)``), registers ``regs`` ``(x, y,
-    p)``, ``changed`` ``((loc, mask, value), ...)``; ``state`` the 64 KiB certified from."""
+    p)``, ``changed`` ``((loc, mask, value), ...)``; ``state`` the image certified from."""
 
     side: tuple
     source: object
@@ -123,7 +124,7 @@ class Domain(NamedTuple):
         """The addresses a synthetic state may change, as ascending ranges."""
         mask = self.song.copy()
         mask[sorted(set(self.stored) | set(self.init))] = True
-        return [range(lo, hi + 1) for lo, hi in runs(mask)]
+        return [range(lo, hi + 1) for lo, hi in F.runs(mask)]
 
     def values(self, a, cur, bits):
         """The values but ``cur`` byte ``a`` may take that differ from it in ``bits`` only."""
@@ -148,7 +149,7 @@ class Domain(NamedTuple):
 
 
 def _mem(state):
-    """The 64 KiB of a start state: a :class:`~awhbitahl.provenance.State` or bytes."""
+    """The address space of a start state: a :class:`~awhbitahl.provenance.State` or bytes."""
     return bytes(getattr(state, "memory", state))[:0x10000]
 
 
@@ -599,10 +600,10 @@ def synth(states, pc, volatile, facts, *, quiet=False):
         sides = FR.frontier(image, executed, edges, fetches)
         todo = [f for f in sides if f[:2] not in done or done[f[:2]].outcome in OUTCOMES[2:]]
         added = 0
-        bar = tqdm(todo, desc=f"synth round {rounds}", unit="side", disable=quiet)
-        for f in bar:
+        sides_bar = tqdm(todo, desc=f"synth round {rounds}", unit="side", disable=quiet)
+        for f in sides_bar:
             key = (f.branch, f.target)
-            bar.set_postfix_str(f"${f.branch:04X}->${f.target:04X}")
+            sides_bar.set_postfix_str(f"${f.branch:04X}->${f.target:04X}")
             if key in edges:
                 continue
             if key in proof:
