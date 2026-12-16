@@ -6,10 +6,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from cloudchaymber.isa import OPCODES, RMW_MNEMONICS, STORE_MNEMONICS
+from cloudchaymber.isa import CYCLES, OPCODES, RMW_MNEMONICS, STORE_MNEMONICS
 from helpers import image
 from jennings import machine as M
-from jennings.opcodes import CYCLES
 from test_memo import PLAY, machine
 
 from awhbitahl import certificate as V
