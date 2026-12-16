@@ -11,12 +11,12 @@ import math
 from dataclasses import dataclass, field, replace
 
 import numpy as np
+from cloudchaymber.flow.graph import control_dependence
+from cloudchaymber.flow.semantics import REGISTERS
 from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
 from tqdm import tqdm
 
-from awhbitahl.coverage.cfg import control_dependence
-from awhbitahl.dataflow import REGISTERS
 from awhbitahl.native import CONST, MPU, REG, Census, Digraph, Learner, mpu_of, periods_of
 
 __all__ = [
@@ -439,7 +439,7 @@ def _prefix(cen, calls):
 
 def control(state, pc, calls, *, acc=0, max_cycles=MAX_CYCLES, remap=None):
     """``(control, written)`` of ``calls`` calls of ``pc`` from ``state``: ``{pc: branches}`` it
-    is directly control dependent on (:func:`~awhbitahl.coverage.cfg.control_dependence`, each
+    is directly control dependent on (:func:`~cloudchaymber.flow.graph.control_dependence`, each
     call's last instruction leading to the exit), and the memory the calls write."""
     cen = census(state, pc, calls, acc=acc, max_cycles=max_cycles, remap=remap)
     return _prefix(cen, calls)[:2]

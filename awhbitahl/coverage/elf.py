@@ -7,10 +7,10 @@ import posixpath
 from collections import defaultdict
 
 import numpy as np
+from cloudchaymber.flow.graph import LEN, is_jump, successors
 from elftools.elf.elffile import ELFFile
 
 from awhbitahl.coverage._core import EXEC
-from awhbitahl.coverage.cfg import LEN, is_jump, successors
 from awhbitahl.coverage.plugin import save_sidecar
 
 __all__ = ["load_elf", "line_starts", "sidecars", "write_sidecars"]

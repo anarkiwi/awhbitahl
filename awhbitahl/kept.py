@@ -45,7 +45,7 @@ def gates(comps):
     if not edges:
         return {}
     ends = [(x, -1) for x in getattr(comps, "exits", ())]
-    cd = importlib.import_module("awhbitahl.coverage.cfg").control_dependence([*edges, *ends])
+    cd = importlib.import_module("cloudchaymber.flow.graph").control_dependence([*edges, *ends])
     cond = {pc: set(v) for (pc, kind), v in comps.sites.items() if kind == C.CONTROL}
     out = {}
     for pc, first in cd.items():

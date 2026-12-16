@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from functools import reduce
 
 import numpy as np
+from cloudchaymber.flow.graph import instruction_bytes, stored_first
 from cloudchaymber.isa import MODE_LEN, OPCODES, RMW_MNEMONICS, length
 from jennings.machine import cap
 from tqdm import tqdm
@@ -19,7 +20,6 @@ from tqdm import tqdm
 from awhbitahl import certificate as V
 from awhbitahl import components as C
 from awhbitahl import memo
-from awhbitahl.coverage.cfg import instruction_bytes, stored_first
 from awhbitahl.entry import entered, stub
 from awhbitahl.native import Cancel, Stored, Valued
 from awhbitahl.threads import _beside
@@ -528,7 +528,7 @@ def _flow_values(state, pc, flow, volatile, max_cycles, open_=False):
         cand = loaded & stored
         for lo, hi in exclude(volatile):
             cand[lo:hi] = False
-        dead, live = stored_first(pc, mine, cand, stored)
+        dead, live = stored_first(pc, mine.edges, mine.accesses, cand, stored)
     return _record(cells, "flow", left, dead, live, (at, pairs, "flow", sorted(bad)))
 
 

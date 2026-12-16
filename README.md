@@ -35,8 +35,7 @@ facts = runfacts.certify([s.memory for s in starts], play, volatile)  # accesses
 | `awhbitahl.facts` | accesses, edges, self-modified values, scratch bytes and access slots as plain data ([docs/facts.md](docs/facts.md)) |
 | `awhbitahl.native` | the MPU wrapper and the native drivers on a copy of a jennings core's state ([docs/native.md](docs/native.md)) |
 | `awhbitahl.coverage` | 6502 code coverage: coverage maps, coverage.py reports on listings, ELF sources, the `--cov6502` pytest plugin ([docs/coverage.md](docs/coverage.md)) |
-| `awhbitahl.smc`, `awhbitahl.resolve`, `awhbitahl.explain` | self-modifying-code and interrupt obligations, computed jumps through constant tables, one-way branches explained |
-| `awhbitahl.dataflow` | each instruction's output-to-input dependencies |
+| `awhbitahl.coverage.obligations`, `awhbitahl.explain` | self-modifying-code and interrupt obligations over cloudchaymber's static analysis, one-way branches explained |
 
 Machines with device models answer the reads of the orbits and proofs as `machine=`
 ([docs/devices.md](docs/devices.md)).

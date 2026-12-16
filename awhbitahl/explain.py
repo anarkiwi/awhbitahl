@@ -2,17 +2,18 @@
 
 :func:`explain` replays a deterministic driver on a tracing :class:`CoverageMPU`, then walks
 the trace backward from the last instance of each half-covered branch through
-:func:`awhbitahl.dataflow.flow`, down to the input bytes and constants the condition came from.
+:func:`cloudchaymber.flow.semantics.instance` (``addressed``), down to the input bytes and
+constants the condition came from.
 """
 
 from dataclasses import dataclass
 from functools import lru_cache
 
 import numpy as np
+from cloudchaymber.flow.semantics import REGISTERS, instance
 
 from awhbitahl.coverage._core import EXEC, TAKEN, CoverageMPU, CoverageVM
-from awhbitahl.coverage.cfg import _one_way_pcs
-from awhbitahl.dataflow import REGISTERS, flow
+from awhbitahl.coverage.report import _one_way_pcs
 
 __all__ = [
     "Constant",
@@ -59,14 +60,13 @@ def _control(op, sp):
 
 
 @lru_cache(maxsize=None)
-def _template(pc, code, nloads, nstores):
-    """``(flow, register outputs)`` of instruction bytes ``code`` at ``pc`` with placeholder
+def _template(code, nloads, nstores):
+    """``(flow, register outputs)`` of instruction bytes ``code`` with placeholder
     ``("L", i)``/``("S", i)`` load and store addresses and ``("O", k)`` operand bytes."""
-    mem = bytearray(0x10000)
-    for i, b in enumerate(code):
-        mem[(pc + i) & 0xFFFF] = b
     loads = [("L", i) for i in range(nloads)]
-    out = flow(mem, pc, loads, [("S", i) for i in range(nstores)], {1: ("O", 1), 2: ("O", 2)})
+    stores = [("S", i) for i in range(nstores)]
+    out, _ = instance(code[0], loads, stores, {1: ("O", 1), 2: ("O", 2)}, addressed=True)
+    out = {k: frozenset(v) for k, v in out.items()}
     return out, frozenset(k for k in out if isinstance(k, str))
 
 
@@ -148,7 +148,7 @@ def _outputs(rec):
     if rec[0] is None:
         return rec[1], {}
     pc, code, loads, vals, stores, sp, smc = rec
-    tmpl, _ = _template(pc, code, len(loads), len(stores))
+    tmpl, _ = _template(code, len(loads), len(stores))
     sub = {("L", i): a for i, a in enumerate(loads)}
     sub.update((("S", i), a) for i, a in enumerate(stores))
     sub.update((("O", k), (pc + k) & 0xFFFF) for k in smc)
@@ -165,11 +165,11 @@ def _touches(rec, need):
     """Whether trace record ``rec`` may set a location in ``need``."""
     if rec[0] is None:
         return not need.isdisjoint(rec[1])
-    pc, code, loads, _, stores, _, _ = rec
+    _, code, loads, _, stores, _, _ = rec
     return (
         code[0] in _CONTROL
         or not need.isdisjoint(stores)
-        or not need.isdisjoint(_template(pc, code, len(loads), len(stores))[1])
+        or not need.isdisjoint(_template(code, len(loads), len(stores))[1])
     )
 
 

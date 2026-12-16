@@ -4,6 +4,8 @@ import numpy as np
 from cloudchaymber.isa import is_branch, length
 from cloudchaymber.vm import JAM as _JAM
 from cloudchaymber.vm import PcodeMPU, PcodeVM
+from cloudchaymber.vsa import EXEC, FALLTHRU, TAKEN
+from cloudchaymber.vsa.smc import RETURN
 
 __all__ = [
     "EXEC",
@@ -19,8 +21,9 @@ __all__ = [
     "call",
 ]
 
-EXEC, OPERAND, TAKEN, FALLTHRU, READ, WRITE = 1, 2, 4, 8, 16, 32
-RETURN = 0x0000
+#: The flags of a coverage map beside :mod:`cloudchaymber.vsa`'s successor kinds (``EXEC``,
+#: ``TAKEN``, ``FALLTHRU``): an operand byte fetched, a data byte read, one written.
+OPERAND, READ, WRITE = 2, 16, 32
 
 # Branch opcode bits 7-6 select the flag (N, V, C, Z reg index); bit 5 is the value that branches.
 _BRANCH_FLAG = (14, 13, 8, 9)
@@ -76,6 +79,11 @@ class CoverageMap:
         self._fv = memoryview(self.flags)
         self._hv = memoryview(self.hits)
         self._iv = memoryview(self.image)
+
+    def oracle(self):
+        """The runs' oracle inputs of :func:`cloudchaymber.vsa.smc.analyze`: ``edges``, the
+        interrupts as ``(vector, handler)`` and the ``executed`` addresses."""
+        return {"edges": self.edges, "interrupts": self.entries, "executed": self.flags & EXEC != 0}
 
     def merge(self, other):
         """Accumulate ``other`` in place (OR flags, add hits, union sets)."""

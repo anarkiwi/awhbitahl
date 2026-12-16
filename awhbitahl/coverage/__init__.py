@@ -4,7 +4,7 @@ execution counts, dynamic control-transfer edges and interrupt entries.
 ``CoverageVM`` records inside the engine, so deity-informant's drivers
 (``run_sub``/``run_irq``/``run_irq_driven``) are covered as well as ``CoverageMPU.step``.
 Names load from :mod:`awhbitahl.coverage._core` (``one_way`` from
-:mod:`awhbitahl.coverage.cfg`) on first use, so importing a submodule such as the pytest plugin
+:mod:`awhbitahl.coverage.report`) on first use, so importing a submodule such as the pytest plugin
 stays light.
 """
 
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
         CoverageVM,
         call,
     )
-    from awhbitahl.coverage.cfg import one_way
+    from awhbitahl.coverage.report import one_way
 
 __all__ = [
     "EXEC",
@@ -42,7 +42,7 @@ __all__ = [
     "one_way",
 ]
 
-_FROM = {"one_way": "cfg"}
+_FROM = {"one_way": "report"}
 
 
 def __getattr__(name):
