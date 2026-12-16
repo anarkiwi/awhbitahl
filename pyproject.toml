@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "awhbitahl"
-version = "0.7.0"
+version = "0.7.1"
 description = "Orbits and certificates of repeatedly called 6502/6510 routines: memoised orbits, components, segments, run facts and their verification over the jennings core."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -22,8 +22,8 @@ classifiers = [
 ]
 dependencies = [
     "jennings>=0.39.0",
-    "cloudchaymber>=0.12.1,<0.13",
-    "dejennings>=0.1.0",
+    "cloudchaymber>=0.13.0",
+    "dejennings>=0.1.1",
     "numpy>=1.23",
     "tqdm>=4.60",
     "networkx>=3.0",
