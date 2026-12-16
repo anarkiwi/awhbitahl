@@ -33,9 +33,9 @@ the first the image. `facts` are their certified facts.
 | song data | bytes play reads, never stores, never executes and init leaves alone | any |
 | fixed | everything else: code, and init-only bytes every state holds alike | none |
 
-The infeasibility proof and `stored_bits` take as `fixed` only the init-only bytes every state
-holds alike. An init-only byte the states disagree on is never claimed invariant: the proof bounds it,
-with the stored bytes, to the values `stored_bits` gives it, which play never adds to.
+The unreachability proof and `stored_bits` take as `fixed` only the init-only bytes every state
+holds alike: `fixed` claims a byte invariant. An init-only byte the states disagree on is
+variable to the proof.
 
 Registers `X`, `Y` and the flags of `P` take the values play's certified calls are entered
 with. `A` is never changed. An index or pointer may take any value of its kind, but the run is
@@ -104,13 +104,19 @@ seen alike, event for event. A refused candidate is never certified.
 | Outcome | Meaning | `why` |
 |---|---|---|
 | `closed` | a run took it, or an accepted call took it on the way | the source state, its call class and the changed `(loc, mask, value)` |
-| `infeasible` | `cloudchaymber.frontier.infeasible` proves it, holding the fixed bytes fixed and the stored bytes to their stored bits | the flag and its value |
+| `unreachable` | the code alone makes it so, whatever any variable byte holds: `cloudchaymber.frontier.infeasible` proves it with the fixed bytes fixed and the stored bytes held to their stored bits | the flag and its value |
 | `unread` | every candidate that took the side read a byte the song set does not read there | those addresses |
 | `open` | otherwise | situations, distinct keys, candidates, and refusals by reason; or that no certified call executes the branch |
 
+A side is `unreachable` only where code makes it so: a flag a constant sets, a repeated test
+of a byte nothing changes in between, a guard on every path, or a bit every store clears. A
+side that depends on any data value (song data, an init-only byte the states disagree on, a
+stored byte some store may set) is never unreachable: synth closes it, or it stays `unread`
+or `open`.
+
 ## Fixpoint
 
-After each round, the frontier, `stored_bits` and the infeasibility proof are recomputed over
+After each round, the frontier, `stored_bits` and the unreachability proof are recomputed over
 the song facts joined with the synthetic executed code, edges and fetches. Accepted states
 become situations. Sides still `unread` or `open` are tried again from the new situations
 only. The rounds end when one accepts nothing.
@@ -137,6 +143,6 @@ An element is synthetic where these facts hold it and the song facts do not
 
 `Synthesized.time` and each `Side.time` hold the seconds spent per phase: `need`,
 `situations`, `candidates` (taint and candidate sets), `runs`, `certification` and
-`frontier` (the domain, frontier, `stored_bits` and infeasibility recomputed per round).
+`frontier` (the domain, frontier, `stored_bits` and unreachability recomputed per round).
 `tools/synth_report.py` runs `synth` on saved song sets and prints each tune's frontier before
 and after, its outcome counts, its phases, and each side's reason and time.

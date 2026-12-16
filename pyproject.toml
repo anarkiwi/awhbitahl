@@ -22,7 +22,7 @@ classifiers = [
 ]
 dependencies = [
     "jennings>=0.39.0",
-    "cloudchaymber>=0.11.1",
+    "cloudchaymber>=0.12.0",
     "numpy>=1.23",
     "tqdm>=4.60",
     "networkx>=3.0",

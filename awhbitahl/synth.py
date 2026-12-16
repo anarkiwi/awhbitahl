@@ -1,6 +1,6 @@
 """Synthetic run facts: the branch sides the song set leaves unrun, taken from certified calls'
-entries with only the bits each side needs changed, each accepted state's orbit certified.
-Every frontier side ends closed, infeasible, needing a byte no state reads, or open
+entries with only the bits each side needs changed, each accepted call certified.
+Every frontier side ends closed, unreachable, needing a byte no state reads, or open
 (docs/synth.md)."""
 
 import time
@@ -34,7 +34,7 @@ __all__ = [
 ]
 
 #: The ways a frontier side ends.
-OUTCOMES = ("closed", "infeasible", "unread", "open")
+OUTCOMES = ("closed", "unreachable", "unread", "open")
 #: What a synthetic fact rests on, beside the certificate of its state's orbit.
 ASSUMED = R.ASSUMED + (
     "a synthetic state is a certified call's entry with only bits the side needs changed, "
@@ -211,7 +211,7 @@ def domain(states, facts, volatile, pc):
         facts.executed,
         facts.edges,
         [pc],
-        **_proof_args(mems, facts, volatile, stored | set(init), fixed),
+        **_proof_args(mems, facts, volatile, stored, fixed),
         writes=_sites(facts, True),
     )
     song = loaded & ~written & ~code & keep
@@ -435,7 +435,10 @@ class _Search:
         if k == 0:
             return self._solved(mem, regs, log) + self._indexed(mem, regs, log)
         if k == 1:
-            return [c for loc, b in sorted(taint().items()) for c in self._flips(loc, mem, regs, b)]
+            bits = taint().get(self.side[0], {})
+            if not bits:
+                self.tried["untainted"] += 1
+            return [c for loc, b in sorted(bits.items()) for c in self._flips(loc, mem, regs, b)]
         return self._related(mem, regs, log)
 
     def _locs(self, log):
@@ -737,10 +740,7 @@ def _tainted(search, src, cls, mem, regs, ctx, taints):
     def get():
         if (src.label, cls) not in taints:
             taints[(src.label, cls)] = _taint(mem, regs, ctx.pc, ctx.variable)
-        taint = taints[(src.label, cls)].get(search.side[0], {})
-        if not taint:
-            search.tried["untainted"] += 1
-        return taint
+        return taints[(src.label, cls)]
 
     return get
 
@@ -839,7 +839,7 @@ def synth(states, pc, volatile, facts, *, quiet=False):
         with clock("frontier"):
             executed, edges, fetches = _joined(facts, synthetic)
             joined = facts._replace(executed=executed, edges=edges, fetches=fetches)
-            args = _proof_args(mems, joined, volatile, dom.stored | set(dom.init), dom.fixed)
+            args = _proof_args(mems, joined, volatile, dom.stored, dom.fixed)
             held = dom.held
             if synthetic:
                 held = FR.stored_bits(
@@ -856,7 +856,7 @@ def synth(states, pc, volatile, facts, *, quiet=False):
             if key in edges:
                 continue
             if key in proof:
-                done[key] = Side(*key, "infeasible", proof[key], {}, {})
+                done[key] = Side(*key, "unreachable", proof[key], {}, {})
                 continue
             search = searches.setdefault(key, _Search(key, None, ctx))
             with clock("need", search.time):

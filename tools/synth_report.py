@@ -57,7 +57,7 @@ def main(argv=None):
         c = r["counts"]
         print(
             f"{r['name']}: frontier {r['before']} -> {r['after']}, closed {c['closed']}, "
-            f"infeasible {c['infeasible']}, unread {c['unread']}, open {c['open']}, "
+            f"unreachable {c['unreachable']}, unread {c['unread']}, open {c['open']}, "
             f"rounds {r['rounds']}, {r['seconds']} s",
             flush=True,
         )

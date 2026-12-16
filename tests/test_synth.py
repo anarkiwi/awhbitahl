@@ -1,5 +1,5 @@
 """Synthetic facts (:func:`awhbitahl.synth.synth`) of small certified programs: each frontier
-side closed by a run that changes only the bits it needs, proven infeasible, needing an
+side closed by a run that changes only the bits it needs, proven unreachable, needing an
 address no state reads, or reached only in a later frontier."""
 
 import progs as W
@@ -130,7 +130,7 @@ def test_song_data_arm_closed_by_its_needed_bit():
     assert len(got.facts) == 14 and got.facts.states == () and got.facts.state_slots == ()
     assert got.facts.proven == {labels["play"]: "synthetic"}
     assert got.facts.certificates[0]["how"] == "synthetic"
-    assert synth.report(got)["counts"] == {"closed": 1, "infeasible": 0, "unread": 0, "open": 0}
+    assert synth.report(got)["counts"] == {"closed": 1, "unreachable": 0, "unread": 0, "open": 0}
 
 
 def test_stored_byte_arm_closed_within_its_stored_values():
@@ -144,12 +144,12 @@ def test_stored_byte_arm_closed_within_its_stored_values():
     assert got.facts.edges >= {(labels["br"], labels["arm"])}
 
 
-def test_masked_store_arm_is_infeasible_and_never_run():
-    """``BIT flag; BVS`` where every store of the flag clears bit 6: proven infeasible from the
+def test_masked_store_arm_is_unreachable_and_never_run():
+    """``BIT flag; BVS`` where every store of the flag clears bit 6: proven unreachable from the
     stored bits, with no run made."""
     got, labels = synthesized(MASKED)
     s = side(got, labels["br"], labels["arm"])
-    assert s.outcome == "infeasible" and "V" in s.why
+    assert s.outcome == "unreachable" and "V" in s.why
     assert not got.runs and got.facts.executed == frozenset()
 
 
@@ -249,8 +249,9 @@ def test_register_arm_tries_only_the_values_calls_are_entered_with():
 
 
 def test_init_only_byte_varies_over_the_states_values():
-    """Two songs' inits leave the selector 1 and 2: it varies over those alone, so the arm
-    that needs bit 2 is infeasible, and the selector is never changed to another value."""
+    """Two songs' inits leave the selector 1 and 2: it varies over those alone, so no change
+    takes the arm that needs bit 2, yet the arm depends on data and stays open, never
+    unreachable."""
     img, labels = W.assemble(INIT_ONLY, 0x1000)
     other = bytearray(img)
     other[labels["sel"]] = 2
@@ -260,7 +261,8 @@ def test_init_only_byte_varies_over_the_states_values():
     assert dom.kind(labels["sel"]) == "init-only"
     assert dom.values(labels["sel"], 1, 0xFF) == [2]
     got = synth.synth(states, labels["play"], [W.IO], facts, quiet=True)
-    assert side(got, labels["br"], labels["arm"]).outcome == "infeasible"
+    s = side(got, labels["br"], labels["arm"])
+    assert s.outcome == "open" and not got.runs
 
 
 #: An arm on a counter equal to a song-data limit no song's counter reaches.
