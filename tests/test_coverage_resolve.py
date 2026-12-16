@@ -3,13 +3,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 from cloudchaymber.vm import PcodeMPU as MPU
-from cloudchaymber.vsa import TOP8, bits, from_values
 from jennings.assembler import Assembler
 
 from awhbitahl.coverage import CoverageMPU
 from awhbitahl.coverage.elf import load_elf
 from awhbitahl.coverage.listing import Listing
-from awhbitahl.resolve import _View, split_table
 
 ORG = 0x0800
 SEQUENCER = Path(__file__).parent / "fixtures" / "sequencer" / "sequencer.bin.elf"
@@ -52,17 +50,6 @@ def test_jmp_indirect_through_split_table_bounded_by_compare():
     plain, _ = _listing(text, resolve=False)
     assert plain.line(labels["h0"]) is None and not plain.resolved.size
     assert ".byte" in plain.source.splitlines()[plain.line(labels["out"])]
-
-
-def test_split_table_words_cells_and_wrap():
-    m = np.zeros(0x10000, np.uint8)
-    m[[0xFFFF, 0x0001, 0x0003]] = [0x10, 0x11, 0x12]
-    m[[0x2000, 0x2002, 0x2004]] = [0xA0, 0xA1, 0xA2]
-    words, cells = split_table(m, 0xFFFF, 0x2000, 3, 2)
-    assert words.tolist() == [0xA010, 0xA111, 0xA212]
-    assert sorted(cells.tolist()) == [1, 3, 0x2000, 0x2002, 0x2004, 0xFFFF]
-    words, cells = split_table(m, 0xFFFF, None, 2, 2, high=0x40)
-    assert words.tolist() == [0x4010, 0x4011] and sorted(cells.tolist()) == [1, 0xFFFF]
 
 
 def test_hand_written_tables_decode_what_the_resolver_cannot():
@@ -265,16 +252,6 @@ def test_sequencer_effect_handlers_resolve_without_a_run():
     }
     plain = Listing.disassemble(mem, [syms["init"], syms["play"]], ranges=[(used[0], used[-1])])
     assert all(plain.line(syms[h]) is None for h in fx)
-
-
-def test_view_load_unions_overlay_and_constants():
-    const = np.zeros(0x10000, bool)
-    const[0x10:0x12] = True
-    m = np.zeros(0x10000, np.uint8)
-    m[0x10], m[0x11] = 5, 6
-    view = _View(const, m, {0x12: 1 << 7})
-    assert bits(view.load(from_values([0x10, 0x11, 0x12], 2))).tolist() == [5, 6, 7]
-    assert view.load(from_values([0x10, 0x13], 2)) == TOP8
 
 
 @pytest.mark.parametrize(

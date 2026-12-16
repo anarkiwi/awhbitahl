@@ -1,12 +1,12 @@
 from pathlib import Path
 
 import pytest
+from cloudchaymber.flow.graph import LEN
+from cloudchaymber.vsa.smc import analyze
 from helpers import assemble_image
 
 from awhbitahl.coverage import FALLTHRU, TAKEN, CoverageMPU, call
-from awhbitahl.coverage.cfg import LEN
 from awhbitahl.coverage.elf import load_elf
-from awhbitahl.dataflow import flow
 from awhbitahl.explain import (
     Constant,
     TraceMPU,
@@ -14,7 +14,6 @@ from awhbitahl.explain import (
     format_explanations,
     slice_of,
 )
-from awhbitahl.smc import analyze
 
 ELF = Path(__file__).parent / "fixtures" / "sequencer" / "sequencer.bin.elf"
 HANDLERS = ("fx_off", "fx_vibrato", "fx_slide", "fx_pulse")
@@ -47,7 +46,7 @@ def _song0():
     run(mpu)
     entries = {syms["init"]: {"a": {0, 1}}, syms["play"]: {}}
     entries.update({syms[h]: {} for h in HANDLERS})
-    smc = analyze(mem, entries, cov=mpu.cov)
+    smc = analyze(mem, entries, **mpu.cov.oracle())
     return mem, syms, run, mpu.cov, explain(run, mpu.cov, smcmap=smc, symbols=syms)
 
 
@@ -181,14 +180,3 @@ def test_explain_hand_program_text():
     assert str(out) == "start+2: only fallthrough (record 1)\n  input    val = $05\n"
     assert format_explanations([]) == ""
     assert "$0010" in format_explanations(out)
-
-
-def test_flow_operands():
-    mem = bytearray(0x10000)
-    mem[ORG : ORG + 3] = bytes([0xB9, 0x34, 0x12])
-    ops = {1: "lo", 2: "hi"}
-    assert flow(mem, ORG, [0x1235], (), ops)["A"] == {"Y", "lo", "hi", 0x1235}
-    mem[ORG : ORG + 2] = bytes([0xA9, 0x05])
-    assert flow(mem, ORG, (), (), ops)["A"] == {"lo"}
-    mem[ORG : ORG + 3] = bytes([0x8D, 0x34, 0x12])
-    assert flow(mem, ORG, (), [0x1234], ops) == {0x1234: {"A"}}

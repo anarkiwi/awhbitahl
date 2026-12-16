@@ -10,12 +10,12 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from cloudchaymber.flow.graph import LEN
+from cloudchaymber.flow.semantics import REGISTERS, instance
 from cloudchaymber.isa import addresses, template
 from helpers import COUNTERS, IO, image
 
 from awhbitahl import components as C
-from awhbitahl.coverage.cfg import LEN
-from awhbitahl.dataflow import REGISTERS, flow
 from awhbitahl.native import REG, Learner, Remap, periods_of
 
 PLAY = 0x1000
@@ -760,24 +760,13 @@ class _Gen:
         )
 
 
-class _Code:
-    """The instruction bytes at ``pc``, indexed as memory."""
-
-    def __init__(self, code, pc):
-        self.code, self.pc = code, pc
-
-    def __getitem__(self, a):
-        k = (a - self.pc) & 0xFFFF
-        return self.code[k] if k < len(self.code) else 0
-
-
 def _loc(x):
     return NAME[x] if isinstance(x, str) else x
 
 
 def reference(ram, calls, control, written, explicit=False):
     """``(persistent, deps, edges, sites, stored, addressed, gated)`` of ``calls`` calls of
-    ``PLAY``, by :func:`awhbitahl.dataflow.flow` on each executed instruction; ``explicit`` as
+    ``PLAY``, by :func:`cloudchaymber.flow.semantics.instance` on each executed instruction; ``explicit`` as
     an explicit ``Learner``."""
     m = C.machine(ram)
     mem = m.memory
@@ -819,13 +808,9 @@ def reference(ram, calls, control, written, explicit=False):
             stores.clear()
             m.step()
             assert not m.jammed
-            addrs = []
-            got = flow(_Code(code, pc), pc, loads, stores, {1: pc + 1, 2: pc + 2}, addrs)
-            vals = (
-                flow(_Code(code, pc), pc, loads, stores, {1: pc + 1, 2: pc + 2}, addressed=False)
-                if explicit
-                else got
-            )
+            got, acc = instance(op, loads, stores, {1: pc + 1, 2: pc + 2}, addressed=True)
+            addrs = [(st, a, ins) for st, a, ins, _ in acc]
+            vals = instance(op, loads, stores, {1: pc + 1, 2: pc + 2})[0] if explicit else got
             data = set() if op in (0x28, 0x68) else set(loads)
             reads = other["stack"] if kind in ("rts", "rti") else other["ptr"]
             reads = reads if kind in ("rts", "rti", "jmpind", "brk") else []

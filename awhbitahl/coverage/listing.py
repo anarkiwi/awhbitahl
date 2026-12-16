@@ -3,15 +3,15 @@ points and the code a run executed, each instruction on its own source line, wit
 ``.jcov`` sidecar."""
 
 import numpy as np
+from cloudchaymber.flow.graph import LEN, successors
 from cloudchaymber.isa import ILLEGAL_OPCODES
+from cloudchaymber.vsa.resolve import Tables, split_table
 from jennings.devices.mpu6502 import MPU
 from jennings.disassembler import Disassembler
 from jennings.utils.addressing import AddressParser
 
 from awhbitahl.coverage._core import EXEC, OPERAND, READ, WRITE
-from awhbitahl.coverage.cfg import LEN, successors
 from awhbitahl.coverage.plugin import save_sidecar
-from awhbitahl.resolve import Tables, split_table
 
 __all__ = ["Listing"]
 
@@ -56,7 +56,17 @@ def _resolve(m, succ, owned, image, cov, heads, jumps, callees, tabled):
     data = (((flags & READ) != 0) & ~code & ~var) | tabled
     edges, new, done, firsts = set(), set(), set(), set()
     while True:
-        tables = Tables(m, succ, owned, image, cov, heads | callees, firsts)
+        tables = Tables(
+            m,
+            succ,
+            owned,
+            image,
+            heads | callees,
+            firsts,
+            executed=flags & EXEC != 0,
+            code=code,
+            written=flags & WRITE != 0,
+        )
         todo = [t for t in tables.transfers() if t not in done]
         if not todo:
             return edges, new
@@ -127,8 +137,9 @@ class Listing:
         the bytes in them that no instruction covers. Executed starts may overlap.
         ``resolve`` also decodes the targets of computed transfers read from constant tables
         (``resolved``: ``[[transfer, target]]``; new roots are marked ``; resolved from``).
-        ``tables`` are hand-written split tables, :func:`~.resolve.split_table` arguments
-        ``(lo, hi, n[, stride[, high]])``: their words are entries, their bytes table data.
+        ``tables`` are hand-written split tables, the arguments ``(lo, hi, n[, stride[, high]])``
+        of :func:`cloudchaymber.vsa.resolve.split_table`: their words are entries, their bytes
+        table data.
         ``names`` ``{address: name}`` override the ``L%04X`` labels; ``inside`` (inclusive
         ``(lo, hi)`` spans) limits descent to instructions wholly within them."""
         m = np.zeros(0x10000, np.uint8)

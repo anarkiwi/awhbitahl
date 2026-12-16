@@ -27,7 +27,8 @@ from awhbitahl.coverage import CoverageMPU, call
 from awhbitahl.coverage.elf import load_elf, write_sidecars
 from awhbitahl.explain import explain
 from awhbitahl.coverage.report import write_data
-from awhbitahl.smc import analyze, check, write_obligations
+from awhbitahl.coverage.obligations import check, write_obligations
+from cloudchaymber.vsa.smc import analyze
 
 mem, syms = load_elf("sequencer.bin.elf")
 
@@ -43,7 +44,7 @@ cov = mpu.cov
 
 fx = ("fx_off", "fx_vibrato", "fx_slide", "fx_pulse")   # reached only by RTS dispatch
 entries = {syms["init"]: {"a": {0, 1}}, syms["play"]: {}} | {syms[h]: {} for h in fx}
-smc = analyze(mem, entries, cov=cov)             # code-byte writers, values, vectors
+smc = analyze(mem, entries, **cov.oracle())      # code-byte writers, values, vectors
 assert not check(smc, cov)                       # every dynamic code write was predicted
 
 sources = write_sidecars("sequencer.bin.elf", ["init", "play"])   # sequencer.s, freq.c
@@ -133,15 +134,10 @@ pointer, the previous target of the next `chains` record. `save` writes one `.np
 `address` holds `n // steps & $FF` before the `n`-th instruction, so code polling a
 hardware counter there terminates. There is no default address: the caller names it.
 
-`awhbitahl.coverage.cfg` holds the static flow helpers: `successors(mem, pc)`,
-`instruction_bytes(mem, starts)` (`bool[65536]` of every byte of the instructions starting
-in the mask `starts`, wrapping at `$FFFF`), `control_operands(mem, starts)` (the operand
-bytes of the branches, `JMP`s and `JSR`s among them, wrapping likewise), `STOPS` (the opcodes
-after which control never reaches the next instruction: `BRK`, `RTI`, `RTS`, the JAMs and
-both `JMP`s), `return_edges(mem, succ, calls)` (`{rts: {return
-sites}}` from `succ` `{pc: [pcs]}` and `calls` `{callee: {return sites}}`, nested `JSR`s
-skipped to their return site), `control_dependence(edges, exit_=-1)` (`{node: {branch}}` by
-postdominators with a virtual exit after every sink) and `one_way(cov, mem)`.
+`one_way(cov, mem)` gives the branches a coverage map saw go one way only and the targets
+they never took. The static flow helpers it and the listings use (`successors`,
+`instruction_bytes`, `control_operands`, `STOPS`, `return_edges`, `control_dependence`) are
+`cloudchaymber.flow.graph`'s ([cloudchaymber docs/flow.md](https://github.com/anarkiwi/cloudchaymber/blob/main/docs/flow.md#graphs)).
 
 ## Reporting
 
@@ -190,7 +186,7 @@ inside those inclusive spans (targets elsewhere are left undecoded).
 ### Computed transfers
 
 `Listing.disassemble(..., resolve=True)` also decodes code reached only through table entries
-a run never took (`awhbitahl.resolve`). It is opt-in because even when a run executed
+a run never took (`cloudchaymber.vsa.resolve`). It is opt-in because even when a run executed
 every table target, an unbounded index can find a valid-looking target in data the run never
 touched.
 
@@ -199,22 +195,9 @@ listing = Listing.disassemble(mem, entries, cov, ranges=[(0x1000, 0x1FFF)], reso
 listing.resolved                  # [[transfer, target]], statically resolved edges
 ```
 
-| step | rule |
-|---|---|
-| transfers | `JMP (ind)`, `RTS`, `RTI`, and `JMP`/`JSR`/branches with an operand byte that `cov` saw written or a decoded unexecuted store may write (`abs,X`/`abs,Y` stores: base..base+255) |
-| paths | every backward path of at most 16 instructions over the static predecessors, stopping at entries, callees, dynamic-edge targets and `JSR` returns; RTS/RTI paths must push |
-| constants | image bytes inside `ranges` (all memory without `ranges`) not written, outside the stack page |
-| forward run | `vsa.step` from unknown A/X/Y/flags with a fixed SP; stores go to a path overlay, loads read the overlay, else constants, else any value; a branch narrows its flag-origin register to the path's direction (`CMP #n`/`BCS`, `BEQ`, ...) |
-| splits | an indexed load whose value reaches the transfer (backward slice over registers and the addresses each step accessed; the index registers of such loads are followed separately, so a load that only computes an index stays a set) splits the state per index value unless its least byte is written data, so a target's low and high bytes come from one entry |
-| table extent | splits in index order: leading splits reading code or non-constant bytes are skipped; the first other one starts the table (none if it reads another load's base or first byte), the next one not overlapping it sets the stride (2 for an interleaved word table); the table ends at the first split on the stride reading code, a non-constant byte, a byte the table took, or another load's base or first byte (a split table's low column ends at its high column) |
-| targets | each split ending in a single target; it is decoded only if its whole descent stays inside the image with documented opcodes other than `BRK`, overlaps no listed instruction at another alignment, and covers no table byte, byte the run read but never wrote or executed, written opcode byte or referenced object start |
-
-Resolution repeats on the transfers of newly decoded code. A target that is not otherwise
-listed gets a label and the trailing comment `; resolved from $XXXX` naming its transfers;
-lines it reaches carry no mark, and all resolved edges, including those to listed code, are
-in `resolved`. Bounds come only from the path (masks, shifts, compares, the image values of
-constant bytes it reads); an index read from a variable is unbounded, so a dispatch indexed
-by a command byte lists every entry up to the table's end.
+The resolver (`cloudchaymber.vsa.resolve.Tables`, its rules in
+[cloudchaymber docs/smc.md](https://github.com/anarkiwi/cloudchaymber/blob/main/docs/smc.md#computed-transfers)) takes the coverage map's executed
+instructions, their bytes and the bytes written as its oracle inputs.
 
 Tables the resolver cannot bound or find are given by hand: `Listing.disassemble(...,
 tables=[(lo, hi, n, stride, high)])` decodes from the words of each split table and keeps its
@@ -255,7 +238,7 @@ write_data(mpu.cov, sources)
 
 Every instruction start inside a DWARF row's range `[address, next row address)` maps to the
 row's line (line-0 rows continue the previous line), so a C line usually owns several
-addresses. Arcs come from each instruction's static successors (`awhbitahl.coverage.cfg`):
+addresses. Arcs come from each instruction's static successors (`cloudchaymber.flow.graph`):
 flow within a line adds no arc, a branch or jump back into its own line is `(L, -L)`, flow
 with no successor in the same source exits `(L, -L)`, and the given entries, `JSR` callees
 and starts with no static predecessor (e.g. RTS-dispatch targets) enter `(-L, L)`. DWARF
@@ -283,69 +266,20 @@ docker build --target artifacts --output type=local,dest=tests/fixtures/sequence
 
 ## Static SMC analysis
 
-`awhbitahl.smc.analyze` finds, without running the program, every instruction that can
-write each code byte and the values the byte can hold.
+`cloudchaymber.vsa.smc.analyze` finds, without running the program, every instruction that can
+write each code byte and the values the byte can hold, and the interrupt handlers constant
+vector pairs install ([cloudchaymber docs/smc.md](https://github.com/anarkiwi/cloudchaymber/blob/main/docs/smc.md)). A coverage map gives it the
+runs' oracle inputs: `CoverageMap.oracle()` is `{"edges", "interrupts", "executed"}`.
 
 ```python
-from awhbitahl.smc import analyze
+from cloudchaymber.vsa.smc import analyze
 
-smc = analyze(mem, {syms["init"]: {"a": {0, 1}}, syms["play"]: {}}, cov=mpu.cov)
-smc.cells[syms["seq_rd"] + 1]     # Cell(writers={pc: exact}, values, classes, insns, data_dependent)
-smc.unresolved_transfers          # {pc: candidate targets} not followed (e.g. PHA/PHA/RTS tables)
-smc.handlers, smc.chain, smc.hazards   # interrupt vectors, see Interrupts
+smc = analyze(mem, {syms["init"]: {"a": {0, 1}}, syms["play"]: {}}, **mpu.cov.oracle())
 ```
-
-Entries are addresses or `{addr: {"a": values, ..., "irq": bool}}`; unlisted registers and
-flags may hold anything. Each entry runs with SP `sp` (default `$FD`, as `call` leaves a fresh
-MPU) under a `call` frame (or an interrupt frame), and its return to `RETURN` is an exit.
-`cov` resolves transfers from a `CoverageMap`: each observed edge `(src, dst)` in `cov.edges`
-whose `dst` is a candidate of the unresolved transfer at `src` is followed with the state
-propagated from `src` (for RTS the state at `src` with SP+2 and its return addresses popped,
-likewise for RTI and `JMP (ind)`), and each interrupt in `cov.entries` enters its target in
-interrupt context with the frame attributed to the vector. This runs inside the fixpoint, so
-transfers in newly reached code resolve too. Only executed addresses and edge/interrupt
-targets that remain unreached afterwards are entered in an unknown context (any registers, SP
-and stack); their stores and loads are correspondingly imprecise.
-
-**Domain** (`cloudchaymber.vsa`). A value of `w` bytes is the exact set of integers it may
-hold (a `256**w`-bit mask); each pcode op is evaluated over the product of its input sets with
-the semantics of `PcodeVM`, and `step` adds the JSR/RTS/RTI/BRK stack traffic, so on singleton
-sets it is the concrete machine. Operand bytes enter through the `prov` bindings of
-`cloudchaymber.isa.template`, so a self-modified operand contributes every value its bytes
-may hold.
-
-**Fixpoint.** One joined state per instruction address and innermost pending return address,
-so a subroutine's states stay apart per call site: register sets, the bytes written along the
-paths since entry (others read the global set `VS(m)` = image byte ∪ every value any store may
-put at `m`), the return addresses pushed by JSR/BRK/entry, tracked by offset above SP through
-pushes and pulls, and flag origins. A flag origin records, for a branch flag set as a function
-of one A/X/Y register value with scalar operands (`CPX #3`, `DEX`, `LDA mem`, ...), the
-register values that give 0 and 1; a branch on the flag narrows the register on each side, so
-`X` stays `{0, 1, 2}` in a `DEX`/`BPL` voice loop. A key absent on either side of a join is
-dropped. Growth of `VS` re-evaluates the instructions that read it; flags are sets, so a branch
-on a singleton flag has one feasible direction (`branches`).
-
-**Control flow** never follows computed data. Successors are static targets, RTS/RTI returns to
-addresses pushed by JSR/BRK/entry (the calling site of the state), the variants of code bytes
-that the image or constant stores put there, and observed edges from `cov`. Any other target or
-opcode is recorded in `unresolved_transfers`/`unresolved_opcodes` with its candidates (observed
-targets stay listed there); a store whose address set is all of 64K is in `unresolved_stores`
-and changes no value set.
-
-**Stack pushes** are store sites: JSR and BRK push their return address (and status) at the SP
-set, and an interrupt handler's frame is a store site of its vector address (any byte), the
-writers `CoverageVM.last_writer` records, so code in the stack page stays consistent under
-`check`.
-
-**Cells.** For every written code byte: its writers (`exact` when the byte is the store's only
-target), `values` = `VS`, `classes` (`var` opcode, `ctrl` operand of JMP/JSR/branch/JMP (ind),
-`addr` operand of a memory-mode instruction, `imm` immediate) and the instructions it belongs
-to. `values` is exact unless `data_dependent` (a writer stores a computed value), where it is a
-sound superset.
 
 ### SMC obligations
 
-`obligations(smc)` turns the cells into test obligations: for every cell and writer, the
+`awhbitahl.coverage.obligations.obligations(smc)` turns the cells into test obligations: for every cell and writer, the
 writer's value was executed or, for a vector byte, consumed (`def`, a `defuse` record); for
 code cells that are not `data_dependent`, every executable variant was executed (`value`:
 `variants`, or for the image byte an `image` run of an instruction covering the cell); every
@@ -365,41 +299,19 @@ predict (a writer outside W(cell), or an executed byte outside Var(cell)).
 | 4 | `(cell, a, b)` in `chains`: target `b` followed target `a` through `cell` |
 
 ```python
-from awhbitahl.smc import analyze, check, write_obligations
+from awhbitahl.coverage.obligations import check, write_obligations
 from awhbitahl.coverage.report import write_data
+from cloudchaymber.vsa.smc import analyze
 
-smc = analyze(mem, entries, cov=mpu.cov)
+smc = analyze(mem, entries, **mpu.cov.oracle())
 assert not check(smc, mpu.cov)
 write_data(mpu.cov, [write_obligations(smc, "smc.txt", {0x1064: "seq_rd+1"}), "sequencer.s"])
 ```
 
 ## Interrupts
 
-`analyze(..., vectors=VECTORS)` treats the vector bytes (default the 6502's IRQ/BRK `$FFFE`
-and NMI `$FFFA`; RAM vectors an OS handler jumps through, the caller adds, e.g.
-`vectors=VECTORS + (0x0220,)`) like code bytes: they get cells
-with writers, values and class `ctrl` (no `value` obligations). A store to a vector byte is
-read against the flow-sensitive state: when its partner byte was written on the same path
-the overlay holds the full new vector; a first byte stays pending until the partner write,
-a point where an interrupt may be taken (I may be 0), or the entry's exit, and the vector as
-then seen is installed. A constant pair (image or constant stores only) becomes an analysed
-entry in interrupt context: I=1 and an interrupt frame whose RTI return exits. A
-data-dependent vector lands in `unresolved_transfers` at its writers. A vector's image value
-becomes a handler once it is analysed code, and a `JMP (ind)` through a vector (an OS
-stub) enters its targets as their own handlers.
-
-| `SmcMap` field | meaning |
-|---|---|
-| `vectors` | the analysed vector addresses |
-| `handlers` | `{entry: vectors}` handlers installed by constant pairs or the image |
-| `chain` | `{(source, vector, handler)}`: a vector writer reachable from `source` (a handler before its RTI, including callees, or a non-interrupt entry) installs `handler` |
-| `hazards` | `[(first_pc, vector, partner_pc or None)]` torn vectors |
-
-A torn vector is a byte written while its partner is not yet written on that path, with an
-interrupt possible before the partner write (the first write or a later point has I
-possibly 0): the interrupt could take a half-new vector, which is installed as a handler
-too. `partner_pc` is None when no path writes the partner. Hazards are reported, not
-obligations.
+`analyze(..., vectors=VECTORS)` treats vector bytes like code bytes, enters the handlers that
+constant pairs install and reports torn vectors ([cloudchaymber docs/smc.md](https://github.com/anarkiwi/cloudchaymber/blob/main/docs/smc.md#interrupts)).
 
 The `entry` obligation of a handler holds once it was taken through its vector; a `chain`
 edge from a handler on the same vector holds when that handler's target was followed by the
@@ -410,7 +322,8 @@ carry `def` obligations, held when an interrupt or `JMP (ind)` consumed their va
 ```python
 from awhbitahl.coverage import CoverageMPU
 from awhbitahl.coverage.report import held
-from awhbitahl.smc import analyze, check, obligation_rows
+from awhbitahl.coverage.obligations import check, obligation_rows
+from cloudchaymber.vsa.smc import analyze
 
 smc = analyze(mem, [init])         # init installs h1 with SEI; h1 -> h2 -> h3 -> h1
 mpu = CoverageMPU(memory=mem.tolist(), pc=init)
@@ -434,7 +347,7 @@ answers why a branch only went one way. `run(mpu)` is the deterministic driver t
 `cov`; it is called again on a fresh `TraceMPU` (a `CoverageMPU` recording each
 instruction's loads and stores from `_rd`/`_wr`, its stack pointer and which operand bytes
 were written during the run). For every branch with exactly one of `TAKEN`/`FALLTHRU`, the
-dynamic backward slice of its condition (`"PC"` in `awhbitahl.dataflow.flow`) is taken at its
+dynamic backward slice of its condition (`"PC"` in `cloudchaymber.flow.semantics.instance`, `addressed`) is taken at its
 last executed instance: walking the trace backward, each record that sets a needed location
 replaces it with that output's inputs. Flow templates are cached per instruction bytes and
 records that cannot set a needed location are skipped.
@@ -545,8 +458,8 @@ one). A location's dependence on itself is left out of `deps`.
 calls)`: it runs `control` for the control dependence and the memory the calls write, then an
 explicit `Learner`, in which
 
-- each output takes only its data inputs, from the table's `vals` (`dataflow.flow(...,
-  addressed=False)`): a load's value is the byte it reads, not its address. No opcode byte, no
+- each output takes only its data inputs, from the table's `vals` (the explicit flow,
+  `cloudchaymber.flow.semantics.instance` without `addressed`): a load's value is the byte it reads, not its address. No opcode byte, no
   branch conditions, no store-site conditions at the end of a call: control enters `gated`
   alone;
 - a data load (not a stack pull or an operand fetch) of a location no call writes at `pc` is

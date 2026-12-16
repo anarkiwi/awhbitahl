@@ -7,6 +7,7 @@ import types
 import helpers as H
 import numpy as np
 import pytest
+from cloudchaymber.flow.graph import stored_first
 
 from awhbitahl import components as C
 from awhbitahl import facts as F
@@ -196,10 +197,10 @@ def test_a_byte_is_dead_where_every_path_to_its_loads_stores_it_alone_first():
     both = F.Facts(accesses, taken.executed | other.executed, taken.edges | other.edges)
     cand = np.zeros(0x10000, bool)
     cand[[syms[n] for n in "abcd"]] = True
-    dead, live = F.stored_first(0x1000, both, cand)
+    dead, live = stored_first(0x1000, both.edges, both.accesses, cand)
     assert dead == [syms["a"]] and live == [syms[n] for n in "bcd"]
     one = F.Facts(taken.accesses, taken.executed, taken.edges)
-    assert F.stored_first(0x1000, one, cand)[0] == [syms["a"], syms["b"]]
+    assert stored_first(0x1000, one.edges, one.accesses, cand)[0] == [syms["a"], syms["b"]]
 
 
 #: A count of five bytes: its whole state repeats at no call a test waits for.

@@ -11,11 +11,11 @@ from dataclasses import dataclass, field
 
 import networkx as nx
 import numpy as np
+from cloudchaymber.flow.graph import control_dependence
 from tqdm import tqdm
 
 from awhbitahl import components as C
 from awhbitahl import segments as S
-from awhbitahl.coverage.cfg import control_dependence
 from awhbitahl.native import BASE, REG
 
 __all__ = ["Composition", "Refused", "check", "compose", "cut_of", "needs", "noted", "regs16"]

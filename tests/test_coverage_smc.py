@@ -6,8 +6,7 @@ import coverage
 import numpy as np
 import pytest
 from cloudchaymber import vsa
-from cloudchaymber.isa import lift
-from cloudchaymber.vm import PcodeVM
+from cloudchaymber.vsa.smc import Writer, analyze
 from helpers import assemble_image, play_songs
 
 from awhbitahl.coverage import (
@@ -21,285 +20,17 @@ from awhbitahl.coverage import (
     call,
 )
 from awhbitahl.coverage.elf import line_starts, load_elf
-from awhbitahl.coverage.report import held, write_data
-from awhbitahl.smc import (
-    Writer,
-    analyze,
+from awhbitahl.coverage.obligations import (
     check,
     obligation_rows,
     obligations,
     write_obligations,
 )
+from awhbitahl.coverage.report import held, write_data
 
 ELF = Path(__file__).parent / "fixtures" / "sequencer" / "sequencer.bin.elf"
 ORG = 0x0800
 HANDLERS = ("fx_off", "fx_vibrato", "fx_slide", "fx_pulse")
-
-
-class _Concrete:
-    """``vsa.step`` memory over a concrete bytearray (singleton sets only)."""
-
-    def __init__(self, mem):
-        self.m = mem
-
-    def byte(self, a):
-        return 1 << self.m[a]
-
-    def word(self, lo, hi):
-        return 1 << (self.m[lo] | self.m[hi] << 8)
-
-    def load(self, addrs):
-        assert vsa.is_single(addrs)
-        return 1 << self.m[addrs.bit_length() - 1]
-
-    def store(self, addrs, vals):
-        assert vsa.is_single(addrs) and vsa.is_single(vals)
-        self.m[addrs.bit_length() - 1] = vals.bit_length() - 1
-
-
-@pytest.mark.parametrize("op", range(256))
-def test_singletons_match_pcode_vm(op):
-    rng = np.random.default_rng(op)
-    for _ in range(24):
-        mem = bytearray(rng.integers(0, 256, 0x10000, dtype=np.uint8).tobytes())
-        pc = int(rng.integers(0, 0x10000))
-        mem[pc] = op
-        reg = [0] * 16
-        reg[:4] = rng.integers(0, 256, 4).tolist()
-        for i in (8, 9, 10, 11, 13, 14):
-            reg[i] = int(rng.integers(0, 2))
-        vm = PcodeVM(mem)
-        vm.reg = list(reg)
-        if hasattr(vm, "volatile"):
-            vm.volatile = False
-        try:
-            nxt = vm.step(pc, {}, lift)
-        except RuntimeError:
-            nxt = None
-        cm = _Concrete(bytearray(mem))
-        origins = {}
-        out = vsa.step(op, pc, [1 << r for r in reg], cm, origins)
-        if nxt is None:
-            assert out == []
-            continue
-        for f, (r, m0, m1) in origins.items():
-            assert (m1 if vm.reg[f] else m0) == 1 << vm.reg[r] and not m0 & m1
-        assert len(out) == 1
-        _, targets, regs = out[0]
-        assert targets == 1 << nxt
-        assert regs == [1 << r for r in vm.reg]
-        assert cm.m == vm.mem
-
-
-def test_set_ops():
-    ten = vsa.from_values(range(10))
-    assert vsa.apply("INT_ADD", 1, [1, 1], [ten, 1 << 250]).bit_count() == 10
-    assert vsa.bits(vsa.apply("INT_ADD", 1, [1, 1], [ten, 1 << 250])).tolist()[:6] == [
-        0,
-        1,
-        2,
-        3,
-        250,
-        251,
-    ]
-    assert vsa.apply("INT_LESS", 1, [1, 1], [ten, 1 << 5]) == 3
-    assert vsa.apply("INT_SUB", 1, [1, 1], [1 << 3, ten]) == vsa.from_values(
-        [(3 - v) & 0xFF for v in range(10)]
-    )
-    assert vsa.rot(1 << 255, 1) == 1 and vsa.rot(1, 1, 2) == 2
-    assert vsa.word(0b110, 0b11) == vsa.from_values([1, 2, 257, 258], 2)
-    with pytest.raises(NotImplementedError):
-        vsa.apply("INT_MULT", 1, [1, 1], [1, 1])
-
-
-def test_jmp_operand_toggle():
-    mem, _ = assemble_image(
-        [
-            "CMP #$00",
-            "BEQ $080B",
-            "LDA #$20",
-            "STA $0811",
-            "BNE $0810",
-            "LDA #$28",
-            "STA $0811",
-            "JMP $0830",
-        ]
-    )
-    mem[0x0820] = mem[0x0828] = 0x60
-    smc = analyze(mem, [ORG])
-    assert {b for a, b in smc.edges if a == 0x0810} == {0x0820, 0x0828}
-    cell = smc.cells[0x0811]
-    assert cell.writers == {0x0806: True, 0x080D: True} and not cell.data_dependent
-    assert cell.classes == {"ctrl"} and cell.values == {0x30, 0x20, 0x28}
-    assert cell.insns == {(0x0810, 0x4C)} and 0x0812 not in smc.cells
-    assert smc.writers[0x0806] == Writer(frozenset({0x0811}), frozenset({0x20}))
-    assert smc.branches[0x0802] == TAKEN | FALLTHRU and smc.branches[0x0809] == TAKEN
-    assert not smc.unresolved_transfers and not smc.unresolved_stores
-
-
-def test_bit_jmp_opcode_toggle():
-    mem, _ = assemble_image(
-        [
-            "AND #$01",
-            "BEQ $080B",
-            "LDA #$4C",
-            "STA $0810",
-            "BNE $0810",
-            "LDA #$2C",
-            "STA $0810",
-            "JMP $0811",
-            "RTS",
-        ]
-    )
-    smc = analyze(mem, [ORG])
-    assert smc.starts[0x0810] == {0x2C, 0x4C} and smc.starts[0x0811] == {0x11}
-    cell = smc.cells[0x0810]
-    assert cell.classes == {"var"} and cell.values == {0x2C, 0x4C}
-    assert cell.writers == {0x0806: True, 0x080D: True} and not cell.data_dependent
-    assert {(0x0810, 0x0813), (0x0810, 0x0811), (0x0811, 0x0813), (0x0813, RETURN)} <= smc.edges
-    assert not smc.unresolved_opcodes
-
-
-def test_inc_immediate_counter():
-    mem, _ = assemble_image(["INC $0804", "LDA #$00", "RTS"])
-    smc = analyze(mem, [ORG])
-    cell = smc.cells[0x0804]
-    assert cell.classes == {"imm"} and cell.values == set(range(256)) and cell.data_dependent
-    assert cell.writers == {ORG: True}
-    assert smc.regs[0x0805]["a"] == set(range(256))
-    assert smc.regs[0x0805]["z"] == {0, 1}
-
-
-def test_data_dependent_code_not_followed():
-    mem, _ = assemble_image(["STA $0807", "STA $0808", "JMP $0900"])
-    smc = analyze(mem, [ORG])
-    assert smc.unresolved_transfers[0x0806] == set(range(0x10000))
-    assert not any(a == 0x0806 for a, _ in smc.edges)
-    mem, _ = assemble_image(["STA $0803", "NOP"])
-    smc = analyze(mem, [ORG])
-    assert smc.unresolved_opcodes[0x0803] == set(range(256))
-    assert 0x0804 not in smc.starts and smc.cells[0x0803].data_dependent
-
-
-def test_indexed_load_reads_overlay():
-    mem, _ = assemble_image(["LDA #$07", "STA $0901", "LDY $0900,X", "RTS"])
-    mem[0x0902] = 9
-    smc = analyze(mem, {ORG: {"x": {0, 1, 2}}}, progress=True)
-    assert smc.regs[0x0808]["y"] == {0, 7, 9}
-
-
-def test_unknown_pointer_store_unresolved():
-    mem, _ = assemble_image(["STA $FB", "STX $FC", "STA ($FB),Y", "RTS"])
-    smc = analyze(mem, [ORG])
-    assert smc.unresolved_stores == [0x0804]
-    assert 0x0804 not in smc.writers and not smc.cells
-    mem, _ = assemble_image(["STA $FB", "STX $FC", "JMP ($00FB)"])
-    smc = analyze(mem, [ORG])
-    assert smc.unresolved_transfers[0x0804] == set(range(0x10000))
-
-
-def test_singleton_flag_branch():
-    mem, _ = assemble_image(["CLC", "BCC $0805", "SEC", "BCC $0805", "RTS"])
-    smc = analyze(mem, {ORG: {"a": {1}, "x": {2}, "y": {3}}})
-    assert smc.branches == {0x0801: TAKEN}
-    assert 0x0803 not in smc.starts and (0x0801, 0x0805) in smc.edges
-    mem, _ = assemble_image(["SEC", "BCC $0805", "NOP", "NOP", "RTS"])
-    assert analyze(mem, [ORG]).branches == {0x0801: FALLTHRU}
-
-
-def test_brk_rti_and_indirect():
-    mem, _ = assemble_image(["BRK", "NOP", "JMP ($0900)"], **{"_FFFE": 0x00, "_FFFF": 0x0A})
-    mem[0x0A00] = 0x40
-    mem[0x0900:0x0902] = [0x10, 0x08]
-    mem[0x0810] = 0x60
-    smc = analyze(mem, [ORG])
-    assert {(ORG, 0x0A00), (0x0A00, 0x0802), (0x0802, 0x0810), (0x0810, RETURN)} <= smc.edges
-    assert smc.writers[ORG].targets == {0x01FD, 0x01FC, 0x01FB}
-    irq, _ = assemble_image(["INC $10", "RTI"])
-    smc = analyze(irq, {ORG: {"irq": True}})
-    assert (0x0802, RETURN) in smc.edges and smc.regs[ORG]["i"] == {1}
-
-
-def test_return_dispatch_unresolved_and_seeded():
-    mem, _ = assemble_image(["LDA #$08", "PHA", "LDA #$0F", "PHA", "RTS", "JSR $0820", "RTS"])
-    mem[0x0810] = 0x60
-    mem[0x0820:0x0823] = [0x48, 0x68, 0x60]
-    smc = analyze(mem, [ORG, 0x0807])
-    assert smc.unresolved_transfers == {0x0806: {0x0810}}
-    assert 0x0810 not in smc.starts
-    assert {(0x0822, 0x080A), (0x080A, RETURN)} <= smc.edges
-    cov = CoverageMap()
-    cov.flags[0x0810] = EXEC
-    smc = analyze(mem, [ORG], cov=cov)
-    assert 0x0810 in smc.starts and 0x0810 in smc.unresolved_transfers
-    assert smc.regs[0x0810]["a"] == set(range(256)) and len(smc.regs[0x0810]["sp"]) == 256
-    cov.edges.add((0x0806, 0x0810))
-    smc = analyze(mem, [ORG], cov=cov)
-    assert smc.regs[0x0810]["a"] == {0x0F} and smc.regs[0x0810]["sp"] == {0xFD}
-    assert (0x0810, RETURN) in smc.edges and smc.unresolved_transfers == {0x0806: {0x0810}}
-
-
-def test_observed_transfers_iterate():
-    push = ["LDA #$08", "PHA", "LDA #$%02X", "PHA", "RTS"]
-    mem, _ = assemble_image(["LDX #$02"] + [st.replace("%02X", "0F") for st in push])
-    second, _ = assemble_image(["INX"] + [st.replace("%02X", "1F") for st in push], org=0x0810)
-    third, _ = assemble_image(["STA $0900,X", "RTS"], org=0x0820)
-    mem |= second | third
-    cov = CoverageMap()
-    cov.edges |= {(0x0808, 0x0810), (0x0817, 0x0820)}
-    smc = analyze(mem, [ORG], cov=cov)
-    assert smc.writers[0x0820].targets == {0x0903} and smc.regs[0x0820]["sp"] == {0xFD}
-    assert (0x0823, RETURN) in smc.edges
-    assert smc.unresolved_transfers == {0x0808: {0x0810}, 0x0817: {0x0820}}
-
-
-def test_branch_refines_origin_register():
-    mem, _ = assemble_image(
-        ["LDX #$00", "INX", "CPX #$03", "BNE $0802", "LDY #$02", "DEY", "BPL $0809"]
-    )
-    mem[0x080C] = 0x60
-    smc = analyze(mem, [ORG])
-    assert smc.regs[0x0802]["x"] == {0, 1, 2} and smc.regs[0x0807]["x"] == {3}
-    assert smc.regs[0x0809]["y"] == {0, 1, 2} and smc.regs[0x080C]["y"] == {0xFF}
-    mem, _ = assemble_image(["LDX #$00", "INX", "CPX #$03", "STA $10", "BNE $0802", "RTS"])
-    assert analyze(mem, [ORG]).regs[0x0802]["x"] == {0, 1, 2}
-    mem, _ = assemble_image(["LDX #$00", "INX", "CPX #$03", "TXA", "BNE $0802", "RTS"])
-    assert analyze(mem, [ORG]).regs[0x0802]["x"] == set(range(256))
-
-
-def test_flag_origin_needs_scalar_operands():
-    mem, _ = assemble_image(["STA $10", "LDX #$00", "INX", "CPX $10", "BNE $0804", "RTS"])
-    assert analyze(mem, [ORG]).regs[0x0804]["x"] == set(range(256))
-    mem, _ = assemble_image(["LDX #$00", "INX", "CPX $10", "BNE $0802", "RTS"], _0010=2)
-    assert analyze(mem, [ORG]).regs[0x0802]["x"] == {0, 1}
-
-
-def test_return_to_matching_call_site():
-    mem, _ = assemble_image(
-        ["LDX #$01", "JSR $0820", "STX $10", "LDX #$02", "JSR $0820", "STX $11", "RTS"]
-    )
-    mem[0x0820] = 0x60
-    smc = analyze(mem, [ORG])
-    assert smc.regs[0x0805]["x"] == {1} and smc.regs[0x080C]["x"] == {2}
-    assert smc.writers[0x0805].values == {1} and smc.regs[0x0820]["x"] == {1, 2}
-
-
-@pytest.mark.parametrize("width", [1, 2])
-def test_apply_matches_elementwise(width):
-    rng = np.random.default_rng(width)
-    n = 1 << (8 * width)
-    ops = ["INT_ADD", "INT_SUB", "INT_AND", "INT_OR", "INT_XOR", "INT_EQUAL", "INT_NOTEQUAL"]
-    ops += ["INT_LESS", "INT_LESSEQUAL", "INT_CARRY"]
-    for _ in range(40):
-        a, b = (rng.choice(n, int(rng.integers(1, 40)), replace=False) for _ in range(2))
-        for mn in ops:
-            cmp = mn in vsa._COMPARE
-            want = {int(vsa._concrete(mn, int(x), int(y), n - 1, n - 1)) for x in a for y in b}
-            masks = [vsa.from_values(a, width), vsa.from_values(b, width)]
-            got = vsa.apply(mn, 1 if cmp else width, [width, width], masks)
-            assert got == vsa.from_values(want, 1 if cmp else width), mn
-    full = vsa.from_values(np.arange(n), width)
-    assert vsa.apply("INT_ADD", width, [width] * 2, [full, 0b110]) == full
 
 
 class _RecVM(CoverageVM):
@@ -329,7 +60,7 @@ class _RecMPU(CoverageMPU):
 def _fixture():
     mem, syms = load_elf(ELF)
     mpus, cov = play_songs(mem, syms, mpu_class=_RecMPU)
-    smc = analyze(mem, {syms["init"]: {"a": {0, 1}}, syms["play"]: {}}, cov=cov)
+    smc = analyze(mem, {syms["init"]: {"a": {0, 1}}, syms["play"]: {}}, **cov.oracle())
     return mem, syms, smc, [mpu._vm for mpu in mpus], cov
 
 

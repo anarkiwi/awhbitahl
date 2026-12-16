@@ -1,19 +1,18 @@
 import numpy as np
 import pytest
 from cloudchaymber.vm import PcodeMPU as MPU
+from cloudchaymber.vsa.smc import VECTORS, analyze
 from helpers import assemble_block, poke
 from jennings.assembler import Assembler
 
 from awhbitahl.coverage import READ, CoverageMap, CoverageMPU
-from awhbitahl.coverage.report import held
-from awhbitahl.smc import (
-    VECTORS,
-    analyze,
+from awhbitahl.coverage.obligations import (
     check,
     obligation_rows,
     obligations,
     write_obligations,
 )
+from awhbitahl.coverage.report import held
 
 
 class _Refs(dict):
@@ -131,51 +130,6 @@ def test_raster_listing(raster, tmp_path):
     assert "$FFFE  irqlo            entry enters $%04X" % lb["h2"] in text
     assert "chain $%04X installs $%04X" % (lb["h3"], lb["h1"]) in text
     assert "ctrl  written by $%04X" % (lb["h1"] + 2) in text
-
-
-def _torn(pre, mid, post):
-    body = ["LDA #{h_lo}", "w1:", "STA $FFFE"] + mid + ["LDA #{h_hi}", "w2:", "STA $FFFF"]
-    mem, lb = _asm(
-        {
-            0x0800: ["init:"] + pre + body + post + ["loop:", "JMP {loop}"],
-            0x0900: ["h:", "RTI"],
-            0x0A00: ["old:", "RTI"],
-        },
-        _FFFF=0x0A,
-    )
-    return analyze(mem, [lb["init"]]), lb
-
-
-@pytest.mark.parametrize(
-    "pre,mid,post,torn",
-    [
-        (["CLI"], [], [], True),
-        ([], [], [], True),
-        (["SEI"], ["CLI"], [], True),
-        (["SEI"], [], ["CLI"], False),
-    ],
-)
-def test_torn_vector(pre, mid, post, torn):
-    smc, lb = _torn(pre, mid, post)
-    assert smc.hazards == ([(lb["w1"], 0xFFFE, lb["w2"])] if torn else [])
-    half = {(lb["init"], 0xFFFE, lb["old"])} if torn else set()
-    assert smc.chain == {(lb["init"], 0xFFFE, lb["h"])} | half
-
-
-def test_single_byte_update_with_interrupts_enabled():
-    mem, lb = _asm(
-        {0x0800: ["init:", "CLI", "LDA #$10", "w1:", "STA $FFFE", "loop:", "JMP {loop}"]}
-    )
-    mem[0xFFFF] = 0x09
-    smc = analyze(mem, [lb["init"]])
-    assert smc.hazards == [(lb["w1"], 0xFFFE, None)] and smc.handlers[0x0910] == {0xFFFE}
-
-
-def test_data_dependent_vector_unresolved():
-    mem, lb = _asm({0x0800: ["init:", "SEI", "LDA $10,X", "w1:", "STA $FFFE", "RTS"]}, _11=1)
-    smc = analyze(mem, [lb["init"]])
-    assert not smc.handlers and smc.cells[0xFFFE].data_dependent
-    assert smc.unresolved_transfers == {lb["w1"]: {0x0000, 0x0001}}
 
 
 def test_ram_vector_stub_jmp_indirect():

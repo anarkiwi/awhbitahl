@@ -3,13 +3,30 @@
 import os
 
 import numpy as np
+from cloudchaymber.flow.graph import LEN, successors
+from cloudchaymber.vsa import FALLTHRU, TAKEN
 from coverage import CoverageData
 
 from awhbitahl.coverage._core import EXEC
-from awhbitahl.coverage.cfg import LEN
 from awhbitahl.coverage.plugin import PLUGIN_NAME, load_sidecar
 
-__all__ = ["executed_arcs", "held", "write_data"]
+__all__ = ["executed_arcs", "held", "one_way", "write_data"]
+
+
+def _one_way_pcs(cov):
+    """``(branch flags, pcs)``: the ``TAKEN | FALLTHRU`` flags of ``cov`` and the branches
+    seen going exactly one way."""
+    bt = cov.flags & (TAKEN | FALLTHRU)
+    return bt, np.flatnonzero((bt == TAKEN) | (bt == FALLTHRU))
+
+
+def one_way(cov, mem):
+    """``{(branch pc, target never taken)}`` of the branches ``cov`` saw go one way only,
+    their targets decoded from ``mem``."""
+    bt, pcs = _one_way_pcs(cov)
+    return {
+        (int(pc), t) for pc in pcs for flag, t in successors(mem, int(pc))[0] if not bt[pc] & flag
+    }
 
 
 def held(rows, cov):
