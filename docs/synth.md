@@ -11,12 +11,13 @@ from awhbitahl import runfacts, synth
 
 facts = runfacts.certify([s.memory for s in states], play, volatile)
 got = synth.synth(states, play, volatile, facts)
-got.facts                      # runfacts.Certified: what the accepted calls give
+got.facts                      # facts.Facts: what the accepted calls give
 got.sides                      # Side(branch, target, outcome, why, tried, time) per frontier side
 got.runs                       # Run(side, source, call, regs, changed, state) per accepted run
 got.time                       # seconds per phase (synth.PHASES)
 got.provenance("executed", pc) # "song", "synthetic" or None
 synth.report(got)              # JSON-ready counts, phases and sides
+paths = synth.join(facts, got) # the song facts with the synthetic paths
 ```
 
 `states` are the song set's start states (`provenance.State` or whole address-space images),
@@ -79,9 +80,16 @@ Candidates are tried in this order, fewest bits first:
    where its kind allows the value.
 4. In a relation, each other root over the values of its kind, where the first root's value
    is in the cover they give.
-
 Each set is bounded by the roots, the cubes and the song set's accesses. Nothing is
 enumerated past these sets.
+
+### Not yet tried: control-dependent changes
+
+A value root the call stores before reading it cannot be set at entry, and no tier changes
+the branch that decides its store. emomyst `$14A8`/`$14B4` stay `open` for this reason: within
+the call, `STY $1464` at `$1400` re-stores the `AND` mask operand, `$FF` only where `$1051,X`
+is 0 or at least `$2F` (signed), else `$3F`. Closing them needs that branch's byte changed
+together with the song byte's bit 6 or 7.
 
 ## Accepting a run
 
@@ -117,13 +125,13 @@ or `open`.
 ## Fixpoint
 
 After each round, the frontier, `stored_bits` and the unreachability proof are recomputed over
-the song facts joined with the synthetic executed code, edges and fetches. Accepted states
+`join` of the song facts and the synthetic ones so far. Accepted states
 become situations. Sides still `unread` or `open` are tried again from the new situations
 only. The rounds end when one accepts nothing.
 
 ## The facts
 
-`runfacts.certify_call(state, pc, volatile, regs)` gives one call's `Certified`: its accesses,
+`runfacts.certify_call(state, pc, volatile, regs)` gives one call's `facts.Facts`: its accesses,
 edges, slots and bases, the values its patched code held when fetched, the values the data
 bytes it stores hold, the bytes it stores before loading, and one record (`how` `call`, the
 state's digest, the registers). `Synthesized.facts` is their union:
@@ -138,6 +146,26 @@ state's digest, the registers). `Synthesized.facts` is their union:
 
 An element is synthetic where these facts hold it and the song facts do not
 (`Synthesized.provenance`).
+
+## The join
+
+`synth.join(song, synthesized)` (a `Synthesized` or its `facts`) gives the facts a lifter
+takes its paths, copies and folding from. The song facts alone give table extents, song data,
+constants and sizes.
+
+- `accesses`, `executed`, `edges`, `slots` and `bases` are joined.
+- `proven`, `certificates`, `states`, `state_slots`, `state_bases`, `assumed`, `entry` and
+  `driver` are the song facts'. Play stays proven by the song set's proof, never relabelled
+  `synthetic`.
+- `cells` are the song facts'. A synthetic value is added only for a byte the song facts
+  neither bound nor read.
+- `fetches` are as `cells`, except that a byte both bound holds the values of both: every
+  form a certified call fetched is code that runs.
+- `scratch`: each side's bytes that stay scratch beside the other (`facts.kept_scratch`).
+- A song field that is None stays None.
+
+`facts.union` is not the join: its `proven` would relabel play, and it drops a song bound
+wherever a synthetic call reads the byte unbounded.
 
 ## Time
 

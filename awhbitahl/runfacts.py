@@ -12,14 +12,13 @@ from awhbitahl import certificate as V
 from awhbitahl import components as C
 from awhbitahl import compose as K
 from awhbitahl import facts as F
-from awhbitahl.facts import LIMIT, MAX_CYCLES, TAINT, union
+from awhbitahl.facts import LIMIT, MAX_CYCLES, TAINT, Facts, merge
 from awhbitahl.native import Valued as NativeValued
 from awhbitahl.native import mpu_of
 
 __all__ = [
     "ASSUMED",
     "CODE_CALLS",
-    "Certified",
     "Observed",
     "Unproven",
     "certify",
@@ -37,25 +36,6 @@ ASSUMED = (
     "the host calls each entry but init with A = 0 only",
     "each start state is the one init leaves on the machine for its A",
 )
-
-
-class Certified(NamedTuple):
-    """The facts :func:`certify` proves, in the order a lifter's run facts take them."""
-
-    accesses: dict
-    executed: frozenset
-    edges: frozenset
-    proven: dict
-    certificates: tuple
-    states: tuple
-    assumed: tuple
-    slots: dict
-    bases: dict
-    state_slots: tuple
-    state_bases: tuple
-    cells: dict
-    scratch: frozenset
-    fetches: dict
 
 
 class Observed(NamedTuple):
@@ -76,9 +56,9 @@ def _exclude(volatile):
 
 
 def certify(states, pc, volatile, limit=LIMIT):
-    """The :class:`Certified` facts of entry ``pc`` called with ``A = 0`` from each of ``states``
-    (images of the whole address space), each certified and verified, with the values its
-    certified calls give (:func:`valued`)."""
+    """The :class:`~awhbitahl.facts.Facts` of entry ``pc`` called with ``A = 0`` from each of
+    ``states`` (images of the whole address space), each certified and verified, with the
+    values its certified calls give (:func:`valued`)."""
     vol, states = masks.mask(volatile), [bytes(s) for s in states]
     edges, certs, own, got = set(), {}, {}, {}
     for state in tqdm(sorted(set(states)), desc="certify", unit="state"):
@@ -98,29 +78,29 @@ def certify(states, pc, volatile, limit=LIMIT):
     per = tuple(own[s] for s in states)
     acc = {}
     for mine in per:
-        acc = union(acc, mine)
+        acc = merge(acc, mine)
     each = [got[s] for s in states]
     shut = set().union(*(v.open for v in each))
     at = tuple(_kept(v.slots, shut) for v in each)
     pairs = tuple(_kept(v.pairs, shut) for v in each)
     joined = [{}, {}]
     for a, b in zip(at, pairs):
-        joined = [union(joined[0], a), union(joined[1], b)]
-    return Certified(
-        acc,
-        frozenset(executed),
-        frozenset(edges),
-        {pc: "certificate"},
-        tuple(certs[s] for s in states),
-        per,
-        ASSUMED,
-        joined[0],
-        joined[1],
-        at,
-        pairs,
-        _joined_values(each, states, "cells"),
-        _scratch(each, per),
-        _joined_values(each, states, "fetches"),
+        joined = [merge(joined[0], a), merge(joined[1], b)]
+    return Facts(
+        accesses=acc,
+        executed=frozenset(executed),
+        edges=frozenset(edges),
+        proven={pc: "certificate"},
+        certificates=tuple(certs[s] for s in states),
+        states=per,
+        assumed=ASSUMED,
+        slots=joined[0],
+        bases=joined[1],
+        state_slots=at,
+        state_bases=pairs,
+        cells=_joined_values(each, states, "cells"),
+        scratch=_scratch(each, per),
+        fetches=_joined_values(each, states, "fetches"),
     )
 
 
@@ -318,8 +298,8 @@ def composed_valued(state, pc, cert, mine, volatile):
     twos = np.frombuffer(noted["pairs"], np.uint64).astype(np.int64)
     bad = set(noted["open"]) | lead[2]
     bad |= {int(q) for q in np.unique(keys >> 36) if stores[q]}
-    at = F.union(F._decoded([keys], bad, F._address), lead[0])  # pylint: disable=protected-access
-    pairs = F.union(F._decoded([twos], bad, F._pair), lead[1])  # pylint: disable=protected-access
+    at = F.merge(F._decoded([keys], bad, F._address), lead[0])  # pylint: disable=protected-access
+    pairs = F.merge(F._decoded([twos], bad, F._pair), lead[1])  # pylint: disable=protected-access
     left = F.differ(at, mine.accesses, bad)
     shut = left | bad
     at = {q: v for q, v in at.items() if q[0] not in shut}
@@ -398,7 +378,7 @@ def _called(state, regs, pc):
 
 
 def certify_call(state, pc, volatile, regs=(0, 0, 0)):
-    """The :class:`Certified` facts of one call of entry ``pc`` with ``A = 0`` from ``state``
+    """The :class:`~awhbitahl.facts.Facts` of one call of entry ``pc`` with ``A = 0`` from ``state``
     and ``regs`` ``(x, y, p)``, its certificate the call run again and seen alike, event for
     event; :class:`Unproven` where it does not return, loads a volatile address or differs."""
     flat = bytes(state)[:0x10000]
@@ -441,21 +421,21 @@ def certify_call(state, pc, volatile, regs=(0, 0, 0)):
         "accesses": int(sum(len(v) for v in acc.values())),
         "edges": len(edges),
     }
-    return Certified(
-        acc,
-        frozenset(pcs.tolist()) | {pc},
-        edges,
-        {pc: "call"},
-        (record,),
-        (acc,),
-        ASSUMED,
-        slots,
-        bases,
-        (slots,),
-        (bases,),
-        cells,
-        scratch,
-        fetched,
+    return Facts(
+        accesses=acc,
+        executed=frozenset(pcs.tolist()) | {pc},
+        edges=edges,
+        proven={pc: "call"},
+        certificates=(record,),
+        states=(acc,),
+        assumed=ASSUMED,
+        slots=slots,
+        bases=bases,
+        state_slots=(slots,),
+        state_bases=(bases,),
+        cells=cells,
+        scratch=scratch,
+        fetches=fetched,
     )
 
 

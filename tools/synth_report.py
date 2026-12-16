@@ -16,7 +16,8 @@ import time
 from cloudchaymber import frontier as FR
 from tqdm import tqdm
 
-from awhbitahl import runfacts, synth
+from awhbitahl import synth
+from awhbitahl.facts import Facts
 from awhbitahl.provenance import State
 
 
@@ -24,7 +25,7 @@ def load(path):
     """``(states, play, volatile, facts)`` of a saved song set."""
     rec = pickle.loads(pathlib.Path(path).read_bytes())
     states = [State(label, memory, (), tuple(stored)) for label, memory, stored in rec["states"]]
-    return states, rec["play"], tuple(rec["volatile"]), runfacts.Certified(*rec["facts"])
+    return states, rec["play"], tuple(rec["volatile"]), Facts(*rec["facts"])
 
 
 def measure(path):
@@ -34,13 +35,11 @@ def measure(path):
     t = time.monotonic()
     got = synth.synth(states, play, volatile, facts)
     took = time.monotonic() - t
-    executed = facts.executed | got.facts.executed
-    edges = facts.edges | got.facts.edges
-    fetches = {**facts.fetches, **got.facts.fetches}
+    joined = synth.join(facts, got)
     out = synth.report(got)
     out["name"] = pathlib.Path(path).stem
     out["before"] = len(FR.frontier(image, facts.executed, facts.edges, facts.fetches))
-    out["after"] = len(FR.frontier(image, executed, edges, fetches))
+    out["after"] = len(FR.frontier(image, joined.executed, joined.edges, joined.fetches))
     out["seconds"] = round(took, 2)
     return out
 

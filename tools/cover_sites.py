@@ -11,8 +11,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from cloudchaymber.vm import PcodeMPU as MPU
-from jennings.disassembler import Disassembler
+import dejennings as dj
 
 from awhbitahl import segments as S
 
@@ -22,15 +21,9 @@ def _hex(text):
 
 
 def listing(state, start, stop):
-    """Disassembly lines of ``state`` from ``start`` up to ``stop``."""
-    mpu = MPU()
-    mpu.memory[0:0x10000] = list(state)
-    dis, out, pc = Disassembler(mpu), [], start
-    while pc < stop:
-        size, text = dis.instruction_at(pc)
-        out.append("  $%04X  %s" % (pc, text))
-        pc += size
-    return out
+    """The linear disassembly lines of ``state`` from ``start`` up to ``stop``."""
+    rows = dj.text(dj.linear(bytes(state)[:0x10000], start, min(stop, 0x10000))).splitlines()
+    return ["  " + row for row in rows]
 
 
 def main(argv=None):

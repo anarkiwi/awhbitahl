@@ -5,6 +5,7 @@ address no state reads, or reached only in a later frontier."""
 import progs as W
 import pytest
 
+from awhbitahl import facts as F
 from awhbitahl import runfacts, synth
 
 #: A song-data arm: the table's entries never set bit 7, which the store's arm needs.
@@ -127,7 +128,7 @@ def test_song_data_arm_closed_by_its_needed_bit():
     assert got.provenance("executed", labels["br"]) == "song"
     assert got.provenance("executed", 0x0000) is None
     assert got.provenance("accesses", ((labels["arm"], True), 0xC000)) == "synthetic"
-    assert len(got.facts) == 14 and got.facts.states == () and got.facts.state_slots == ()
+    assert isinstance(got.facts, F.Facts) and got.facts.states == () and got.facts.state_slots == ()
     assert got.facts.proven == {labels["play"]: "synthetic"}
     assert got.facts.certificates[0]["how"] == "synthetic"
     assert synth.report(got)["counts"] == {"closed": 1, "unreachable": 0, "unread": 0, "open": 0}
@@ -337,3 +338,19 @@ def test_certify_call_gives_one_calls_facts():
     assert labels["arm"] not in got.executed
     with pytest.raises(runfacts.Unproven):
         runfacts.certify_call(bytes(img), labels["play"], [(labels["tab"], labels["tab"] + 1)])
+
+
+def test_join_keeps_play_proven_by_the_song_and_adds_the_synthetic_paths():
+    """The join of a closed arm: the arm's code and stores are in it, play is still proven by
+    the song set's certificate, and the song set's per-state facts and cells stay its own."""
+    img, labels = W.assemble(SONG_DATA, 0x1000)
+    facts = runfacts.certify([bytes(img)], labels["play"], [W.IO])
+    got = synth.synth([bytes(img)], labels["play"], [W.IO], facts, quiet=True)
+    joined = synth.join(facts, got)
+    assert joined.proven == facts.proven == {labels["play"]: "certificate"}
+    assert labels["arm"] in joined.executed and labels["arm"] not in facts.executed
+    assert (labels["br"], labels["arm"]) in joined.edges
+    assert joined.accesses[(labels["arm"], True)] == frozenset({0xC000})
+    assert joined.states == facts.states and joined.certificates == facts.certificates
+    assert joined.cells == facts.cells
+    assert synth.join(facts, got.facts) == joined

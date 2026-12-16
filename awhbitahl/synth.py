@@ -3,6 +3,7 @@ entries with only the bits each side needs changed, each accepted call certified
 Every frontier side ends closed, unreachable, needing a byte no state reads, or open
 (docs/synth.md)."""
 
+import dataclasses
 import time
 from contextlib import contextmanager
 from typing import NamedTuple
@@ -11,6 +12,7 @@ import numpy as np
 from cloudchaymber import frontier as FR
 from cloudchaymber import masks
 from cloudchaymber.flow.lattice import ByteSet
+from cloudchaymber.flow.memory import INDEXED
 from cloudchaymber.isa import OPCODES
 from jennings.memory import NativeMemory
 from tqdm import tqdm
@@ -18,7 +20,7 @@ from tqdm import tqdm
 from awhbitahl import components as C
 from awhbitahl import facts as F
 from awhbitahl import runfacts as R
-from awhbitahl.facts import MAX_CYCLES, footprint, union
+from awhbitahl.facts import MAX_CYCLES, Facts, footprint, kept_scratch, merge
 from awhbitahl.native import REG, Learner, mpu_of
 
 __all__ = [
@@ -29,6 +31,7 @@ __all__ = [
     "Side",
     "Synthesized",
     "domain",
+    "join",
     "report",
     "synth",
 ]
@@ -53,7 +56,6 @@ REGISTERS = {
 }
 _ROOT_REGS = {"X": REG + 1, "Y": REG + 2, "C": REG + 8, "Z": REG + 9, "I": REG + 10}
 _ROOT_REGS.update({"D": REG + 11, "V": REG + 13, "N": REG + 14})
-_INDEXED = {"absx", "absy", "zpx", "zpy", "indx", "indy"}
 TIERS = 3
 _NO_DATA = ("imm", "impl", "acc", "rel")
 #: The phases :func:`synth` times.
@@ -93,11 +95,11 @@ class Synthesized(NamedTuple):
     ``rounds`` the frontiers tried, ``song`` the song set's facts and ``time`` the seconds
     spent per phase (:data:`PHASES`)."""
 
-    facts: R.Certified
+    facts: Facts
     sides: tuple
     runs: tuple
     rounds: int
-    song: R.Certified
+    song: Facts
     time: dict
 
     def provenance(self, kind, element):
@@ -166,7 +168,7 @@ def _base(image, q):
     """The key a load at ``q`` shares its song reach under: an indexed or indirect load's
     index register and base operand, else its instruction."""
     mode = OPCODES[image[q]][1]
-    if mode in _INDEXED:
+    if mode in INDEXED or mode in ("indx", "indy"):
         lo, hi = image[(q + 1) & 0xFFFF], image[(q + 2) & 0xFFFF]
         return (mode, lo | hi << 8 if mode in ("absx", "absy") else lo)
     return ("at", q)
@@ -755,24 +757,50 @@ def _value(mem, regs, loc):
     return v if bit is None else v >> bit & 1
 
 
-def _joined(song, synthetic):
-    """``(executed, edges, fetches)`` of the song facts with the synthetic ones."""
-    executed, edges, fetches = set(song.executed), set(song.edges), dict(song.fetches)
-    for f in synthetic:
-        executed |= f.executed
-        edges |= f.edges
-        for a, v in f.fetches.items():
-            fetches[a] = tuple(sorted(set(fetches.get(a, ())) | set(v)))
-    return frozenset(executed), frozenset(edges), fetches
+def _song_values(song, synthetic, name):
+    """The value sets ``name`` of the song facts, with the synthetic facts' values for each
+    byte the song facts neither bound nor read; for ``fetches``, a byte both bound holds the
+    values of both, since every form a certified call fetched is code that runs."""
+    mine, theirs = getattr(song, name), getattr(synthetic, name)
+    if mine is None:
+        return None
+    out = dict(mine)
+    code = name == "fetches"
+    for a, v in (theirs or {}).items():
+        if a in mine:
+            if code:
+                out[a] = tuple(sorted(set(mine[a]) | set(v)))
+        elif not song.reads(a, code):
+            out[a] = tuple(v)
+    return dict(sorted(out.items()))
+
+
+def join(song, synthesized):
+    """The song facts with the synthetic ones (a :class:`Synthesized` or its ``facts``), for
+    the paths a lifter takes (docs/synth.md#the-join): play stays proven by the song facts,
+    whose records, per-state facts and cells are kept; code, edges and accesses are joined."""
+    syn = synthesized.facts if isinstance(synthesized, Synthesized) else synthesized
+    both = kept_scratch(song, syn), kept_scratch(syn, song)
+    return dataclasses.replace(
+        song,
+        accesses=merge(song.accesses, syn.accesses),
+        executed=song.executed | syn.executed,
+        edges=song.edges | syn.edges,
+        slots=None if song.slots is None else merge(song.slots, syn.slots or {}),
+        bases=None if song.bases is None else merge(song.bases, syn.bases or {}),
+        cells=_song_values(song, syn, "cells"),
+        scratch=None if None in both else both[0] | both[1],
+        fetches=_song_values(song, syn, "fetches"),
+    )
 
 
 def _facts(pc, runs, synthetic):
-    """The :class:`~awhbitahl.runfacts.Certified` union of the synthetic states' facts, with
+    """The :class:`~awhbitahl.facts.Facts` union of the synthetic states' facts, with
     no per-state facts and a record per run naming its state."""
     acc, slots, bases, cells, fetches = {}, {}, {}, {}, {}
     executed, edges, scratch, records = set(), set(), None, []
     for run, f in zip(runs, synthetic):
-        acc, slots, bases = union(acc, f.accesses), union(slots, f.slots), union(bases, f.bases)
+        acc, slots, bases = merge(acc, f.accesses), merge(slots, f.slots), merge(bases, f.bases)
         executed |= f.executed
         edges |= f.edges
         scratch = f.scratch if scratch is None else scratch & f.scratch
@@ -789,21 +817,21 @@ def _facts(pc, runs, synthetic):
                 "calls": sum(c["calls"] for c in f.certificates),
             }
         )
-    return R.Certified(
-        acc,
-        frozenset(executed),
-        frozenset(edges),
-        {pc: "synthetic"} if runs else {},
-        tuple(records),
-        (),
-        ASSUMED,
-        slots,
-        bases,
-        (),
-        (),
-        cells,
-        frozenset(scratch or ()),
-        fetches,
+    return Facts(
+        accesses=acc,
+        executed=frozenset(executed),
+        edges=frozenset(edges),
+        proven={pc: "synthetic"} if runs else {},
+        certificates=tuple(records),
+        states=(),
+        assumed=ASSUMED,
+        slots=slots,
+        bases=bases,
+        state_slots=(),
+        state_bases=(),
+        cells=cells,
+        scratch=frozenset(scratch or ()),
+        fetches=fetches,
     )
 
 
@@ -837,13 +865,13 @@ def synth(states, pc, volatile, facts, *, quiet=False):
     while True:
         rounds += 1
         with clock("frontier"):
-            executed, edges, fetches = _joined(facts, synthetic)
-            joined = facts._replace(executed=executed, edges=edges, fetches=fetches)
+            joined = join(facts, _facts(pc, runs, synthetic))
+            executed, edges, fetches = joined.executed, joined.edges, joined.fetches
             args = _proof_args(mems, joined, volatile, dom.stored, dom.fixed)
             held = dom.held
             if synthetic:
                 held = FR.stored_bits(
-                    image, executed, edges, [pc], **args, writes=_sites(facts, True)
+                    image, executed, edges, [pc], **args, writes=_sites(joined, True)
                 )
             proof = FR.infeasible(image, executed, edges, [pc], held=held, **args)
             sides = FR.frontier(image, executed, edges, fetches)

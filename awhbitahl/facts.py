@@ -12,8 +12,9 @@ from dataclasses import dataclass, field
 from functools import reduce
 
 import numpy as np
-from cloudchaymber.flow.graph import instruction_bytes, stored_first
-from cloudchaymber.isa import MODE_LEN, OPCODES, RMW_MNEMONICS, length
+from cloudchaymber.flow.graph import LEN, instruction_bytes, stored_first
+from cloudchaymber.flow.memory import INDEXED
+from cloudchaymber.isa import OPCODES, RMW_MNEMONICS, length
 from jennings.machine import cap
 from tqdm import tqdm
 
@@ -49,13 +50,14 @@ SLOTS = ("slots", "bases", "state_slots", "state_bases")
 
 @dataclass(frozen=True)
 class Facts:
-    """The accesses, instructions and edges of an entry's calls from its start states.
+    """The certified facts of an entry's calls from its start states, as a lifter takes them
+    (fields in docs/facts.md). :func:`certify` and :func:`awhbitahl.runfacts.certify` give
+    them; :func:`union` joins two; a value field is None where the proof does not give it.
 
-    ``accesses`` ``{(pc, store): frozenset}``; ``proven`` ``{pc: how}``; ``certificates`` each
-    state's JSON-ready record, a certificate's or a closure's; ``states`` each state's own
-    ``accesses``. :func:`certify` with ``values`` sets the rest, each None where unproven;
-    with a machine ``entry`` holds the entry registers and ``driver`` the host's accesses
-    between calls (fields in docs/facts.md).
+    ``accesses`` ``{(pc, store): frozenset}``; ``proven`` ``{pc: how}``; ``certificates``
+    each state's JSON-ready record; ``states`` each state's own ``accesses``; ``slots`` and
+    ``bases`` ``{(pc, store, i): frozenset}``; ``cells`` and ``fetches`` ``{addr: values}``;
+    ``entry`` the entry registers and ``driver`` the host's accesses between calls.
     """
 
     accesses: dict = field(default_factory=dict)
@@ -65,14 +67,50 @@ class Facts:
     certificates: tuple = ()
     states: tuple = ()
     assumed: tuple = ()
-    cells: dict = None
-    scratch: frozenset = None
     slots: dict = None
     bases: dict = None
     state_slots: tuple = None
     state_bases: tuple = None
+    cells: dict = None
+    scratch: frozenset = None
+    fetches: dict = None
     entry: dict = None
     driver: frozenset = None
+
+    def __or__(self, other):
+        return union(self, other)
+
+    def addresses(self, pcs):
+        """The addresses the data accesses (loads and stores) of instructions ``pcs`` take."""
+        out = set()
+        for pc in pcs:
+            out |= self.accesses.get((pc, False), frozenset())
+            out |= self.accesses.get((pc, True), frozenset())
+        return out
+
+    def touches(self, a):
+        """Whether a data access of the calls takes address ``a``."""
+        return any(a in at for at in self.accesses.values())
+
+    def reads(self, a, fetched=False):
+        """Whether the calls may read byte ``a``: a data access takes it or, where
+        ``fetched``, an executed instruction may hold it."""
+        held = fetched and any((a - k) & 0xFFFF in self.executed for k in range(3))
+        return held or self.touches(a)
+
+    def ran(self, pc):
+        """Whether instruction ``pc`` runs."""
+        return pc in self.executed
+
+    def summary(self):
+        """JSON-ready counts and the proof's records."""
+        return {
+            "entries": {f"{pc:04x}": how for pc, how in sorted(self.proven.items())},
+            "executed": len(self.executed),
+            "sites": len(self.accesses),
+            "certificates": list(self.certificates),
+            "assumed": list(self.assumed),
+        }
 
 
 class Unproven(RuntimeError):
@@ -93,12 +131,79 @@ class Dependent(Unproven):
         super().__init__(f"play at ${pc:04X} depends on input: {words}")
 
 
-def union(a, b):
-    """The accesses ``a`` and ``b`` (``{key: addresses}``) together."""
+def merge(a, b):
+    """The sets ``a`` and ``b`` (``{key: frozenset}``) together, key by key."""
     out = dict(a)
     for k, at in b.items():
         out[k] = out.get(k, frozenset()) | at
     return out
+
+
+def per_state(a, b):
+    """Per-state sets ``a`` and ``b`` (tuples of ``{key: frozenset}``) together: each
+    state's merged where both give the same number of states, else the side that gives any."""
+    if a and b and len(a) == len(b):
+        return tuple(merge(x, y) for x, y in zip(a, b))
+    return a or b
+
+
+def _both(a, b, join):
+    """``join(a, b)``, None where either is None."""
+    return None if a is None or b is None else join(a, b)
+
+
+def value_sets(a, b, name):
+    """The value sets ``name`` (``cells`` or ``fetches``) of facts ``a`` and ``b`` together:
+    a byte one side bounds where the other bounds it too (the values of both) or never reads
+    it (no data access takes it; for ``fetches``, no executed instruction may hold it)."""
+    x, y = getattr(a, name), getattr(b, name)
+    if x is None or y is None:
+        return None
+    out = {}
+    for at in x.keys() | y.keys():
+        if at in x and at in y:
+            out[at] = tuple(sorted(set(x[at]) | set(y[at])))
+        elif not (b if at in x else a).reads(at, name == "fetches"):
+            out[at] = tuple(x.get(at, y.get(at)))
+    return dict(sorted(out.items()))
+
+
+def kept_scratch(facts, other):
+    """The scratch bytes of ``facts`` that stay scratch beside facts ``other``: those
+    ``other`` holds scratch too or never accesses."""
+    if facts.scratch is None or other.scratch is None:
+        return None
+    return frozenset(x for x in facts.scratch if x in other.scratch or not other.touches(x))
+
+
+def _entries(a, b):
+    """Entry register sets ``a`` and ``b`` together, register by register."""
+    return {r: tuple(sorted(set(a.get(r, ())) | set(b.get(r, ())))) for r in a.keys() | b.keys()}
+
+
+def union(a, b):
+    """:class:`Facts` ``a`` and ``b`` together, as the facts of the song set they come from
+    (docs/facts.md#one-facts-type): ``proven`` updated by ``b``, values by :func:`value_sets`,
+    scratch by :func:`kept_scratch`, per-state facts by :func:`per_state`, the rest joined."""
+    kept = _both(kept_scratch(a, b), kept_scratch(b, a), frozenset.union)
+    return Facts(
+        merge(a.accesses, b.accesses),
+        a.executed | b.executed,
+        a.edges | b.edges,
+        {**a.proven, **b.proven},
+        tuple(a.certificates) + tuple(b.certificates),
+        per_state(a.states, b.states),
+        tuple(dict.fromkeys(tuple(a.assumed) + tuple(b.assumed))),
+        _both(a.slots, b.slots, merge),
+        _both(a.bases, b.bases, merge),
+        _both(a.state_slots, b.state_slots, per_state),
+        _both(a.state_bases, b.state_bases, per_state),
+        value_sets(a, b, "cells"),
+        kept,
+        value_sets(a, b, "fetches"),
+        _both(a.entry, b.entry, _entries),
+        _both(a.driver, b.driver, frozenset.union),
+    )
 
 
 def exclude(volatile):
@@ -342,7 +447,7 @@ def certify(
     per = tuple(own[bytes(s)] for s in states)
     hows = sorted({records[bytes(s)]["how"] for s in states})
     facts = Facts(
-        reduce(union, per, {}),
+        reduce(merge, per, {}),
         _executed(pc, edges),
         frozenset(edges),
         {pc: "+".join(hows)},
@@ -696,10 +801,6 @@ class Passes:
         return self.shut[0]
 
 
-#: Modes whose data access is an operand or pointer base and an index.
-INDEXED = frozenset({"absx", "absy", "zpx", "zpy", "indx", "indy"})
-
-
 def _per_op():
     """Per opcode: the data accesses the native core logs per execution (pointer bytes
     first), and whether its mode indexes or points."""
@@ -711,7 +812,7 @@ def _per_op():
             n[op] = 2 + data
         elif mode in ("zp", "zpx", "zpy", "abs", "absx", "absy"):
             n[op] = data
-        ix[op] = mode in INDEXED
+        ix[op] = mode in INDEXED or mode in ("indx", "indy")
     return n, ix
 
 
@@ -870,7 +971,7 @@ def slot_sets(facts):
 
     at = tuple(kept(r, "slots", int) for r in recs)
     per = tuple(kept(r, "pairs", tuple) for r in recs)
-    return reduce(union, at, {}), reduce(union, per, {}), at, per
+    return reduce(merge, at, {}), reduce(merge, per, {}), at, per
 
 
 def scratch_set(facts):
@@ -951,8 +1052,7 @@ def fetches(image, pc, calls, mask, *, max_cycles=MAX_CYCLES):
 
 #: The per-opcode tables :meth:`~awhbitahl.native.MPU.fetch_calls` reads
 #: operand bytes by: instruction length and whether they form an address or transfer.
-LENGTH = np.array([MODE_LEN[OPCODES[op][1]] for op in range(256)], np.uint8)
-FETCH_TABLES = (LENGTH.tobytes(), ADDRESSING.astype(np.uint8).tobytes())
+FETCH_TABLES = (LEN.astype(np.uint8).tobytes(), ADDRESSING.astype(np.uint8).tobytes())
 
 
 # pylint: disable-next=too-many-arguments
