@@ -13,6 +13,7 @@ from awhbitahl import components as C
 from awhbitahl import compose as K
 from awhbitahl import facts as F
 from awhbitahl.facts import LIMIT, MAX_CYCLES, TAINT, union
+from awhbitahl.native import Valued as NativeValued
 from awhbitahl.native import mpu_of
 
 __all__ = [
@@ -22,6 +23,7 @@ __all__ = [
     "Observed",
     "Unproven",
     "certify",
+    "certify_call",
     "observe",
 ]
 
@@ -384,3 +386,105 @@ def observe(state, pc, volatile, calls=CODE_CALLS):
     executed = {pc} | {a for a, _ in edges} | {b for _, b in edges}
     accesses = {k: frozenset(v) for k, v in acc.items()}
     return Observed(accesses, frozenset(executed), frozenset(edges))
+
+
+def _called(state, regs, pc):
+    """``(machine, pcs, log)`` of one call of entry ``pc`` with ``A = 0`` from ``state`` (an
+    image of the whole address space) and ``regs`` ``(x, y, p)``."""
+    m = mpu_of(NativeMemory(bytes(state)[:0x10000]))
+    m.mpu.x, m.mpu.y, m.mpu.p = regs
+    trace, log = m.run_to_rts_accesses(pc, 0, MAX_CYCLES)
+    return m, np.asarray(trace.pc, np.int64), np.asarray(log, np.int64)
+
+
+def certify_call(state, pc, volatile, regs=(0, 0, 0)):
+    """The :class:`Certified` facts of one call of entry ``pc`` with ``A = 0`` from ``state``
+    and ``regs`` ``(x, y, p)``, its certificate the call run again and seen alike, event for
+    event; :class:`Unproven` where it does not return, loads a volatile address or differs."""
+    flat = bytes(state)[:0x10000]
+    m, pcs, log = _called(flat, regs, pc)
+    if m.pc != 2:
+        raise Unproven(f"entry ${pc:04X} does not return within {MAX_CYCLES} cycles")
+    _, again, twice = _called(flat, regs, pc)
+    if not (np.array_equal(pcs, again) and np.array_equal(log, twice)):
+        raise Unproven(f"entry ${pc:04X}: the call run again differs")
+    at, store, ea = log >> 17, log >> 16 & 1, log & 0xFFFF
+    vol = masks.mask(volatile)
+    loads = ea[(store == 0) & vol[ea]]
+    if loads.size:
+        raise Unproven(f"entry ${pc:04X} loads a volatile address ${int(loads[0]):04X}")
+    acc = {}
+    for q, w, a in set(zip(at.tolist(), store.astype(bool).tolist(), ea.tolist())):
+        acc.setdefault((q, w), set()).add(a)
+    acc = {k: frozenset(v) for k, v in sorted(acc.items())}
+    edges = frozenset(zip(pcs[:-1].tolist(), pcs[1:].tolist()))
+    mine = F.Facts(acc, frozenset(pcs.tolist()))
+    _, wrote, code = F.footprint(mine, flat)
+    keep = ~vol
+    keep[C.STACK.start : C.STACK.stop] = False
+    fetched, cells, pairs = _passed(flat, regs, pc, code & wrote, wrote & ~code & keep)
+    k, more = _slots(flat, regs, pc)
+    bad = {int(q) for q in np.unique(k >> 36) if code[q] and wrote[q]}
+    slots = F._decoded([k], bad, F._address)  # pylint: disable=protected-access
+    bases = F._decoded([pairs, more], bad, F._pair)  # pylint: disable=protected-access
+    first = {}
+    for w, a in zip(store.tolist(), ea.tolist()):
+        first.setdefault(a, w)
+    loaded = {a for a, w in zip(ea.tolist(), store.tolist()) if not w}
+    scratch = frozenset(a for a, w in first.items() if w and a in loaded and keep[a])
+    record = {
+        "how": "call",
+        "state": V.state_digest(flat),
+        "regs": list(regs),
+        "calls": 1,
+        "ok": True,
+        "accesses": int(sum(len(v) for v in acc.values())),
+        "edges": len(edges),
+    }
+    return Certified(
+        acc,
+        frozenset(pcs.tolist()) | {pc},
+        edges,
+        {pc: "call"},
+        (record,),
+        (acc,),
+        ASSUMED,
+        slots,
+        bases,
+        (slots,),
+        (bases,),
+        cells,
+        scratch,
+        fetched,
+    )
+
+
+def _passed(flat, regs, pc, code, data):
+    """``(fetches, cells, pairs)`` of the call: each byte of bool ``code`` it fetches with the
+    values it held then and in ``flat``, each byte of bool ``data`` with its start value and
+    every value the call stores, and the call's pair keys."""
+    got = NativeValued(
+        np.asarray(code, np.uint8).tobytes(), flat, *F.FETCH_TABLES, flat, *F.SLOT_TABLES, True
+    )
+    got.store(np.asarray(data, np.uint8).tobytes(), flat)
+    m = mpu_of(NativeMemory(flat))
+    m.mpu.x, m.mpu.y, m.mpu.p = regs
+    m.value_calls(got, pc, 0, MAX_CYCLES, 1)
+    addrs, raw, seen, _ = got.cells()
+    addrs = np.frombuffer(addrs, np.uint16).tolist()
+    fetched = {
+        a: tuple(sorted(v | {flat[a]})) for a, v, s in zip(addrs, _bits(raw, len(addrs)), seen) if s
+    }
+    cells = {
+        a: tuple(v) for a, v in F._stored_of(got.stored()).items()
+    }  # pylint: disable=protected-access
+    return fetched, cells, np.frombuffer(got.pairs()[0], np.uint64).astype(np.int64)
+
+
+def _slots(flat, regs, pc):
+    """``(slots, pairs)``: the keys of the call's data accesses and pairs, as
+    :func:`awhbitahl.facts.slots` has them."""
+    m = mpu_of(NativeMemory(flat))
+    m.mpu.x, m.mpu.y, m.mpu.p = regs
+    _, keys, pairs, _ = m.slot_calls(pc, 0, MAX_CYCLES, 1, flat, *F.SLOT_TABLES)
+    return tuple(np.frombuffer(b, np.uint64).astype(np.int64) for b in (keys, pairs))

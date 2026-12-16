@@ -285,3 +285,53 @@ def test_relation_solved_on_the_root_the_domain_lets_take_it():
     assert side(got, labels["br"], labels["arm"]).outcome == "closed"
     ((addr, mask, value),) = got.runs[0].changed
     assert addr == labels["lim"] and mask == 0xFF and value in (0, 1)
+
+
+#: An arm on a table entry that a gate on the same entry reads first: only another entry,
+#: reached by another index, can take it.
+INDEXED = """
+play:   LDX cur
+        LDA tab,X
+        BNE out
+        LDY idx,X
+rd:     LDA tab,Y
+        CMP #$7E
+br:     BNE out
+arm:    STA $C000
+out:    INX
+        CPX #$02
+        BNE keep
+        LDX #$00
+keep:   STX cur
+        RTS
+cur:    .byte 0
+idx:    .byte 0,1
+tab:    .byte 0,0
+"""
+
+
+def test_index_and_entry_set_together():
+    """Setting the entry the call reads to $7E fails its gate; the run that takes the arm sets
+    the index to the other entry the songs read there, and that entry to $7E."""
+    got, labels = synthesized(INDEXED)
+    s = side(got, labels["br"], labels["arm"])
+    assert s.outcome == "closed"
+    (run,) = [r for r in got.runs if r.side == (labels["br"], labels["arm"])]
+    changed = {a: v for a, _, v in run.changed}
+    tab, idx = labels["tab"], labels["idx"]
+    assert changed == {idx: 1, tab + 1: 0x7E}
+
+
+def test_certify_call_gives_one_calls_facts():
+    """One call's facts: its accesses, edges and slots, a record of the call, and the call
+    refused where it loads a volatile address."""
+    img, labels = W.assemble(SONG_DATA, 0x1000)
+    got = runfacts.certify_call(bytes(img), labels["play"], [W.IO])
+    assert got.certificates[0]["how"] == "call" and got.certificates[0]["ok"]
+    assert (labels["rd"], False) in got.accesses
+    assert got.slots[(labels["rd"], False, 0)] == frozenset({labels["tab"]})
+    assert got.bases[(labels["rd"], False, 0)] == frozenset({(labels["tab"], 0)})
+    assert got.cells[labels["cur"]] == (0, 1)
+    assert labels["arm"] not in got.executed
+    with pytest.raises(runfacts.Unproven):
+        runfacts.certify_call(bytes(img), labels["play"], [(labels["tab"], labels["tab"] + 1)])

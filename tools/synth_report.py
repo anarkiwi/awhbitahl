@@ -61,8 +61,13 @@ def main(argv=None):
             f"rounds {r['rounds']}, {r['seconds']} s",
             flush=True,
         )
+        print("  phases: " + ", ".join(f"{k} {v:.2f} s" for k, v in r["time"].items()), flush=True)
         for s in r["sides"]:
-            print(f"  {s['branch']}->{s['target']} {s['outcome']}: {s['why']}", flush=True)
+            took = sum(s["time"].values())
+            print(
+                f"  {s['branch']}->{s['target']} {s['outcome']} ({took:.2f} s): {s['why']}",
+                flush=True,
+            )
     if args.json:
         pathlib.Path(args.json).write_text(json.dumps(reports, indent=1), encoding="utf-8")
     return 0
