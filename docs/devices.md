@@ -170,7 +170,7 @@ gives, as `NativeMPU.orbit(machine=)` runs them: the same end, accesses, edges a
 
 What it rests on beyond [memo.md](memo.md#what-the-result-depends-on): the device's
 guarantees above, and the cycle table being the 6510's. `tests/test_devices.py` checks the
-table against `jennings.isa` for every opcode, and checks each test device's proofs against
+table against `cloudchaymber.isa` for every opcode, and checks each test device's proofs against
 plain execution.
 
 ## Tests
