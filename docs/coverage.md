@@ -173,20 +173,27 @@ coverage report -m --fail-under=90
 coverage html; coverage lcov
 ```
 
-`Listing.disassemble` decodes by recursive descent from the entry points, every executed
-address, and the targets of `cov.edges` and `cov.entries`, so code reached only through
-`JMP (ind)` or RTS dispatch is listed. Branches continue to both successors, `JMP abs` to its
-target, `JSR` to the next instruction with the callee as a new entry; `RTS`, `RTI`,
-`JMP (ind)`, `BRK` and `JAM` exit. Executed instruction starts are always listed, even when
-they overlap; statically found starts that overlap listed bytes are dropped. Bytes inside
-`ranges` that no instruction covers become non-executable `.byte` rows. `names={address: name}`
-override the `L%04X` labels; `inside=[(lo, hi)]` limits static descent to instructions wholly
-inside those inclusive spans (targets elsewhere are left undecoded).
+`Listing.disassemble` is [dejennings](https://github.com/anarkiwi/dejennings)' recursive
+descent (`dejennings.descend`) rendered by `dejennings.text`, with the coverage sidecar built
+from its rows. `listing.descended` gives the dejennings `Listing` itself.
+
+- Descent starts from the entry points, every executed address, and the targets of
+  `cov.edges` and `cov.entries`, so code reached only through `JMP (ind)` or RTS dispatch is
+  listed. The coverage map is the descent's oracle (`listing.oracle`): executed starts, dynamic
+  edges, interrupt entries, and the bytes read and written.
+- Every entry is taken with all RAM (`$01` = `$30`), as the coverage CPU sees memory.
+- A branch side dejennings proves unreachable (cloudchaymber) is left out of the arcs.
+- Executed instruction starts are always listed, even when they overlap. Statically found
+  starts that overlap listed bytes are dropped.
+- Bytes inside `ranges` that no instruction covers become non-executable `.byte` rows.
+- `names={address: name}` override dejennings' labels. `inside=[(lo, hi)]` limits static
+  descent to instructions wholly inside those inclusive spans; targets elsewhere are left
+  undecoded.
 
 ### Computed transfers
 
 `Listing.disassemble(..., resolve=True)` also decodes code reached only through table entries
-a run never took (`cloudchaymber.vsa.resolve`). It is opt-in because even when a run executed
+a run never took (dejennings' resolution on `cloudchaymber.vsa.resolve`). It is opt-in because even when a run executed
 every table target, an unbounded index can find a valid-looking target in data the run never
 touched.
 

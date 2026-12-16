@@ -1,0 +1,356 @@
+"""Synthetic facts (:func:`awhbitahl.synth.synth`) of small certified programs: each frontier
+side closed by a run that changes only the bits it needs, proven unreachable, needing an
+address no state reads, or reached only in a later frontier."""
+
+import progs as W
+import pytest
+
+from awhbitahl import facts as F
+from awhbitahl import runfacts, synth
+
+#: A song-data arm: the table's entries never set bit 7, which the store's arm needs.
+SONG_DATA = """
+play:   LDX cur
+rd:     LDA tab,X
+        AND #$80
+br:     BEQ skip
+arm:    STA $C000
+skip:   INX
+        CPX #$03
+        BNE keep
+        LDX #$00
+keep:   STX cur
+        RTS
+cur:    .byte 0
+tab:    .byte 1,2,3
+"""
+#: A stored-byte arm: play stores the mode a table entry, always zero here.
+STORED = """
+play:   LDA mode
+br:     BEQ zero
+arm:    STA $C001
+zero:   LDX cur
+        LDA tab,X
+        STA mode
+        INX
+        CPX #$02
+        BNE keep
+        LDX #$00
+keep:   STX cur
+        RTS
+cur:    .byte 0
+mode:   .byte 0
+tab:    .byte 0,0
+"""
+#: A masked store: the flag is only ever stored with bits 7 and 6 clear.
+MASKED = """
+play:   BIT flag
+br:     BVS arm
+        LDX cur
+        LDA tab,X
+        AND #$3F
+        STA flag
+        INX
+        CPX #$02
+        BNE keep
+        LDX #$00
+keep:   STX cur
+        RTS
+arm:    STA $C002
+        RTS
+cur:    .byte 0
+flag:   .byte 0
+tab:    .byte $C1,$C2
+"""
+#: An arm that reads a byte no song reads.
+UNREAD = """
+play:   LDX cur
+        LDA tab,X
+br:     BEQ skip
+arm:    LDA other
+        STA $C000
+skip:   INX
+        CPX #$02
+        BNE keep
+        LDX #$00
+keep:   STX cur
+        RTS
+cur:    .byte 0
+tab:    .byte 0,0
+other:  .byte 7
+"""
+#: An inner arm only the outer arm reaches; the songs read the inner table elsewhere.
+NESTED = """
+play:   LDX cur
+        LDA inner,X
+        STA $C001
+        LDA outer,X
+br:     BEQ skip
+        LDA inner,X
+in:     BEQ skip
+arm:    STA $C000
+skip:   INX
+        CPX #$02
+        BNE keep
+        LDX #$00
+keep:   STX cur
+        RTS
+cur:    .byte 0
+outer:  .byte 0,0
+inner:  .byte 0,0
+"""
+
+
+def synthesized(src):
+    """``(got, labels)``: the synthetic facts of ``src`` at $1000, play certified from the
+    image."""
+    img, labels = W.assemble(src, 0x1000)
+    states = [bytes(img)]
+    facts = runfacts.certify(states, labels["play"], [W.IO])
+    return synth.synth(states, labels["play"], [W.IO], facts, quiet=True), labels
+
+
+def side(got, branch, target):
+    return next(s for s in got.sides if (s.branch, s.target) == (branch, target))
+
+
+def test_song_data_arm_closed_by_its_needed_bit():
+    """The arm needs bit 7 of the entry its call reads: one run sets that bit alone of one
+    table entry, and its certified orbit gives the arm as synthetic code."""
+    got, labels = synthesized(SONG_DATA)
+    s = side(got, labels["br"], labels["arm"])
+    assert s.outcome == "closed"
+    (run,) = got.runs
+    ((addr, mask, value),) = run.changed
+    assert labels["tab"] <= addr < labels["tab"] + 3 and mask == 0x80
+    assert value == (addr - labels["tab"] + 1) | 0x80
+    assert got.provenance("executed", labels["arm"]) == "synthetic"
+    assert got.provenance("executed", labels["br"]) == "song"
+    assert got.provenance("executed", 0x0000) is None
+    assert got.provenance("accesses", ((labels["arm"], True), 0xC000)) == "synthetic"
+    assert isinstance(got.facts, F.Facts) and got.facts.states == () and got.facts.state_slots == ()
+    assert got.facts.proven == {labels["play"]: "synthetic"}
+    assert got.facts.certificates[0]["how"] == "synthetic"
+    assert synth.report(got)["counts"] == {"closed": 1, "unreachable": 0, "unread": 0, "open": 0}
+
+
+def test_stored_byte_arm_closed_within_its_stored_values():
+    """The mode is stored from a table, so it may hold any value: setting one bit of it
+    takes the arm, and the next call stores it back."""
+    got, labels = synthesized(STORED)
+    s = side(got, labels["br"], labels["arm"])
+    assert s.outcome == "closed"
+    ((addr, _, value),) = got.runs[0].changed
+    assert addr == labels["mode"] and value
+    assert got.facts.edges >= {(labels["br"], labels["arm"])}
+
+
+def test_masked_store_arm_is_unreachable_and_never_run():
+    """``BIT flag; BVS`` where every store of the flag clears bit 6: proven unreachable from the
+    stored bits, with no run made."""
+    got, labels = synthesized(MASKED)
+    s = side(got, labels["br"], labels["arm"])
+    assert s.outcome == "unreachable" and "V" in s.why
+    assert not got.runs and got.facts.executed == frozenset()
+
+
+def test_arm_reading_an_unread_byte_needs_it():
+    """Every change that takes the arm reads a byte no song reads: the side needs it."""
+    got, labels = synthesized(UNREAD)
+    s = side(got, labels["br"], labels["arm"])
+    assert s.outcome == "unread"
+    assert f"${labels['other']:04X}" in s.why
+    assert not got.runs
+
+
+def test_fixpoint_closes_the_frontier_the_first_run_opens():
+    """The outer arm is closed first; its certified orbit runs the inner branch one way
+    only, a second frontier that a run from the synthetic state closes."""
+    got, labels = synthesized(NESTED)
+    assert side(got, labels["br"], labels["br"] + 2).outcome == "closed"
+    inner = side(got, labels["in"], labels["arm"])
+    assert inner.outcome == "closed" and "synthetic" in inner.why
+    assert got.rounds == 3 and len(got.runs) == 2
+    assert got.runs[1].source == ("synthetic", 0)
+
+
+@pytest.mark.parametrize("src", [SONG_DATA, STORED])
+def test_domain_kinds(src):
+    """Play's stored bytes are stored, its never-stored table song data, and code fixed."""
+    img, labels = W.assemble(src, 0x1000)
+    facts = runfacts.certify([bytes(img)], labels["play"], [W.IO])
+    dom = synth.domain([bytes(img)], facts, [W.IO], labels["play"])
+    assert dom.kind(labels["cur"]) == "stored"
+    assert dom.kind(labels["tab"]) == "song data"
+    assert dom.kind(labels["play"]) == "fixed"
+    assert dom.values(labels["play"], 0, 0xFF) == []
+    assert dom.values(labels["tab"], 1, 0x80) == [0x81]
+
+
+#: An arm that stores a byte no song stores.
+STORES = """
+play:   LDX cur
+        LDA tab,X
+br:     BEQ skip
+arm:    STA spare
+skip:   INX
+        CPX #$02
+        BNE keep
+        LDX #$00
+keep:   STX cur
+        RTS
+cur:    .byte 0
+tab:    .byte 0,0
+spare:  .byte 0
+"""
+#: An arm on the register play is entered with, which only ever leaves 0 or 1 in it.
+REGISTER = """
+play:   CPX #$05
+br:     BEQ arm
+        LDA cur
+        EOR #$01
+        STA cur
+        TAX
+        RTS
+arm:    STA $C000
+        RTS
+cur:    .byte 0
+"""
+#: An arm on an init-only byte, whose bit 2 no song's init sets.
+INIT_ONLY = """
+play:   LDA sel
+        AND #$04
+br:     BNE arm
+        LDA cur
+        EOR #$01
+        STA cur
+        RTS
+arm:    STA $C000
+        RTS
+cur:    .byte 0
+sel:    .byte 1
+"""
+
+
+def test_arm_storing_an_unstored_byte_stays_open():
+    """Every change that takes the arm stores a byte no song stores: the side stays open and
+    its reason counts the refusals."""
+    got, labels = synthesized(STORES)
+    s = side(got, labels["br"], labels["arm"])
+    assert s.outcome == "open" and "stores outside the song set" in s.why
+    assert s.tried["situations"] == 2 and s.tried["certified"] == 0
+
+
+def test_register_arm_tries_only_the_values_calls_are_entered_with():
+    """Play is entered with X 0 or 1 only, so no value tried takes an arm that needs 5."""
+    got, labels = synthesized(REGISTER)
+    s = side(got, labels["br"], labels["arm"])
+    assert s.outcome == "open" and s.tried["candidates"] == 1
+    assert "1 does not take the side" in s.why
+
+
+def test_init_only_byte_varies_over_the_states_values():
+    """Two songs' inits leave the selector 1 and 2: it varies over those alone, so no change
+    takes the arm that needs bit 2, yet the arm depends on data and stays open, never
+    unreachable."""
+    img, labels = W.assemble(INIT_ONLY, 0x1000)
+    other = bytearray(img)
+    other[labels["sel"]] = 2
+    states = [bytes(img), bytes(other)]
+    facts = runfacts.certify(states, labels["play"], [W.IO])
+    dom = synth.domain(states, facts, [W.IO], labels["play"])
+    assert dom.kind(labels["sel"]) == "init-only"
+    assert dom.values(labels["sel"], 1, 0xFF) == [2]
+    got = synth.synth(states, labels["play"], [W.IO], facts, quiet=True)
+    s = side(got, labels["br"], labels["arm"])
+    assert s.outcome == "open" and not got.runs
+
+
+#: An arm on a counter equal to a song-data limit no song's counter reaches.
+RELATION = """
+play:   LDA cnt
+        CMP lim
+br:     BEQ arm
+        EOR #$01
+        STA cnt
+        RTS
+arm:    STA $C000
+        RTS
+cnt:    .byte 0
+lim:    .byte 5
+"""
+
+
+def test_relation_solved_on_the_root_the_domain_lets_take_it():
+    """``CMP lim`` relates the counter, stored only 0 or 1, to the song-data limit: the run
+    changes the limit to the counter's value, never the counter to 5."""
+    got, labels = synthesized(RELATION)
+    assert side(got, labels["br"], labels["arm"]).outcome == "closed"
+    ((addr, mask, value),) = got.runs[0].changed
+    assert addr == labels["lim"] and mask == 0xFF and value in (0, 1)
+
+
+#: An arm on a table entry that a gate on the same entry reads first: only another entry,
+#: reached by another index, can take it.
+INDEXED = """
+play:   LDX cur
+        LDA tab,X
+        BNE out
+        LDY idx,X
+rd:     LDA tab,Y
+        CMP #$7E
+br:     BNE out
+arm:    STA $C000
+out:    INX
+        CPX #$02
+        BNE keep
+        LDX #$00
+keep:   STX cur
+        RTS
+cur:    .byte 0
+idx:    .byte 0,1
+tab:    .byte 0,0
+"""
+
+
+def test_index_and_entry_set_together():
+    """Setting the entry the call reads to $7E fails its gate; the run that takes the arm sets
+    the index to the other entry the songs read there, and that entry to $7E."""
+    got, labels = synthesized(INDEXED)
+    s = side(got, labels["br"], labels["arm"])
+    assert s.outcome == "closed"
+    (run,) = [r for r in got.runs if r.side == (labels["br"], labels["arm"])]
+    changed = {a: v for a, _, v in run.changed}
+    tab, idx = labels["tab"], labels["idx"]
+    assert changed == {idx: 1, tab + 1: 0x7E}
+
+
+def test_certify_call_gives_one_calls_facts():
+    """One call's facts: its accesses, edges and slots, a record of the call, and the call
+    refused where it loads a volatile address."""
+    img, labels = W.assemble(SONG_DATA, 0x1000)
+    got = runfacts.certify_call(bytes(img), labels["play"], [W.IO])
+    assert got.certificates[0]["how"] == "call" and got.certificates[0]["ok"]
+    assert (labels["rd"], False) in got.accesses
+    assert got.slots[(labels["rd"], False, 0)] == frozenset({labels["tab"]})
+    assert got.bases[(labels["rd"], False, 0)] == frozenset({(labels["tab"], 0)})
+    assert got.cells[labels["cur"]] == (0, 1)
+    assert labels["arm"] not in got.executed
+    with pytest.raises(runfacts.Unproven):
+        runfacts.certify_call(bytes(img), labels["play"], [(labels["tab"], labels["tab"] + 1)])
+
+
+def test_join_keeps_play_proven_by_the_song_and_adds_the_synthetic_paths():
+    """The join of a closed arm: the arm's code and stores are in it, play is still proven by
+    the song set's certificate, and the song set's per-state facts and cells stay its own."""
+    img, labels = W.assemble(SONG_DATA, 0x1000)
+    facts = runfacts.certify([bytes(img)], labels["play"], [W.IO])
+    got = synth.synth([bytes(img)], labels["play"], [W.IO], facts, quiet=True)
+    joined = synth.join(facts, got)
+    assert joined.proven == facts.proven == {labels["play"]: "certificate"}
+    assert labels["arm"] in joined.executed and labels["arm"] not in facts.executed
+    assert (labels["br"], labels["arm"]) in joined.edges
+    assert joined.accesses[(labels["arm"], True)] == frozenset({0xC000})
+    assert joined.states == facts.states and joined.certificates == facts.certificates
+    assert joined.cells == facts.cells
+    assert synth.join(facts, got.facts) == joined

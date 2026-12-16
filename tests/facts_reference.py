@@ -10,7 +10,7 @@ from awhbitahl import facts as F
 from awhbitahl.facts import (
     ADDRESSING,
     INDEXES,
-    LENGTH,
+    LEN,
     MAX_CYCLES,
     N_ACC,
     POINTS_X,
@@ -142,7 +142,7 @@ def calls_batched(traces, starts, held, mask, writes, out):
         if j and hit.any():
             if ops is None:
                 ops = held_sorted(pcs, times, held, mask, w)
-            hit &= LENGTH[ops] > j
+            hit &= LEN[ops] > j
         if not hit.any():
             continue
         kind = ADDRESSING[ops[hit]] if j else np.zeros(int(hit.sum()), bool)
@@ -207,7 +207,7 @@ def call_per_write(pcs, base, held, mask, writes, out):
         hit = mask[at]
         if j and hit.any():
             ops = held_per_write(pcs, steps, held, mask, w)
-            hit &= LENGTH[ops] > j
+            hit &= LEN[ops] > j
         if not hit.any():
             continue
         out[0].append(at[hit])

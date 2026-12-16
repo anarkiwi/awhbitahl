@@ -56,6 +56,7 @@ it proves none.
 | `scratch` | the bytes dead at entry from every state (`scratch_set`), None without `values` |
 | `slots`, `bases` | `{(pc, store, i): frozenset}` of addresses and of `(base, index)` over every state (`slot_sets`), None without `values` |
 | `state_slots`, `state_bases` | per state, its own `slots` and `bases`, None without `values` |
+| `fetches` | `{addr: tuple of values}` of each executed byte a store may write, every value fetched there; None from `certify`, given by `runfacts.certify` |
 
 ### Closure
 
@@ -170,10 +171,38 @@ With `values`, every kind also holds `slots`, `pairs`, `slots_by`, `slots_open`,
 
 `footprint(facts, image)` gives the bool [65536] masks `(loaded, stored, code)` of any facts
 with `accesses` and `executed`. `code` holds every byte of each executed instruction in each
-form its opcode takes: the opcode `image` holds there and, for facts with `fetches` (a
-`runfacts.Certified`), every opcode fetched there, so a self-modified opcode's longer form
+form its opcode takes: the opcode `image` holds there and, for facts with `fetches` (as
+`runfacts.certify` gives them), every opcode fetched there, so a self-modified opcode's longer form
 counts its operand bytes as code. `song_data` is `loaded & ~stored & ~code`, and `runs(mask)`
 its inclusive `[lo, hi]` runs.
+
+## One facts type
+
+`Facts` is the one certified facts type: `certify` gives it, and so do
+`runfacts.certify` (each start state certified and verified, with `fetches`),
+`runfacts.certify_call` (one call, `how` `call`) and `synth` (`Synthesized.facts`). A value
+field a proof does not give is None. `trace.Facts` holds observed facts, for diagnostics only.
+
+Its queries: `addresses(pcs)` (the data addresses of instructions `pcs`), `touches(a)` (a data
+access takes `a`), `reads(a, fetched=False)` (also, with `fetched`, an executed instruction may
+hold `a`), `ran(pc)` and `summary()` (JSON-ready counts and records).
+
+`union(a, b)` (also `a | b`) is the facts of a song set from those of its parts: songs, or
+entries proven apart.
+
+- `accesses`, `executed`, `edges`, `slots` and `bases` are joined (`merge` on the dicts).
+- `proven` is `a`'s updated by `b`'s; `certificates` and `assumed` are in order.
+- `states`, `state_slots` and `state_bases` are joined state by state where both give as
+  many states, else the side that gives any (`per_state`).
+- `cells` and `fetches` (`value_sets`): a byte both sides bound holds the values of both. A
+  byte one side bounds stays where the other never reads it: no data access takes it and,
+  for `fetches`, no executed instruction may hold it. Otherwise the byte has no bound.
+- `scratch` (`kept_scratch`): a byte stays scratch where the other side holds it scratch too
+  or never accesses it.
+- `entry` and `driver` are joined register by register.
+- A field None on either side is None.
+
+Synthetic facts join the song facts by `synth.join`, not `union` ([synth.md](synth.md#the-join)).
 
 ## Cells
 

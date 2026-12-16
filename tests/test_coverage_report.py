@@ -135,7 +135,7 @@ def test_interrupt_entry_and_jmp_indirect(tmp_path):
     listing, src = _write(tmp_path, mpu, mpu.cov)
     rti, jmp, tgt = listing.line(0x0A00), listing.line(0x0801), listing.line(0x0900)
     assert {(-rti, rti), (rti, -rti), (jmp, tgt), (rti, jmp)} <= executed_arcs(mpu.cov, src)
-    assert listing.source.splitlines()[jmp - 1].endswith("JMP ($3000)")
+    assert listing.source.splitlines()[jmp - 1].endswith("JMP ($3000)  ; -> $0900")
 
 
 def test_byte_rows_not_executable(tmp_path):
@@ -144,8 +144,8 @@ def test_byte_rows_not_executable(tmp_path):
     listing, src = _write(tmp_path, mpu, cov, ranges=[(0x0800, 0x0811), (0x0810, 0x0813)])
     rows = listing.source.splitlines()
     assert rows[5:] == [
-        "0808                   .byte $01,$02,$03,$04,$05,$06,$07,$08",
-        "0810                   .byte $09,$0A,$00,$00",
+        "0808  01 02 03 04 05 06 07 08         .byte $01,$02,$03,$04,$05,$06,$07,$08",
+        "0810  09 0A 00 00         .byte $09,$0A,$00,$00",
     ]
     assert listing.line(0x0808) is None and listing.lines[:, 0].tolist() == [1, 2, 3, 4, 5]
     write_data(cov, src, data_file=str(tmp_path / "d"))
@@ -169,11 +169,13 @@ def test_overlapping_starts_prefer_executed():
         mpu.memory[0x0804:0x0808] = [0x2C, 0xA9, 0x02, 0xEA]
         covs.append(run_to(mpu, 0x0808).cov)
     one = Listing.disassemble(mpu.memory, [ORG], covs[0])
-    assert one.line(0x0804) is None and one.line(0x0805) == 3
-    assert one.arcs.tolist() == [[-1, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, -5]]
+    assert one.line(0x0804) is None and one.line(0x0805) == 4
+    assert ".byte $2C" in one.source.splitlines()[2]
+    assert one.arcs.tolist() == [[-1, 1], [1, 2], [2, 4], [4, 5], [5, 6], [6, -6]]
     both = Listing.disassemble(mpu.memory, [ORG], CoverageMap().merge(covs[0]).merge(covs[1]))
     assert [both.line(a) for a in (0x0804, 0x0805, 0x0807)] == [3, 4, 5]
-    assert "BIT $02a9" in both.source and "L0805: LDA #$02" in both.source
+    assert [[2, 3], [2, 4], [3, 5], [4, 5]] == both.arcs.tolist()[2:6]
+    assert "BIT $02A9" in both.source and "L0805: LDA #$02" in both.source
 
 
 def test_branch_to_self(tmp_path):

@@ -512,7 +512,7 @@ def test_the_tools_cut_list_and_certify_state_dumps(tmp_path, capsys):
     assert "refused: replay" in capsys.readouterr().out
     assert cover_sites.main([str(path), "--pc", "1000", "B402", "--calls", "8"]) == 0
     out = capsys.readouterr().out
-    assert "$B402:\n store at $" in out and "STA $b402,X" in out
+    assert "$B402:\n store at $" in out and "STA $B402,X" in out
     assert cover_verify.main([str(path), "--pc", "1000", "--limit", "60", "--save"]) == 0
     assert "| 11 |" in capsys.readouterr().out
     saved = V.from_dict(json.loads((tmp_path / "state.bin.cert.json").read_text()))
