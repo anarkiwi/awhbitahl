@@ -239,8 +239,71 @@ def test_arm_storing_an_unstored_byte_stays_open():
     its reason counts the refusals."""
     got, labels = synthesized(STORES)
     s = side(got, labels["br"], labels["arm"])
-    assert s.outcome == "open" and "stores outside the song set" in s.why
+    assert s.outcome == "open" and "stores outside the song set's objects" in s.why
     assert s.tried["situations"] == 2 and s.tried["certified"] == 0
+
+
+#: Per-voice counters: the songs only ever step voice 1's, and the arm steps voice 0's.
+VOICES = """
+play:   LDA sel
+br:     BEQ skip
+arm:    STA cnt
+skip:   INC cnt+1
+        RTS
+cnt:    .byte 0,0
+sel:    .byte 0
+"""
+
+
+def voices(objects):
+    """``(got, labels)`` of :data:`VOICES` synthesized with ``objects`` built from its
+    labels."""
+    img, labels = W.assemble(VOICES, 0x1000)
+    states = [bytes(img)]
+    facts = runfacts.certify(states, labels["play"], [W.IO])
+    objs = objects(labels)
+    got = synth.synth(states, labels["play"], [W.IO], facts, objects=objs, quiet=True)
+    return got, labels
+
+
+def test_arm_storing_another_entry_of_a_stored_object_is_closed():
+    """The counters are one object the songs store into: the run storing voice 0's entry is
+    accepted, and its store is synthetic."""
+    got, labels = voices(lambda lab: [range(lab["cnt"], lab["cnt"] + 2)])
+    s = side(got, labels["br"], labels["arm"])
+    assert s.outcome == "closed"
+    assert got.provenance("accesses", ((labels["arm"], True), labels["cnt"])) == "synthetic"
+
+
+@pytest.mark.parametrize(
+    "objects",
+    [
+        lambda lab: [],
+        lambda lab: [range(lab["cnt"], lab["cnt"] + 1)],
+        lambda lab: [range(lab["cnt"], lab["cnt"] + 1), [lab["cnt"] + 1, lab["sel"]]],
+    ],
+    ids=["none", "unstored-object", "other-object"],
+)
+def test_arm_storing_an_object_no_song_stores_into_stays_open(objects):
+    """Voice 0's counter alone, as an object or with none, is no object the songs store
+    into: the run is refused."""
+    got, labels = voices(objects)
+    s = side(got, labels["br"], labels["arm"])
+    assert s.outcome == "open" and "stores outside the song set's objects" in s.why
+    assert got.runs == ()
+
+
+def test_domain_storable_takes_whole_objects_play_stores_into():
+    """``storable`` holds what play stores and every byte of an object holding one of those,
+    never an object play leaves alone."""
+    img, labels = W.assemble(VOICES, 0x1000)
+    facts = runfacts.certify([bytes(img)], labels["play"], [W.IO])
+    cnt, sel = labels["cnt"], labels["sel"]
+    objs = [range(cnt, cnt + 2), [sel, sel + 1]]
+    dom = synth.domain([bytes(img)], facts, [W.IO], labels["play"], objs)
+    assert dom.storable[cnt] and dom.storable[cnt + 1]
+    assert not dom.storable[sel] and not dom.storable[sel + 1]
+    assert not synth.domain([bytes(img)], facts, [W.IO], labels["play"]).storable[cnt]
 
 
 def test_register_arm_tries_only_the_values_calls_are_entered_with():

@@ -62,6 +62,7 @@ _NO_DATA = ("imm", "impl", "acc", "rel")
 PHASES = ("need", "situations", "candidates", "runs", "certification", "frontier")
 _READS = "reads outside the song set"
 _MISSES = "does not take the side"
+_STORES = "stores outside the song set's objects"
 
 
 class Side(NamedTuple):
@@ -118,8 +119,9 @@ class Synthesized(NamedTuple):
 class Domain(NamedTuple):
     """What a synthetic state may change (:func:`domain`): ``held`` each stored byte's values,
     ``song`` the song data init leaves alone, ``init`` the values of the init-only bytes the
-    states disagree on, ``fixed`` the init-only bytes every state holds alike, and the song
-    set's footprint."""
+    states disagree on, ``fixed`` the init-only bytes every state holds alike, the song
+    set's footprint, and ``storable`` the bytes a synthetic run may store outside the stack
+    page and the volatile ranges."""
 
     stored: frozenset
     held: dict
@@ -130,6 +132,7 @@ class Domain(NamedTuple):
     written: np.ndarray
     reach: dict
     volatile: np.ndarray
+    storable: np.ndarray
 
     def variable(self):
         """The addresses a synthetic state may change, as ascending ranges."""
@@ -200,9 +203,22 @@ def _proof_args(mems, facts, volatile, stored, fixed):
     }
 
 
-def domain(states, facts, volatile, pc):
+def _storable(written, keep, objects):
+    """The mask of the bytes play stores (``written``) and of every object of ``objects``
+    (collections of addresses) holding one it stores outside the stack page and the
+    volatile ranges (``keep`` false)."""
+    out, own = written.copy(), written & keep
+    for o in objects:
+        at = np.fromiter(o, np.int64) & 0xFFFF
+        if at.size and own[at].any():
+            out[at] = True
+    return out
+
+
+def domain(states, facts, volatile, pc, objects=()):
     """The :class:`Domain` of the song set ``states`` (start states, the first the image)
-    whose certified facts of entry ``pc`` are ``facts``."""
+    whose certified facts of entry ``pc`` are ``facts``; ``objects`` the memory objects
+    (collections of addresses) a run may store into where play stores into them."""
     mems = [_mem(s) for s in states]
     loaded, written, code = footprint(facts, mems[0])
     vol = masks.mask(volatile)
@@ -231,7 +247,8 @@ def domain(states, facts, volatile, pc):
     for q, addrs in _sites(facts, False).items():
         reach.setdefault(_base(mems[0], q), set()).update(addrs)
     reach = {k: frozenset(v) for k, v in reach.items()}
-    return Domain(stored, held, song, init, fixed, loaded, written, reach, vol)
+    room = _storable(written, keep, objects)
+    return Domain(stored, held, song, init, fixed, loaded, written, reach, vol, room)
 
 
 def _machine(mem, regs):
@@ -631,8 +648,8 @@ class _Search:
             self.refuse(_READS, bad)
             return False
         stores = ea[(store == 1) & ~stack]
-        if (~(dom.written[stores] | dom.volatile[stores])).any():
-            self.refuse("stores outside the song set")
+        if (~(dom.storable[stores] | dom.volatile[stores])).any():
+            self.refuse(_STORES)
             return False
         return True
 
@@ -867,14 +884,16 @@ def _closed(run):
     return f"{run.source}#{run.call}: {changed}"
 
 
-def synth(states, pc, volatile, facts, *, quiet=False):
+def synth(states, pc, volatile, facts, *, objects=(), quiet=False):
     """The :class:`Synthesized` facts of entry ``pc`` for the frontier of ``facts``, the
     certified facts (:func:`awhbitahl.runfacts.certify`) of the song set ``states`` with
-    ``volatile`` ranges, to a fixpoint: each accepted call's new code gives a new frontier."""
+    ``volatile`` ranges, to a fixpoint: each accepted call's new code gives a new frontier.
+    ``objects`` are the song set's memory objects (collections of addresses): a run may
+    store anywhere in one play stores into."""
     clock = _Clock()
     mems = [_mem(s) for s in states]
     with clock("frontier"):
-        image, dom = mems[0], domain(states, facts, volatile, pc)
+        image, dom = mems[0], domain(states, facts, volatile, pc, objects)
     with clock("situations"):
         sources = [
             _Source(getattr(s, "label", i), m, pc, c["calls"])
