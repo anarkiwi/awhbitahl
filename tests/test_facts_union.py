@@ -1,6 +1,9 @@
 """The one certified facts type (:class:`awhbitahl.facts.Facts`): its queries, the song-set
 union (:func:`awhbitahl.facts.union`) and the synthetic join (:func:`awhbitahl.synth.join`)."""
 
+import dataclasses
+import types
+
 from awhbitahl import facts as F
 from awhbitahl import synth
 
@@ -134,3 +137,32 @@ def test_join_of_song_facts_without_values():
     got = synth.join(bare, SYNTH)
     assert got.cells is None and got.slots is None and got.scratch is None
     assert got.executed == bare.executed | {0x1009}
+
+
+def test_scratch_stays_beside_calls_that_only_store_it():
+    """A byte one side holds scratch stays scratch beside a side that only stores it, and
+    not beside one that loads it before any store."""
+    stores = dataclasses.replace(SYNTH, accesses={(0x1009, True): frozenset({0x22})})
+    loads = dataclasses.replace(SYNTH, accesses={(0x1003, False): frozenset({0x22})})
+    assert F.kept_scratch(SONG, stores) == frozenset({0x22})
+    assert F.kept_scratch(SONG, loads) == frozenset()
+
+
+def test_synthetic_scratch_is_kept_where_another_run_never_loads_it():
+    """The synthetic facts' scratch: a byte one run holds scratch, that another run never
+    takes or only stores, stays scratch; a byte another run loads first does not."""
+    run = types.SimpleNamespace(side=(0x1003, 0x1009), source=0, call=0, changed=())
+    cert = ({"ok": True, "calls": 1},)
+    one = dataclasses.replace(
+        SYNTH,
+        accesses={(0x1009, True): frozenset({0x40, 0x41}), (0x100C, False): frozenset({0x41})},
+        scratch=frozenset({0x40, 0x41}),
+        certificates=cert,
+    )
+    other = dataclasses.replace(
+        SYNTH,
+        accesses={(0x1009, True): frozenset({0x40}), (0x1003, False): frozenset({0x41})},
+        scratch=frozenset(),
+        certificates=cert,
+    )
+    assert synth._facts(0x1000, [run, run], [one, other]).scratch == frozenset({0x40})

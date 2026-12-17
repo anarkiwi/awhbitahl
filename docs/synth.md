@@ -144,8 +144,8 @@ state's digest, the registers). `Synthesized.facts` is their union:
   `calls`.
 - `states`, `state_slots` and `state_bases` are empty, so synthetic facts never reach a
   song's own facts.
-- `cells` and `fetches` are the union of the calls' values; `scratch` the bytes every call
-  holds scratch.
+- `cells` and `fetches` are the union of the calls' values; `scratch` the bytes some call
+  holds scratch that every other call holds scratch too or never loads.
 
 An element is synthetic where these facts hold it and the song facts do not
 (`Synthesized.provenance`).

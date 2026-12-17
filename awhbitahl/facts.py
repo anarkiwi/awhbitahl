@@ -170,10 +170,16 @@ def value_sets(a, b, name):
 
 def kept_scratch(facts, other):
     """The scratch bytes of ``facts`` that stay scratch beside facts ``other``: those
-    ``other`` holds scratch too or never accesses."""
+    ``other`` holds scratch too or never loads."""
     if facts.scratch is None or other.scratch is None:
         return None
-    return frozenset(x for x in facts.scratch if x in other.scratch or not other.touches(x))
+    held, loaded = other.scratch, loads(other)
+    return frozenset(x for x in facts.scratch if x in held or x not in loaded)
+
+
+def loads(facts):
+    """The bytes a data load of ``facts`` takes."""
+    return {a for (_, store), at in facts.accesses.items() if not store for a in at}
 
 
 def _entries(a, b):
