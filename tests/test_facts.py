@@ -9,6 +9,7 @@ import facts_reference as FR
 import helpers as H
 import numpy as np
 import pytest
+from cloudchaymber import masks
 from test_memo import _soup
 
 from awhbitahl import certificate as V
@@ -165,18 +166,10 @@ def test_certify_gives_each_state_its_accesses():
     assert facts.accesses[(play + 6, True)] == {syms["out"]}
     assert facts.states == (facts.accesses,) and facts.assumed == F.ASSUMED
     assert (play, play + 3) in facts.edges
-    assert F.runs(F.song_data(facts, state)) == [[tab, tab + 3]]
+    assert masks.runs(F.song_data(facts, state)) == [(tab, 4)]
     assert all(getattr(facts, n) is None for n in ("cells", "scratch", *F.SLOTS))
     (rec,) = facts.certificates
     assert rec["ok"] and rec["calls"] >= 4 and "cells" not in rec and rec["how"] == "certificate"
-
-
-def test_runs_are_inclusive_and_ascending():
-    """Runs of a mask touching either end of memory are its inclusive spans."""
-    mask = np.zeros(0x10000, bool)
-    mask[[0, 1, 5, 0xFFFF]] = True
-    assert F.runs(mask) == [[0, 1], [5, 5], [0xFFFF, 0xFFFF]]
-    assert not F.runs(np.zeros(0x10000, bool))
 
 
 def test_dependent_input_is_unproven():

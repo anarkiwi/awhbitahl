@@ -2,8 +2,8 @@
 
 Each input is a pickle of ``{"play", "volatile", "states", "facts"}``: ``states`` a list of
 ``(label, memory, stored)`` and ``facts`` the song set's certified facts as a tuple; with
-``"objects"``, the song set's memory objects (lists of addresses) synth may store into, and
-with ``"dispatch"``, darc-cyty's dispatch tables. ``--no-objects`` ignores both.
+``"objects"``, ``"dispatch"`` and ``"tables"``, darc-cyty's synth bounds (``synth_bounds``).
+``--no-objects`` ignores them.
 
     python tools/synth_report.py out/curated/*.pkl --json out/curated/report.json
 """
@@ -24,27 +24,22 @@ from awhbitahl.provenance import State
 
 
 def load(path):
-    """``(states, play, volatile, facts, objects, dispatch)`` of a saved song set."""
+    """``(states, play, volatile, facts, bounds)`` of a saved song set, ``bounds`` synth's
+    ``objects``, ``dispatch`` and ``tables``."""
     rec = pickle.loads(pathlib.Path(path).read_bytes())
     states = [State(label, memory, (), tuple(stored)) for label, memory, stored in rec["states"]]
-    objects, dispatch = tuple(rec.get("objects", ())), tuple(rec.get("dispatch", ()))
-    return states, rec["play"], tuple(rec["volatile"]), Facts(*rec["facts"]), objects, dispatch
+    bounds = {k: tuple(rec.get(k, ())) for k in ("objects", "dispatch", "tables")}
+    return states, rec["play"], tuple(rec["volatile"]), Facts(*rec["facts"]), bounds
 
 
 def measure(path, objects=True):
     """The report of one saved song set, with its frontier before and after and the time;
-    ``objects`` passes its memory objects and dispatch tables to synth."""
-    states, play, volatile, facts, objs, dispatch = load(path)
+    ``objects`` passes its synth bounds to synth."""
+    states, play, volatile, facts, bounds = load(path)
     image = bytes(states[0].memory)
+    dispatch = bounds["dispatch"]
     t = time.monotonic()
-    got = synth.synth(
-        states,
-        play,
-        volatile,
-        facts,
-        objects=objs if objects else (),
-        dispatch=dispatch if objects else (),
-    )
+    got = synth.synth(states, play, volatile, facts, **(bounds if objects else {}))
     took = time.monotonic() - t
     joined = synth.join(facts, got)
     out = synth.report(got)
@@ -61,7 +56,7 @@ def main(argv=None):
     p.add_argument("pickles", nargs="+")
     p.add_argument("--json", help="write every report here")
     p.add_argument(
-        "--no-objects", action="store_true", help="pass synth no memory objects or dispatch tables"
+        "--no-objects", action="store_true", help="pass synth none of the song set's bounds"
     )
     args = p.parse_args(argv)
     reports = []

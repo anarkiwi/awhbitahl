@@ -10,7 +10,7 @@ facts already cover the rest of every orbit.
 from awhbitahl import runfacts, synth
 
 facts = runfacts.certify([s.memory for s in states], play, volatile)
-got = synth.synth(states, play, volatile, facts, objects=objects, dispatch=dispatch)
+got = synth.synth(states, play, volatile, facts, **cells.synth_bounds(layout))
 got.facts                      # facts.Facts: what the accepted calls give
 got.sides                      # Side(branch, target, outcome, why, tried, time) per frontier side
 got.runs                       # Run(side, source, call, regs, changed, state) per accepted run
@@ -21,13 +21,14 @@ paths = synth.join(facts, got) # the song facts with the synthetic paths
 ```
 
 `states` are the song set's start states (`provenance.State` or whole address-space images),
-the first the image. `facts` are their certified facts. `objects` and `dispatch` come from the
-memory model of the song facts (darc-cyty's `cells.synth_bounds`; see *Objects and dispatch
-tables*); without them synth stays within the bytes the song set itself stores and reads.
+the first the image. `facts` are their certified facts. `objects`, `dispatch` and `tables` come
+from the memory model of the song facts (darc-cyty's `cells.synth_bounds` of a `Layout` of
+them; see *Objects and dispatch tables*); without them synth stays within the bytes the song set
+itself stores and reads.
 
 ## What a synthetic state may change
 
-`synth.domain` sorts each byte by its kind:
+`synthdomain.domain` sorts each byte by its kind:
 
 | Kind | Bytes | Values |
 |---|---|---|
@@ -102,7 +103,8 @@ The candidate's call is run once and checked in this order:
 3. It loads no volatile address.
 4. It loads only where the song set does, or a byte of an object play stores into. An indexed
    or indirect load is checked against the song set's loads that share its mode and base
-   operand, a dispatch table's load against its entries too. Any other load at an instruction
+   operand, a dispatch table's load against its entries too, and a table's load against the
+   song data of its table's extent too. Any other load at an instruction
    the songs execute is checked against that instruction's song loads. A load at new code is
    checked against the song set's whole footprint.
 5. It stores only to bytes of an object play stores into, the stack page or the volatile
@@ -121,6 +123,10 @@ reach those copies, never other memory:
   family of copies' bytes. Where play stores a byte of one, a run may store any byte of it,
   load it, and vary it: its bytes play never stores are `stored` bytes over the union of the
   values its stored bytes hold, and the proof treats them as variable.
+- `tables`: each indexed load's table bytes, `[(pc, addresses)]` (darc-cyty's `cells.tables`,
+  its extent at its stride and phase). A run's load there may read any of them that is song
+  data, an entry the songs never read included: play never stores it, runs it, nor does init
+  or the song set vary it.
 - `dispatch`: each patched `JMP`, `JSR` or branch whose operand bytes stores take from indexed
   loads of tables of one index, `{pc, operands, loads, entries, targets}` (darc-cyty's
   `Layout.dispatch`). Its `targets` the runs never took are frontier sides
@@ -128,8 +134,8 @@ reach those copies, never other memory:
   tables' extents. The search sets the index the tables share (`need`'s related value roots of
   the operand bytes) to the entry giving the target.
 
-Results still shape code only: objects and dispatch tables come from the song facts, and no
-synthetic fact changes them.
+Results still shape code only: objects, dispatch tables and tables come from the song facts,
+and no synthetic fact changes them, the extents, song data or header sizes.
 
 ## Outcomes
 

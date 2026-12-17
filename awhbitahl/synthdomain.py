@@ -1,0 +1,200 @@
+"""What a synthetic state of a song set may change, and where its runs may load and store:
+the song set's footprint, its stored bytes' values and the bounds of its memory model
+(docs/synth.md, *What a synthetic state may change*)."""
+
+import functools
+import operator
+from typing import NamedTuple
+
+import numpy as np
+from cloudchaymber import frontier as FR
+from cloudchaymber import masks
+from cloudchaymber.flow.lattice import ByteSet
+from cloudchaymber.flow.memory import INDEXED
+from cloudchaymber.isa import OPCODES
+
+from awhbitahl import components as C
+from awhbitahl.facts import footprint
+
+__all__ = ["Domain", "base_key", "dispatched", "domain", "memory", "proof_args", "accesses_of"]
+
+
+class Domain(NamedTuple):
+    """What a synthetic state may change (:func:`domain`): ``held`` each stored byte's values,
+    ``song`` the song data init leaves alone, ``init`` the values of the init-only bytes the
+    states disagree on, ``fixed`` the init-only bytes every state holds alike, the song
+    set's footprint, ``storable`` the bytes a synthetic run may store outside the stack
+    page and the volatile ranges, and ``targets`` ``{pc: targets}`` the patched transfers'
+    targets of the dispatch tables."""
+
+    stored: frozenset
+    held: dict
+    song: np.ndarray
+    init: dict
+    fixed: frozenset
+    loaded: np.ndarray
+    written: np.ndarray
+    reach: dict
+    volatile: np.ndarray
+    storable: np.ndarray
+    targets: dict
+
+    def variable(self):
+        """The addresses a synthetic state may change, as ascending ranges."""
+        mask = self.song.copy()
+        mask[sorted(set(self.stored) | set(self.init))] = True
+        return [range(lo, lo + n) for lo, n in masks.runs(mask)]
+
+    def values(self, a, cur, bits):
+        """The values but ``cur`` byte ``a`` may take that differ from it in ``bits`` only."""
+        if a in self.init:
+            pool = self.init[a]
+        elif a in self.held:
+            pool = ByteSet.values(self.held[a])
+        elif self.song[a]:
+            pool = range(256)
+        else:
+            return []
+        keep = ~bits & 0xFF
+        return [v for v in pool if v != cur and (v ^ cur) & keep == 0]
+
+    def holds(self, a, v):
+        """Whether byte ``a`` may take value ``v`` (:meth:`values` with every bit free, and
+        its current value)."""
+        if a in self.init:
+            return v in self.init[a]
+        if a in self.held:
+            return bool(self.held[a] >> v & 1)
+        return bool(self.song[a])
+
+    def kind(self, a):
+        """``stored``, ``init-only``, ``song data`` or ``fixed``."""
+        if a in self.init:
+            return "init-only"
+        if a in self.held:
+            return "stored"
+        return "song data" if self.song[a] else "fixed"
+
+
+def memory(state):
+    """The address space of a start state: a :class:`~awhbitahl.provenance.State` or bytes."""
+    return bytes(getattr(state, "memory", state))[:0x10000]
+
+
+def base_key(image, q):
+    """The key a load at ``q`` shares its song reach under: an indexed or indirect load's
+    index register and base operand, else its instruction."""
+    mode = OPCODES[image[q]][1]
+    if mode in INDEXED or mode in ("indx", "indy"):
+        lo, hi = image[(q + 1) & 0xFFFF], image[(q + 2) & 0xFFFF]
+        return (mode, lo | hi << 8 if mode in ("absx", "absy") else lo)
+    return ("at", q)
+
+
+def accesses_of(facts, store):
+    """``{pc: addresses}`` of the loads (or stores) of ``facts``."""
+    return {q: frozenset(a) for (q, w), a in facts.accesses.items() if w == store}
+
+
+def proof_args(mems, facts, volatile, stored, fixed):
+    """The arguments :func:`cloudchaymber.frontier.unreachable` and ``stored_bits`` share."""
+    return {
+        "stored": stored,
+        "volatile": tuple(volatile),
+        "fetches": {a: tuple(v) for a, v in facts.fetches.items()},
+        "states": mems[1:],
+        "fixed": fixed,
+        "reads": accesses_of(facts, False),
+    }
+
+
+def _storable(written, keep, objects):
+    """The mask of the bytes play stores (``written``) and of every object of ``objects``
+    (collections of addresses) holding one it stores outside the stack page and the
+    volatile ranges (``keep`` false)."""
+    out, own = written.copy(), written & keep
+    for o in objects:
+        at = np.fromiter(o, np.int64) & 0xFFFF
+        if at.size and own[at].any():
+            out[at] = True
+    return out
+
+
+def _mates(written, keep, objects):
+    """``{byte: {stored bytes}}``: each byte play never stores of an object of ``objects``
+    holding bytes it stores (outside the stack page and the volatile ranges, ``keep``
+    false), with those bytes."""
+    own, out = written & keep, {}
+    for o in objects:
+        at = np.unique(np.fromiter(o, np.int64) & 0xFFFF)
+        mine = at[own[at]]
+        if mine.size:
+            for a in at[~own[at] & keep[at]].tolist():
+                out.setdefault(a, set()).update(mine.tolist())
+    return out
+
+
+def dispatched(dispatch):
+    """``(targets, reads)`` of darc-cyty's dispatch tables ``dispatch``: ``{pc: targets}``
+    of each patched transfer, and ``{load pc: (base, entries)}`` of each load its operand
+    takes, its entries within its table's extent."""
+    targets, reads = {}, {}
+    for d in dispatch:
+        targets.setdefault(d["pc"], set()).update(d["targets"])
+        for q, base, _, _ in d["loads"]:
+            reads.setdefault(q, (base, set()))[1].update(d["entries"])
+    return {k: sorted(v) for k, v in targets.items()}, reads
+
+
+def domain(
+    states, facts, volatile, pc, objects=(), dispatch=(), tables=()
+):  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
+    """The :class:`Domain` of the song set ``states`` (start states, the first the image)
+    whose certified facts of entry ``pc`` are ``facts``; ``objects`` the memory objects
+    (collections of addresses) a run may store into where play stores into them, their
+    bytes play never stores variable over the values of those it does; ``dispatch``
+    darc-cyty's dispatch tables; ``tables`` ``[(pc, addresses)]`` each load's table bytes,
+    those of them that are song data loads there may read (docs/synth.md, *Objects and
+    dispatch tables*)."""
+    mems = [memory(s) for s in states]
+    loaded, written, code = footprint(facts, mems[0])
+    vol = masks.mask(volatile)
+    keep = ~vol
+    keep[C.STACK.start : C.STACK.stop] = False
+    at = np.stack([np.frombuffer(m, np.uint8) for m in mems])
+    differ = (at != at[0]).any(axis=0)
+    by_init = set(np.flatnonzero(differ).tolist())
+    for s in states:
+        by_init.update(getattr(s, "stored", None) or ())
+    song = loaded & ~written & ~code & keep
+    song[sorted(by_init)] = False
+    mates = {a: m for a, m in _mates(written, keep, objects).items() if not song[a]}
+    stored = frozenset(np.flatnonzero(written & keep).tolist()) | frozenset(mates)
+    init_only = [a for a in sorted(by_init) if keep[a] and a not in stored and not code[a]]
+    init = {a: tuple(sorted(set(at[:, a].tolist()))) for a in init_only if differ[a]}
+    fixed = frozenset(a for a in init_only if not differ[a])
+    targets, reads = dispatched(dispatch)
+    held = FR.stored_bits(
+        mems[0],
+        facts.executed,
+        facts.edges,
+        [pc],
+        **proof_args(mems, facts, volatile, stored, fixed),
+        writes=accesses_of(facts, True),
+        targets=targets,
+    )
+    for a, mine in mates.items():
+        held[a] = held.get(a, 0) | functools.reduce(operator.or_, (held.get(b, 0) for b in mine))
+    reach = {}
+    for q, addrs in accesses_of(facts, False).items():
+        reach.setdefault(base_key(mems[0], q), set()).update(addrs)
+    for q, (base, entries) in reads.items():
+        reach.setdefault(base_key(mems[0], q), set()).update((base + i) & 0xFFFF for i in entries)
+    free = ~written & ~code & keep
+    free[sorted(by_init)] = False
+    for q, at in tables:
+        at = np.asarray(at, np.int64) & 0xFFFF
+        reach.setdefault(base_key(mems[0], q), set()).update(at[free[at]].tolist())
+    reach = {k: frozenset(v) for k, v in reach.items()}
+    room = _storable(written, keep, objects)
+    return Domain(stored, held, song, init, fixed, loaded, written, reach, vol, room, targets)

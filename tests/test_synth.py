@@ -6,7 +6,7 @@ import progs as W
 import pytest
 
 from awhbitahl import facts as F
-from awhbitahl import runfacts, synth
+from awhbitahl import runfacts, synth, synthdomain
 from awhbitahl.provenance import State
 
 #: A song-data arm: the table's entries never set bit 7, which the store's arm needs.
@@ -181,7 +181,7 @@ def test_domain_kinds(src):
     value but its own for code, any for song data."""
     img, labels = W.assemble(src, 0x1000)
     facts = runfacts.certify([bytes(img)], labels["play"], [W.IO])
-    dom = synth.domain([bytes(img)], facts, [W.IO], labels["play"])
+    dom = synthdomain.domain([bytes(img)], facts, [W.IO], labels["play"])
     assert dom.kind(labels["cur"]) == "stored"
     assert dom.kind(labels["tab"]) == "song data"
     assert dom.kind(labels["play"]) == "fixed"
@@ -301,10 +301,10 @@ def test_domain_storable_takes_whole_objects_play_stores_into():
     facts = runfacts.certify([bytes(img)], labels["play"], [W.IO])
     cnt, sel = labels["cnt"], labels["sel"]
     objs = [range(cnt, cnt + 2), [sel, sel + 1]]
-    dom = synth.domain([bytes(img)], facts, [W.IO], labels["play"], objs)
+    dom = synthdomain.domain([bytes(img)], facts, [W.IO], labels["play"], objs)
     assert dom.storable[cnt] and dom.storable[cnt + 1]
     assert not dom.storable[sel] and not dom.storable[sel + 1]
-    assert not synth.domain([bytes(img)], facts, [W.IO], labels["play"]).storable[cnt]
+    assert not synthdomain.domain([bytes(img)], facts, [W.IO], labels["play"]).storable[cnt]
 
 
 def test_register_arm_tries_only_the_values_calls_are_entered_with():
@@ -324,7 +324,7 @@ def test_init_only_byte_varies_over_the_states_values():
     other[labels["sel"]] = 2
     states = [bytes(img), bytes(other)]
     facts = runfacts.certify(states, labels["play"], [W.IO])
-    dom = synth.domain(states, facts, [W.IO], labels["play"])
+    dom = synthdomain.domain(states, facts, [W.IO], labels["play"])
     assert dom.kind(labels["sel"]) == "init-only"
     assert dom.values(labels["sel"], 1, 0xFF) == [2]
     assert dom.holds(labels["sel"], 1) and dom.holds(labels["sel"], 2)
@@ -513,9 +513,38 @@ def test_domain_varies_an_unstored_byte_of_a_stored_object_over_its_mates():
     img, lab = W.assemble(DISPATCH, 0x1000)
     facts = runfacts.certify([bytes(img)], lab["play"], [W.IO])
     cnt = lab["cnt"]
-    dom = synth.domain([bytes(img)], facts, [W.IO], lab["play"], [range(cnt, cnt + 2)])
+    dom = synthdomain.domain([bytes(img)], facts, [W.IO], lab["play"], [range(cnt, cnt + 2)])
     assert cnt + 1 in dom.stored and dom.kind(cnt + 1) == "stored"
     assert dom.held[cnt + 1] & dom.held[cnt] == dom.held[cnt]
     assert dom.targets == {}
-    plain = synth.domain([bytes(img)], facts, [W.IO], lab["play"])
+    plain = synthdomain.domain([bytes(img)], facts, [W.IO], lab["play"])
     assert cnt + 1 not in plain.stored
+
+
+#: A table the song reads one entry of, which play stores back as it is.
+UNREAD_ENTRY = """
+play:   LDX sel
+rd:     LDA tab,X
+br:     BEQ arm
+        STA tab+1
+        RTS
+arm:    INC out
+        RTS
+sel:    .byte 1
+out:    .byte 0
+tab:    .byte 0,5,6,7
+"""
+
+
+def test_a_table_s_bytes_play_stores_or_runs_are_not_its_song_data():
+    """Of a load's table bytes only song data widen its reach, an instruction byte stays
+    outside; the byte the song reads stays in."""
+    img, lab = W.assemble(UNREAD_ENTRY, 0x1000)
+    facts = runfacts.certify([bytes(img)], lab["play"], [W.IO])
+    given = [(lab["rd"], [lab["play"], *range(lab["tab"], lab["tab"] + 4)])]
+    dom = synthdomain.domain([bytes(img)], facts, [W.IO], lab["play"], tables=given)
+    reach = dom.reach[synthdomain.base_key(bytes(img), lab["rd"])]
+    assert {lab["tab"], lab["tab"] + 1, lab["tab"] + 3} <= reach
+    assert lab["play"] not in reach
+    plain = synthdomain.domain([bytes(img)], facts, [W.IO], lab["play"])
+    assert plain.reach[synthdomain.base_key(bytes(img), lab["rd"])] == {lab["tab"] + 1}

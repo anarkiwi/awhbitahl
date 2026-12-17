@@ -19,7 +19,7 @@ facts.states               # per state, in order, its own accesses
 facts.cells                # {addr: tuple of values} of the self-modified bytes, or None
 facts.scratch              # frozenset of the bytes dead at entry
 facts.slots, facts.bases   # {(pc, store, i): frozenset}, and per state state_slots, state_bases
-F.runs(F.song_data(facts, state0))   # [[lo, hi]] of the bytes read, never written or run
+masks.runs(F.song_data(facts, state0))  # [(lo, n)] of the bytes read, never written or run
 ```
 
 ## Certificate

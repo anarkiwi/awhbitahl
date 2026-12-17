@@ -6,6 +6,7 @@ import dataclasses
 
 import dejennings as dj
 import numpy as np
+from cloudchaymber import masks
 from cloudchaymber.vsa.resolve import split_table
 
 from awhbitahl.coverage._core import EXEC, READ, WRITE
@@ -16,15 +17,6 @@ __all__ = ["Listing", "descended", "oracle"]
 #: The ``$01`` value every entry is taken with: all RAM, as the coverage CPU sees memory.
 ALL_RAM = 0x30
 _JSR = 0x20
-
-
-def _runs(cells):
-    """The ``[lo, hi)`` runs of the addresses ``cells``."""
-    cells = np.unique(np.asarray(cells, np.int64))
-    if not cells.size:
-        return []
-    cut = np.flatnonzero(np.diff(cells) != 1) + 1
-    return [(int(r[0]), int(r[-1]) + 1) for r in np.split(cells, cut)]
 
 
 def oracle(cov):
@@ -58,7 +50,7 @@ def descended(mem, entries, cov=None, ranges=(), resolve=False, tables=(), names
     for t in tables:
         words, cells = split_table(m, *t)
         roots.update({w: "table" for w in words.tolist() if w not in roots})
-        extents += [dj.Extent(lo, hi) for lo, hi in _runs(cells)]
+        extents += [dj.Extent(lo, lo + n) for lo, n in masks.runs(masks.mask(at=cells))]
     image = m
     if ranges:
         image = dj.Image(mem=m)

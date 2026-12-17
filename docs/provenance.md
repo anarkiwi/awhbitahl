@@ -97,17 +97,3 @@ address. A tag is one of:
 
 A read through a pointer whose two bytes are a word's, or a chain on it, is keyed by that
 word and the offset from the value it held.
-
-## Comparing implementations
-
-`tools/provenance_compare.py` compares `provenance` with another module that has the same
-`run`, `states` and `Run`, by default `deity_informant.initruns`. It compares the runs, start
-states, I/O, stored addresses and byte tags, and prints one JSON line per case.
-
-```bash
-python tools/provenance_compare.py --cases                     # the test programs
-python tools/provenance_compare.py T.sid... --images DIR --volatile D000-E000
-```
-
-For a SID it runs every song. The image is `DIR/<stem>.bin` if given, else the payload over
-zeros. Both implementations raising counts as equal. The tool exits 1 if any case differs.
