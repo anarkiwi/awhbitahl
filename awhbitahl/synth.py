@@ -20,7 +20,7 @@ from tqdm import tqdm
 from awhbitahl import components as C
 from awhbitahl import facts as F
 from awhbitahl import runfacts as R
-from awhbitahl.facts import MAX_CYCLES, Facts, footprint, kept_scratch, loads, merge
+from awhbitahl.facts import MAX_CYCLES, Facts, footprint, kept_scratch, merge
 from awhbitahl.native import REG, Learner, mpu_of
 
 __all__ = [
@@ -855,7 +855,7 @@ def _scratch(synthetic):
     or never loads (:func:`~awhbitahl.facts.kept_scratch`)."""
     out = frozenset().union(*(f.scratch for f in synthetic))
     for f in synthetic:
-        loaded = loads(f)
+        loaded = F.loads(f)
         out = frozenset(a for a in out if a in f.scratch or a not in loaded)
     return out
 
