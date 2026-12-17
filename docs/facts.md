@@ -198,7 +198,7 @@ entries proven apart.
   byte one side bounds stays where the other never reads it: no data access takes it and,
   for `fetches`, no executed instruction may hold it. Otherwise the byte has no bound.
 - `scratch` (`kept_scratch`): a byte stays scratch where the other side holds it scratch too
-  or never accesses it.
+  or never loads it.
 - `entry` and `driver` are joined register by register.
 - A field None on either side is None.
 

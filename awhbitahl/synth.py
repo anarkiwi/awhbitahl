@@ -814,12 +814,11 @@ def _facts(pc, runs, synthetic):
     """The :class:`~awhbitahl.facts.Facts` union of the synthetic states' facts, with
     no per-state facts and a record per run naming its state."""
     acc, slots, bases, cells, fetches = {}, {}, {}, {}, {}
-    executed, edges, scratch, records = set(), set(), None, []
+    executed, edges, records = set(), set(), []
     for run, f in zip(runs, synthetic):
         acc, slots, bases = merge(acc, f.accesses), merge(slots, f.slots), merge(bases, f.bases)
         executed |= f.executed
         edges |= f.edges
-        scratch = f.scratch if scratch is None else scratch & f.scratch
         for into, got in ((cells, f.cells), (fetches, f.fetches)):
             for a, v in got.items():
                 into[a] = tuple(sorted(set(into.get(a, ())) | set(v)))
@@ -846,9 +845,18 @@ def _facts(pc, runs, synthetic):
         state_slots=(),
         state_bases=(),
         cells=cells,
-        scratch=frozenset(scratch or ()),
+        scratch=_scratch(synthetic),
         fetches=fetches,
     )
+
+
+def _scratch(synthetic):
+    """The bytes some call of ``synthetic`` holds scratch that each call holds scratch too
+    or never loads (:func:`~awhbitahl.facts.kept_scratch`)."""
+    out = Facts(scratch=frozenset().union(*(f.scratch for f in synthetic)))
+    for f in synthetic:
+        out = Facts(scratch=kept_scratch(out, f))
+    return out.scratch
 
 
 def _closed(run):
