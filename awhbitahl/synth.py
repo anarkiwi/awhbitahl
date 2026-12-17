@@ -853,11 +853,10 @@ def _facts(pc, runs, synthetic):
 def _scratch(synthetic):
     """The bytes some call of ``synthetic`` holds scratch that each call holds scratch too
     or never loads (:func:`~awhbitahl.facts.kept_scratch`)."""
-    out = frozenset().union(*(f.scratch for f in synthetic))
+    out = Facts(scratch=frozenset().union(*(f.scratch for f in synthetic)))
     for f in synthetic:
-        loaded = F.loads(f)
-        out = frozenset(a for a in out if a in f.scratch or a not in loaded)
-    return out
+        out = Facts(scratch=kept_scratch(out, f))
+    return out.scratch
 
 
 def _closed(run):
