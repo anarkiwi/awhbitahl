@@ -150,6 +150,15 @@ class Domain(NamedTuple):
         keep = ~bits & 0xFF
         return [v for v in pool if v != cur and (v ^ cur) & keep == 0]
 
+    def holds(self, a, v):
+        """Whether byte ``a`` may take value ``v`` (:meth:`values` with every bit free, and
+        its current value)."""
+        if a in self.init:
+            return v in self.init[a]
+        if a in self.held:
+            return bool(self.held[a] >> v & 1)
+        return bool(self.song[a])
+
     def kind(self, a):
         """``stored``, ``init-only``, ``song data`` or ``fixed``."""
         if a in self.init:
@@ -298,6 +307,7 @@ class _Source:
         n = self.census.classes
         _, log, counts = self.m.class_accesses(self.census, pc, 0, MAX_CYCLES, n)
         self.log = log.astype(np.int64)
+        self.pcs = self.log >> 17
         self.starts, self.ends, self.owner = _paged(self.log, n, counts)
         self.traced = None
 
@@ -309,15 +319,19 @@ class _Source:
         """The classes whose call makes a data access at one of ``pcs``, or with none given,
         executes ``branch``."""
         if pcs:
-            return np.unique(self.owner[np.isin(self.log >> 17, sorted(pcs))]).tolist()
+            return np.unique(self.owner[np.isin(self.pcs, sorted(pcs))]).tolist()
         if self.traced is None:
-            self.traced = {}
+            ran = []
             for cls in range(self.census.classes):
                 self.m.restore(self.census, cls)
-                trace, _ = self.m.run_to_rts_accesses(self.pc, 0, MAX_CYCLES)
-                for b in np.unique(np.asarray(trace.pc, np.int64)).tolist():
-                    self.traced.setdefault(b, []).append(cls)
-        return self.traced.get(branch, [])
+                ran.append(np.asarray(self.m.run_to_rts_traced(self.pc, 0, MAX_CYCLES).pc))
+            sizes = [len(r) for r in ran]
+            self.traced = (
+                np.concatenate(ran) if ran else np.zeros(0, np.uint16),
+                np.repeat(np.arange(len(ran), dtype=np.int64), sizes),
+            )
+        pcs, owner = self.traced
+        return np.unique(owner[pcs == branch]).tolist()
 
     def _entry(self, cls):
         """The machine's memory and ``(x, y, p)`` restored to class ``cls``'s entry."""
@@ -490,7 +504,7 @@ class _Search:
         here, pairs = self._loc(root, log), self.ctx.bases.get(root.pc, ())
         wrap = 0xFF if OPCODES[self.ctx.image[root.pc]][1] in ("zpx", "zpy") else 0xFFFF
         now = {b for b, i in pairs if (b + i) & wrap == here}
-        out = []
+        out, writers = [], {}
         for ar in (r for r in self.need.roots if "address" in r.uses):
             at = self._entry(self._loc(ar, log), log)
             if at is None:
@@ -500,7 +514,9 @@ class _Search:
                 entry = (b + i) & wrap
                 if b not in now or entry == here or not self._may(at, cur, i, regs):
                     continue
-                if _writer(log, entry) is not None:
+                if entry not in writers:
+                    writers[entry] = _writer(log, entry)
+                if writers[entry] is not None:
                     continue
                 index = () if i == cur else ((at, 0xFF, i),)
                 held = int(mem[entry])
@@ -509,7 +525,7 @@ class _Search:
                     continue
                 for m, bits in self.need.cubes:
                     v = held & ~m | bits
-                    if v in self.ctx.dom.values(entry, held, m):
+                    if v != held and self.ctx.dom.holds(entry, v):
                         out.append(index + ((entry, m, v),))
         return [c for c in out if c]
 
@@ -527,7 +543,7 @@ class _Search:
             return True
         if at >= REG:
             return any(c[0][2] == v for c in self._reg(at, regs, lambda x: x == v))
-        return v in self.ctx.dom.values(at, cur, 0xFF)
+        return self.ctx.dom.holds(at, v)
 
     def _loc(self, root, log):
         """The entry location a value root holds in this situation, None for a stack item."""
@@ -862,20 +878,23 @@ def synth(states, pc, volatile, facts, *, quiet=False):
             bases.setdefault(q, set()).update(pairs)
     ctx = _Context(image, pc, tuple(volatile), dom, {}, dom.variable(), bases)
     done, runs, synthetic, taints, searches, rounds = {}, [], [], {}, {}, 0
+    held, held_for = dom.held, 0
     while True:
         rounds += 1
         with clock("frontier"):
             joined = join(facts, _facts(pc, runs, synthetic))
             executed, edges, fetches = joined.executed, joined.edges, joined.fetches
             args = _proof_args(mems, joined, volatile, dom.stored, dom.fixed)
-            held = dom.held
-            if synthetic:
+            if len(synthetic) != held_for:
                 held = FR.stored_bits(
-                    image, executed, edges, [pc], **args, writes=_sites(joined, True)
+                    image, executed, edges, [pc], **args, writes=_sites(joined, True), start=held
                 )
-            proof = FR.unreachable(image, executed, edges, [pc], held=held, **args)
+                held_for = len(synthetic)
             sides = FR.frontier(image, executed, edges, fetches)
-        todo = [f for f in sides if f[:2] not in done or done[f[:2]].outcome in OUTCOMES[2:]]
+            todo = [f for f in sides if f[:2] not in done or done[f[:2]].outcome in OUTCOMES[2:]]
+            proof = FR.unreachable(
+                image, executed, edges, [pc], held=held, **args, only={f[:2] for f in todo}
+            )
         added = 0
         sides_bar = tqdm(todo, desc=f"synth round {rounds}", unit="side", disable=quiet)
         for f in sides_bar:

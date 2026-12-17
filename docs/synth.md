@@ -125,7 +125,10 @@ or `open`.
 ## Fixpoint
 
 After each round, the frontier, `stored_bits` and the unreachability proof are recomputed over
-`join` of the song facts and the synthetic ones so far. Accepted states
+`join` of the song facts and the synthetic ones so far; `stored_bits` only when a round
+accepted a run, starting from its last result (`start`), since added code only adds stores;
+the proof only of the sides still tried (`only`).
+The domain's bounds are that first result. Accepted states
 become situations. Sides still `unread` or `open` are tried again from the new situations
 only. The rounds end when one accepts nothing.
 
