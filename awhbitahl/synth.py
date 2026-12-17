@@ -4,6 +4,8 @@ Every frontier side ends closed, unreachable, needing a byte no state reads, or 
 (docs/synth.md)."""
 
 import dataclasses
+import functools
+import operator
 import time
 from contextlib import contextmanager
 from typing import NamedTuple
@@ -120,8 +122,9 @@ class Domain(NamedTuple):
     """What a synthetic state may change (:func:`domain`): ``held`` each stored byte's values,
     ``song`` the song data init leaves alone, ``init`` the values of the init-only bytes the
     states disagree on, ``fixed`` the init-only bytes every state holds alike, the song
-    set's footprint, and ``storable`` the bytes a synthetic run may store outside the stack
-    page and the volatile ranges."""
+    set's footprint, ``storable`` the bytes a synthetic run may store outside the stack
+    page and the volatile ranges, and ``targets`` ``{pc: targets}`` the patched transfers'
+    targets of the dispatch tables."""
 
     stored: frozenset
     held: dict
@@ -133,6 +136,7 @@ class Domain(NamedTuple):
     reach: dict
     volatile: np.ndarray
     storable: np.ndarray
+    targets: dict
 
     def variable(self):
         """The addresses a synthetic state may change, as ascending ranges."""
@@ -215,24 +219,56 @@ def _storable(written, keep, objects):
     return out
 
 
-def domain(states, facts, volatile, pc, objects=()):
+def _mates(written, keep, objects):
+    """``{byte: {stored bytes}}``: each byte play never stores of an object of ``objects``
+    holding bytes it stores (outside the stack page and the volatile ranges, ``keep``
+    false), with those bytes."""
+    own, out = written & keep, {}
+    for o in objects:
+        at = np.unique(np.fromiter(o, np.int64) & 0xFFFF)
+        mine = at[own[at]]
+        if mine.size:
+            for a in at[~own[at] & keep[at]].tolist():
+                out.setdefault(a, set()).update(mine.tolist())
+    return out
+
+
+def _dispatched(dispatch):
+    """``(targets, reads)`` of darc-cyty's dispatch tables ``dispatch``: ``{pc: targets}``
+    of each patched transfer, and ``{load pc: (base, entries)}`` of each load its operand
+    takes, its entries within its table's extent."""
+    targets, reads = {}, {}
+    for d in dispatch:
+        targets.setdefault(d["pc"], set()).update(d["targets"])
+        for q, base, _, _ in d["loads"]:
+            reads.setdefault(q, (base, set()))[1].update(d["entries"])
+    return {k: sorted(v) for k, v in targets.items()}, reads
+
+
+def domain(states, facts, volatile, pc, objects=(), dispatch=()):
     """The :class:`Domain` of the song set ``states`` (start states, the first the image)
     whose certified facts of entry ``pc`` are ``facts``; ``objects`` the memory objects
-    (collections of addresses) a run may store into where play stores into them."""
+    (collections of addresses) a run may store into where play stores into them, their
+    bytes play never stores variable over the values of those it does; ``dispatch``
+    darc-cyty's dispatch tables (docs/synth.md, *Objects and dispatch tables*)."""
     mems = [_mem(s) for s in states]
     loaded, written, code = footprint(facts, mems[0])
     vol = masks.mask(volatile)
     keep = ~vol
     keep[C.STACK.start : C.STACK.stop] = False
-    stored = frozenset(np.flatnonzero(written & keep).tolist())
     at = np.stack([np.frombuffer(m, np.uint8) for m in mems])
     differ = (at != at[0]).any(axis=0)
     by_init = set(np.flatnonzero(differ).tolist())
     for s in states:
         by_init.update(getattr(s, "stored", None) or ())
+    song = loaded & ~written & ~code & keep
+    song[sorted(by_init)] = False
+    mates = {a: m for a, m in _mates(written, keep, objects).items() if not song[a]}
+    stored = frozenset(np.flatnonzero(written & keep).tolist()) | frozenset(mates)
     init_only = [a for a in sorted(by_init) if keep[a] and a not in stored and not code[a]]
     init = {a: tuple(sorted(set(at[:, a].tolist()))) for a in init_only if differ[a]}
     fixed = frozenset(a for a in init_only if not differ[a])
+    targets, reads = _dispatched(dispatch)
     held = FR.stored_bits(
         mems[0],
         facts.executed,
@@ -240,15 +276,18 @@ def domain(states, facts, volatile, pc, objects=()):
         [pc],
         **_proof_args(mems, facts, volatile, stored, fixed),
         writes=_sites(facts, True),
+        targets=targets,
     )
-    song = loaded & ~written & ~code & keep
-    song[sorted(by_init)] = False
+    for a, mine in mates.items():
+        held[a] = held.get(a, 0) | functools.reduce(operator.or_, (held.get(b, 0) for b in mine))
     reach = {}
     for q, addrs in _sites(facts, False).items():
         reach.setdefault(_base(mems[0], q), set()).update(addrs)
+    for q, (base, entries) in reads.items():
+        reach.setdefault(_base(mems[0], q), set()).update((base + i) & 0xFFFF for i in entries)
     reach = {k: frozenset(v) for k, v in reach.items()}
     room = _storable(written, keep, objects)
-    return Domain(stored, held, song, init, fixed, loaded, written, reach, vol, room)
+    return Domain(stored, held, song, init, fixed, loaded, written, reach, vol, room, targets)
 
 
 def _machine(mem, regs):
@@ -515,6 +554,8 @@ class _Search:
         address root, with the entry it reaches set to a cube of the cover where it is not
         in it already: one change per song-read entry, address root and cube."""
         values = [r for r in self.need.roots if "value" in r.uses]
+        if len(values) > 1 and self.need.relation is not None:
+            return self._indexed_alike(mem, regs, log, values)
         if len(values) != 1 or values[0].kind != "load" or not self.need.cubes:
             return []
         root = values[0]
@@ -545,6 +586,41 @@ class _Search:
                     if v != held and self.ctx.dom.holds(entry, v):
                         out.append(index + ((entry, m, v),))
         return [c for c in out if c]
+
+    def _indexed_alike(self, mem, regs, log, values):
+        """For load roots of one index (a dispatch table's low and high bytes), each index
+        the song set reads every one's table at, set at an address root, where the entries
+        it reaches are in the relation's cover; the entries are never changed."""
+        tables = []
+        for root in values:
+            here = self._loc(root, log) if root.kind == "load" else None
+            if here is None:
+                return []
+            pairs = self.ctx.bases.get(root.pc, ())
+            wrap = 0xFF if OPCODES[self.ctx.image[root.pc]][1] in ("zpx", "zpy") else 0xFFFF
+            now = {b for b, i in pairs if (b + i) & wrap == here}
+            if len(now) != 1:
+                return []
+            (b,) = now
+            tables.append((b, wrap, {i for c, i in pairs if c == b}))
+        common = set.intersection(*(ix for _, _, ix in tables))
+        out = []
+        for ar in (r for r in self.need.roots if "address" in r.uses):
+            at = self._entry(self._loc(ar, log), log)
+            if at is None:
+                continue
+            cur = int(_value(mem, regs, at))
+            for i in sorted(common):
+                if i == cur or not self._may(at, cur, i, regs):
+                    continue
+                entries = [(b + i) & wrap for b, wrap, _ in tables]
+                if any(_writer(log, e) is not None for e in entries):
+                    continue
+                vals = [int(mem[e]) for e in entries]
+                cover = self.need.relation.get(tuple(vals[1:]), ())
+                if any(vals[0] & m == bits for m, bits in cover):
+                    out.append(((at, 0xFF, i),))
+        return out
 
     @staticmethod
     def _entry(loc, log):
@@ -641,6 +717,8 @@ class _Search:
             return False
         bad = set()
         for q, a in set(zip(at[loads].tolist(), ea[loads].tolist())):
+            if dom.storable[a]:
+                continue
             reach = dom.reach.get(_base(image, q))
             if a not in reach if reach is not None else not (dom.loaded[a] or dom.written[a]):
                 bad.add(a)
@@ -884,16 +962,18 @@ def _closed(run):
     return f"{run.source}#{run.call}: {changed}"
 
 
-def synth(states, pc, volatile, facts, *, objects=(), quiet=False):
+def synth(states, pc, volatile, facts, *, objects=(), dispatch=(), quiet=False):
     """The :class:`Synthesized` facts of entry ``pc`` for the frontier of ``facts``, the
     certified facts (:func:`awhbitahl.runfacts.certify`) of the song set ``states`` with
     ``volatile`` ranges, to a fixpoint: each accepted call's new code gives a new frontier.
     ``objects`` are the song set's memory objects (collections of addresses): a run may
-    store anywhere in one play stores into."""
+    store anywhere in one play stores into; ``dispatch`` darc-cyty's dispatch tables give
+    the patched transfers' targets, the entries a run may read (docs/synth.md, *Objects and
+    dispatch tables*)."""
     clock = _Clock()
     mems = [_mem(s) for s in states]
     with clock("frontier"):
-        image, dom = mems[0], domain(states, facts, volatile, pc, objects)
+        image, dom = mems[0], domain(states, facts, volatile, pc, objects, dispatch)
     with clock("situations"):
         sources = [
             _Source(getattr(s, "label", i), m, pc, c["calls"])
@@ -903,6 +983,8 @@ def synth(states, pc, volatile, facts, *, objects=(), quiet=False):
     for (q, store, _), pairs in facts.bases.items():
         if not store:
             bases.setdefault(q, set()).update(pairs)
+    for q, (base, entries) in _dispatched(dispatch)[1].items():
+        bases.setdefault(q, set()).update((base, i) for i in entries)
     ctx = _Context(image, pc, tuple(volatile), dom, {}, dom.variable(), bases)
     done, runs, synthetic, taints, searches, rounds = {}, [], [], {}, {}, 0
     held, held_for = dom.held, 0
@@ -914,13 +996,27 @@ def synth(states, pc, volatile, facts, *, objects=(), quiet=False):
             args = _proof_args(mems, joined, volatile, dom.stored, dom.fixed)
             if len(synthetic) != held_for:
                 held = FR.stored_bits(
-                    image, executed, edges, [pc], **args, writes=_sites(joined, True), start=held
+                    image,
+                    executed,
+                    edges,
+                    [pc],
+                    **args,
+                    writes=_sites(joined, True),
+                    start=held,
+                    targets=dom.targets,
                 )
                 held_for = len(synthetic)
-            sides = FR.frontier(image, executed, edges, fetches)
+            sides = FR.frontier(image, executed, edges, fetches, dom.targets)
             todo = [f for f in sides if f[:2] not in done or done[f[:2]].outcome in OUTCOMES[2:]]
             proof = FR.unreachable(
-                image, executed, edges, [pc], held=held, **args, only={f[:2] for f in todo}
+                image,
+                executed,
+                edges,
+                [pc],
+                held=held,
+                **args,
+                only={f[:2] for f in todo},
+                targets=dom.targets,
             )
         added = 0
         sides_bar = tqdm(todo, desc=f"synth round {rounds}", unit="side", disable=quiet)

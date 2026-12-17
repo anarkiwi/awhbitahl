@@ -2,8 +2,8 @@
 
 Each input is a pickle of ``{"play", "volatile", "states", "facts"}``: ``states`` a list of
 ``(label, memory, stored)`` and ``facts`` the song set's certified facts as a tuple; with
-``"objects"``, the song set's memory objects (lists of addresses) synth may store into.
-``--no-objects`` ignores them.
+``"objects"``, the song set's memory objects (lists of addresses) synth may store into, and
+with ``"dispatch"``, darc-cyty's dispatch tables. ``--no-objects`` ignores both.
 
     python tools/synth_report.py out/curated/*.pkl --json out/curated/report.json
 """
@@ -24,26 +24,34 @@ from awhbitahl.provenance import State
 
 
 def load(path):
-    """``(states, play, volatile, facts, objects)`` of a saved song set."""
+    """``(states, play, volatile, facts, objects, dispatch)`` of a saved song set."""
     rec = pickle.loads(pathlib.Path(path).read_bytes())
     states = [State(label, memory, (), tuple(stored)) for label, memory, stored in rec["states"]]
-    objects = tuple(rec.get("objects", ()))
-    return states, rec["play"], tuple(rec["volatile"]), Facts(*rec["facts"]), objects
+    objects, dispatch = tuple(rec.get("objects", ())), tuple(rec.get("dispatch", ()))
+    return states, rec["play"], tuple(rec["volatile"]), Facts(*rec["facts"]), objects, dispatch
 
 
 def measure(path, objects=True):
     """The report of one saved song set, with its frontier before and after and the time;
-    ``objects`` passes its memory objects to synth."""
-    states, play, volatile, facts, objs = load(path)
+    ``objects`` passes its memory objects and dispatch tables to synth."""
+    states, play, volatile, facts, objs, dispatch = load(path)
     image = bytes(states[0].memory)
     t = time.monotonic()
-    got = synth.synth(states, play, volatile, facts, objects=objs if objects else ())
+    got = synth.synth(
+        states,
+        play,
+        volatile,
+        facts,
+        objects=objs if objects else (),
+        dispatch=dispatch if objects else (),
+    )
     took = time.monotonic() - t
     joined = synth.join(facts, got)
     out = synth.report(got)
     out["name"] = pathlib.Path(path).stem
-    out["before"] = len(FR.frontier(image, facts.executed, facts.edges, facts.fetches))
-    out["after"] = len(FR.frontier(image, joined.executed, joined.edges, joined.fetches))
+    targets = {d["pc"]: d["targets"] for d in dispatch} if objects else None
+    out["before"] = len(FR.frontier(image, facts.executed, facts.edges, facts.fetches, targets))
+    out["after"] = len(FR.frontier(image, joined.executed, joined.edges, joined.fetches, targets))
     out["seconds"] = round(took, 2)
     return out
 
@@ -52,7 +60,9 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("pickles", nargs="+")
     p.add_argument("--json", help="write every report here")
-    p.add_argument("--no-objects", action="store_true", help="pass synth no memory objects")
+    p.add_argument(
+        "--no-objects", action="store_true", help="pass synth no memory objects or dispatch tables"
+    )
     args = p.parse_args(argv)
     reports = []
     for path in tqdm(args.pickles, desc="song sets", unit="set"):
