@@ -6,7 +6,8 @@ import progs as W
 import pytest
 
 from awhbitahl import facts as F
-from awhbitahl import runfacts, synth
+from awhbitahl import runfacts, synth, synthdomain
+from awhbitahl.provenance import State
 
 #: A song-data arm: the table's entries never set bit 7, which the store's arm needs.
 SONG_DATA = """
@@ -180,7 +181,7 @@ def test_domain_kinds(src):
     value but its own for code, any for song data."""
     img, labels = W.assemble(src, 0x1000)
     facts = runfacts.certify([bytes(img)], labels["play"], [W.IO])
-    dom = synth.domain([bytes(img)], facts, [W.IO], labels["play"])
+    dom = synthdomain.domain([bytes(img)], facts, [W.IO], labels["play"])
     assert dom.kind(labels["cur"]) == "stored"
     assert dom.kind(labels["tab"]) == "song data"
     assert dom.kind(labels["play"]) == "fixed"
@@ -239,8 +240,71 @@ def test_arm_storing_an_unstored_byte_stays_open():
     its reason counts the refusals."""
     got, labels = synthesized(STORES)
     s = side(got, labels["br"], labels["arm"])
-    assert s.outcome == "open" and "stores outside the song set" in s.why
+    assert s.outcome == "open" and "stores outside the song set's objects" in s.why
     assert s.tried["situations"] == 2 and s.tried["certified"] == 0
+
+
+#: Per-voice counters: the songs only ever step voice 1's, and the arm steps voice 0's.
+VOICES = """
+play:   LDA sel
+br:     BEQ skip
+arm:    STA cnt
+skip:   INC cnt+1
+        RTS
+cnt:    .byte 0,0
+sel:    .byte 0
+"""
+
+
+def voices(objects):
+    """``(got, labels)`` of :data:`VOICES` synthesized with ``objects`` built from its
+    labels."""
+    img, labels = W.assemble(VOICES, 0x1000)
+    states = [bytes(img)]
+    facts = runfacts.certify(states, labels["play"], [W.IO])
+    objs = objects(labels)
+    got = synth.synth(states, labels["play"], [W.IO], facts, objects=objs, quiet=True)
+    return got, labels
+
+
+def test_arm_storing_another_entry_of_a_stored_object_is_closed():
+    """The counters are one object the songs store into: the run storing voice 0's entry is
+    accepted, and its store is synthetic."""
+    got, labels = voices(lambda lab: [range(lab["cnt"], lab["cnt"] + 2)])
+    s = side(got, labels["br"], labels["arm"])
+    assert s.outcome == "closed"
+    assert got.provenance("accesses", ((labels["arm"], True), labels["cnt"])) == "synthetic"
+
+
+@pytest.mark.parametrize(
+    "objects",
+    [
+        lambda lab: [],
+        lambda lab: [range(lab["cnt"], lab["cnt"] + 1)],
+        lambda lab: [range(lab["cnt"], lab["cnt"] + 1), [lab["cnt"] + 1, lab["sel"]]],
+    ],
+    ids=["none", "unstored-object", "other-object"],
+)
+def test_arm_storing_an_object_no_song_stores_into_stays_open(objects):
+    """Voice 0's counter alone, as an object or with none, is no object the songs store
+    into: the run is refused."""
+    got, labels = voices(objects)
+    s = side(got, labels["br"], labels["arm"])
+    assert s.outcome == "open" and "stores outside the song set's objects" in s.why
+    assert got.runs == ()
+
+
+def test_domain_storable_takes_whole_objects_play_stores_into():
+    """``storable`` holds what play stores and every byte of an object holding one of those,
+    never an object play leaves alone."""
+    img, labels = W.assemble(VOICES, 0x1000)
+    facts = runfacts.certify([bytes(img)], labels["play"], [W.IO])
+    cnt, sel = labels["cnt"], labels["sel"]
+    objs = [range(cnt, cnt + 2), [sel, sel + 1]]
+    dom = synthdomain.domain([bytes(img)], facts, [W.IO], labels["play"], objs)
+    assert dom.storable[cnt] and dom.storable[cnt + 1]
+    assert not dom.storable[sel] and not dom.storable[sel + 1]
+    assert not synthdomain.domain([bytes(img)], facts, [W.IO], labels["play"]).storable[cnt]
 
 
 def test_register_arm_tries_only_the_values_calls_are_entered_with():
@@ -260,7 +324,7 @@ def test_init_only_byte_varies_over_the_states_values():
     other[labels["sel"]] = 2
     states = [bytes(img), bytes(other)]
     facts = runfacts.certify(states, labels["play"], [W.IO])
-    dom = synth.domain(states, facts, [W.IO], labels["play"])
+    dom = synthdomain.domain(states, facts, [W.IO], labels["play"])
     assert dom.kind(labels["sel"]) == "init-only"
     assert dom.values(labels["sel"], 1, 0xFF) == [2]
     assert dom.holds(labels["sel"], 1) and dom.holds(labels["sel"], 2)
@@ -358,3 +422,129 @@ def test_join_keeps_play_proven_by_the_song_and_adds_the_synthetic_paths():
     assert joined.states == facts.states and joined.certificates == facts.certificates
     assert joined.cells == facts.cells
     assert synth.join(facts, got.facts) == joined
+
+
+#: A dispatch through a ``JMP`` whose operand split tables patch at a song command; the
+#: songs only give commands 0 and 1, and handler 2 steps the counter beside handler 0's.
+DISPATCH = """
+play:   LDY pos
+        LDA song,Y
+        TAX
+ld:     LDA tlo,X
+        STA go+1
+lh:     LDA thi,X
+        STA go+2
+        INY
+        CPY #$02
+        BNE keep
+        LDY #$00
+keep:   STY pos
+go:     JMP hd0
+hd0:    INC cnt
+        RTS
+hd1:    RTS
+hd2:    INC cnt+1
+        RTS
+pos:    .byte 0
+cnt:    .byte 0,0
+song:   .byte 0,1
+tlo:    .byte lo(hd0),lo(hd1),lo(hd2)
+thi:    .byte hi(hd0),hi(hd1),hi(hd2)
+"""
+
+
+def dispatched(objects=True, dispatch=True):
+    """``(got, labels)`` of :data:`DISPATCH`, its tables init-only (one state, so fixed), with
+    the counters one object and the tables' three entries a dispatch table where asked."""
+    img, lab = W.assemble(DISPATCH, 0x1000)
+    tables = tuple(range(lab["tlo"], lab["tlo"] + 6))
+    states = [State("song", bytes(img), (), tables)]
+    facts = runfacts.certify([bytes(img)], lab["play"], [W.IO])
+    table = {
+        "pc": lab["go"],
+        "operands": [lab["go"] + 1, lab["go"] + 2],
+        "loads": [(lab["ld"], lab["tlo"], lab["tlo"], lab["tlo"] + 3)]
+        + [(lab["lh"], lab["thi"], lab["thi"], lab["thi"] + 3)],
+        "entries": [0, 1, 2],
+        "targets": [lab["hd0"], lab["hd1"], lab["hd2"]],
+    }
+    got = synth.synth(
+        states,
+        lab["play"],
+        [W.IO],
+        facts,
+        objects=[range(lab["cnt"], lab["cnt"] + 2)] if objects else (),
+        dispatch=[table] if dispatch else (),
+        quiet=True,
+    )
+    return got, lab
+
+
+def test_a_dispatch_table_s_unseen_handler_is_reached_by_its_index():
+    """The ``JMP``'s handler no song takes is a frontier side: the run sets the song command
+    to the entry giving it, reads that entry beyond what the songs read, and steps the
+    counter's other byte, its store and load synthetic."""
+    got, lab = dispatched()
+    s = side(got, lab["go"], lab["hd2"])
+    assert s.outcome == "closed"
+    (run,) = [r for r in got.runs if r.side == (lab["go"], lab["hd2"])]
+    assert [(a, v) for a, _, v in run.changed] == [(lab["song"], 2)]
+    cnt = lab["cnt"] + 1
+    assert got.provenance("accesses", ((lab["hd2"], True), cnt)) == "synthetic"
+    assert got.provenance("executed", lab["hd2"]) == "synthetic"
+
+
+@pytest.mark.parametrize("objects,dispatch", [(True, False), (False, True)])
+def test_a_dispatch_needs_its_table_and_the_counters_object(objects, dispatch):
+    """Without the dispatch table no side leads to the handler; without the counters'
+    object the handler's read of the byte no song touches is refused."""
+    got, lab = dispatched(objects, dispatch)
+    assert not got.runs
+    if dispatch:
+        s = side(got, lab["go"], lab["hd2"])
+        assert (s.outcome, s.why) == ("unread", f"needs ${lab['cnt'] + 1:04X}")
+    else:
+        assert all(s.branch != lab["go"] for s in got.sides)
+
+
+def test_domain_varies_an_unstored_byte_of_a_stored_object_over_its_mates():
+    """The counter byte play never stores is variable over the values the other holds, and
+    the dispatch tables' targets are the domain's."""
+    img, lab = W.assemble(DISPATCH, 0x1000)
+    facts = runfacts.certify([bytes(img)], lab["play"], [W.IO])
+    cnt = lab["cnt"]
+    dom = synthdomain.domain([bytes(img)], facts, [W.IO], lab["play"], [range(cnt, cnt + 2)])
+    assert cnt + 1 in dom.stored and dom.kind(cnt + 1) == "stored"
+    assert dom.held[cnt + 1] & dom.held[cnt] == dom.held[cnt]
+    assert dom.targets == {}
+    plain = synthdomain.domain([bytes(img)], facts, [W.IO], lab["play"])
+    assert cnt + 1 not in plain.stored
+
+
+#: A table the song reads one entry of, which play stores back as it is.
+UNREAD_ENTRY = """
+play:   LDX sel
+rd:     LDA tab,X
+br:     BEQ arm
+        STA tab+1
+        RTS
+arm:    INC out
+        RTS
+sel:    .byte 1
+out:    .byte 0
+tab:    .byte 0,5,6,7
+"""
+
+
+def test_a_table_s_bytes_play_stores_or_runs_are_not_its_song_data():
+    """Of a load's table bytes only song data widen its reach, an instruction byte stays
+    outside; the byte the song reads stays in."""
+    img, lab = W.assemble(UNREAD_ENTRY, 0x1000)
+    facts = runfacts.certify([bytes(img)], lab["play"], [W.IO])
+    given = [(lab["rd"], [lab["play"], *range(lab["tab"], lab["tab"] + 4)])]
+    dom = synthdomain.domain([bytes(img)], facts, [W.IO], lab["play"], tables=given)
+    reach = dom.reach[synthdomain.base_key(bytes(img), lab["rd"])]
+    assert {lab["tab"], lab["tab"] + 1, lab["tab"] + 3} <= reach
+    assert lab["play"] not in reach
+    plain = synthdomain.domain([bytes(img)], facts, [W.IO], lab["play"])
+    assert plain.reach[synthdomain.base_key(bytes(img), lab["rd"])] == {lab["tab"] + 1}

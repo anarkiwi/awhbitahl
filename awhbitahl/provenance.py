@@ -11,8 +11,11 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from cloudchaymber import masks
+from cloudchaymber.isa import (
+    INDEX_REG,
+)
 from cloudchaymber.isa import MEM_MODES as _MEM
-from cloudchaymber.isa import OPCODES, is_rmw, is_store, length, pointer_bytes
+from cloudchaymber.isa import OPCODES, PAGE_CROSS, is_rmw, is_store, length, pointer_bytes
 from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
 from tqdm import tqdm
@@ -130,9 +133,6 @@ def native(volatile, max_cycles=MAX_CYCLES):
     return machine
 
 
-_INDEXED = {"absx": 1, "absy": 2, "indy": 2}
-
-
 class _Bus:
     """The volatile bus accesses of a run, its dummy ones included as the reference bus has
     them: an indexed access's read at its address before the carry (a load's only where the
@@ -147,9 +147,10 @@ class _Bus:
     def _dummy(self, x):
         """The read the instruction at the PC puts on the bus before carrying into ``x``."""
         op = self.memory[self.core.pc]
-        k = _INDEXED.get(OPCODES[op][1])
-        if k is None:
+        mode = OPCODES[op][1]
+        if mode not in PAGE_CROSS:
             return
+        k = INDEX_REG[mode]
         u = (x - (self.core.x if k == 1 else self.core.y)) & 0xFF00 | x & 0xFF
         if self.vol[u] and (u != x or is_store(op) or is_rmw(op)):
             self.log.append((u, self.held[u], False))

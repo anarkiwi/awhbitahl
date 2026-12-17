@@ -1,7 +1,5 @@
-"""Run facts of an entry called again and again: proven from each start state by a certificate
-and its verification, or, from a code state, observed (docs/runfacts.md)."""
-
-from typing import NamedTuple
+"""Run facts of an entry called again and again, proven from each start state by a certificate
+and its verification (docs/facts.md)."""
 
 import numpy as np
 from cloudchaymber import masks
@@ -18,16 +16,11 @@ from awhbitahl.native import mpu_of
 
 __all__ = [
     "ASSUMED",
-    "CODE_CALLS",
-    "Observed",
     "Unproven",
     "certify",
     "certify_call",
-    "observe",
 ]
 
-#: Calls observed from a code state given no count of its own.
-CODE_CALLS = 256
 #: What a certified fact rests on, beside the check itself.
 ASSUMED = (
     "the native 6502 core is the machine and its flow tables name every input of each output",
@@ -36,14 +29,6 @@ ASSUMED = (
     "the host calls each entry but init with A = 0 only",
     "each start state is the one init leaves on the machine for its A",
 )
-
-
-class Observed(NamedTuple):
-    """The accesses, instructions and edges :func:`observe` sees."""
-
-    accesses: dict
-    executed: frozenset
-    edges: frozenset
 
 
 class Unproven(RuntimeError):
@@ -340,32 +325,6 @@ def stored(state, pc, cert, facts, volatile, passes):
         state, pc, cert, facts, volatile, max_cycles=MAX_CYCLES, passes=passes
     )
     return cells, set(left)
-
-
-def observe(state, pc, volatile, calls=CODE_CALLS):
-    """The :class:`Observed` facts of ``calls`` calls of entry ``pc`` with ``A = 0`` from ``state``,
-    an image of the whole address space, on the native core, as seen: no certificate, so no
-    entry is proven by them. :class:`Unproven` where a call does not return or loads a volatile
-    address."""
-    vol = masks.mask(volatile)
-    mpu = mpu_of(NativeMemory(bytes(state)[:0x10000]))
-    acc, edges = {}, set()
-    for n in tqdm(range(calls), desc="observe", unit="call", leave=False, disable=None):
-        trace, log = mpu.run_to_rts_accesses(pc, 0, MAX_CYCLES)
-        if mpu.pc != 2:
-            raise Unproven(f"entry ${pc:04X} does not return on call {n}")
-        pcs = np.asarray(trace.pc, dtype=np.int64)
-        edges.update(zip(pcs[:-1].tolist(), pcs[1:].tolist()))
-        log = np.asarray(log, dtype=np.int64)
-        at, store, ea = log >> 17, (log >> 16) & 1, log & 0xFFFF
-        loads = ea[(store == 0) & vol[ea]]
-        if loads.size:
-            raise Unproven(f"entry ${pc:04X} loads a volatile address ${int(loads[0]):04X}")
-        for q, w, a in set(zip(at.tolist(), store.tolist(), ea.tolist())):
-            acc.setdefault((q, bool(w)), set()).add(a)
-    executed = {pc} | {a for a, _ in edges} | {b for _, b in edges}
-    accesses = {k: frozenset(v) for k, v in acc.items()}
-    return Observed(accesses, frozenset(executed), frozenset(edges))
 
 
 def _called(state, regs, pc):

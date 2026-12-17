@@ -670,12 +670,6 @@ def footprint(facts, image):
     return loaded, stored, code
 
 
-def runs(mask):
-    """The inclusive ``[lo, hi]`` runs of bool [65536] `mask`, ascending."""
-    edges = np.flatnonzero(np.diff(np.concatenate(([0], np.asarray(mask, np.int8), [0]))))
-    return [[int(lo), int(hi) - 1] for lo, hi in zip(edges[::2], edges[1::2])]
-
-
 #: Opcodes whose operand bytes form an address or a control transfer.
 ADDRESSING = np.array([OPCODES[op][1] not in ("imm", "impl", "acc") for op in range(256)])
 

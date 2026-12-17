@@ -1,5 +1,5 @@
-"""Init programs whose runs, start states and byte provenance the tests and
-``tools/provenance_compare.py`` check: each a source and the values of ``A`` it runs with."""
+"""Init programs whose runs, start states and byte provenance the tests check: each a source
+and the values of ``A`` it runs with."""
 
 from __future__ import annotations
 

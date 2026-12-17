@@ -726,6 +726,11 @@ give no `unrepeated` set and a `period` to set the limit by.
 prints calls, seconds and verdicts (`--taint`, `--closure LIMIT`, `--save`; `--segments`
 certifies by segments alone, `certificate.by_segments`).
 
+`tools/orbitfeed.py SONGSET.pkl... [--json PATH]` reports which feed locations set the length
+of each start state's certified orbit (song sets saved as `tools/synth_report.py` reads them):
+each feed location's own period and its low bits', and the orbit the others would leave without
+it or with only its low bits.
+
 ### Certificates by segments
 
 A routine that runs one piece of code once per voice has feed locations that repeat voice by
