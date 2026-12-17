@@ -176,7 +176,8 @@ def test_fixpoint_closes_the_frontier_the_first_run_opens():
 
 @pytest.mark.parametrize("src", [SONG_DATA, STORED])
 def test_domain_kinds(src):
-    """Play's stored bytes are stored, its never-stored table song data, and code fixed."""
+    """Play's stored bytes are stored, its never-stored table song data, and code fixed: no
+    value but its own for code, any for song data."""
     img, labels = W.assemble(src, 0x1000)
     facts = runfacts.certify([bytes(img)], labels["play"], [W.IO])
     dom = synth.domain([bytes(img)], facts, [W.IO], labels["play"])
@@ -185,6 +186,7 @@ def test_domain_kinds(src):
     assert dom.kind(labels["play"]) == "fixed"
     assert dom.values(labels["play"], 0, 0xFF) == []
     assert dom.values(labels["tab"], 1, 0x80) == [0x81]
+    assert not dom.holds(labels["play"], 0) and dom.holds(labels["tab"], 0x81)
 
 
 #: An arm that stores a byte no song stores.
@@ -261,6 +263,8 @@ def test_init_only_byte_varies_over_the_states_values():
     dom = synth.domain(states, facts, [W.IO], labels["play"])
     assert dom.kind(labels["sel"]) == "init-only"
     assert dom.values(labels["sel"], 1, 0xFF) == [2]
+    assert dom.holds(labels["sel"], 1) and dom.holds(labels["sel"], 2)
+    assert not dom.holds(labels["sel"], 3)
     got = synth.synth(states, labels["play"], [W.IO], facts, quiet=True)
     s = side(got, labels["br"], labels["arm"])
     assert s.outcome == "open" and not got.runs
