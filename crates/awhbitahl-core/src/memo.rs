@@ -980,7 +980,11 @@ impl<'a, B: Bus, const T: bool> Memo<'a, B, T> {
         set_regs(cpu, code[1], to);
         cpu.pc = code[0] as u16;
         cpu.cycles += code[5] as u64 | (code[6] as u64) << 32;
-        cpu.steps += code[7] as u64 | (code[8] as u64) << 32;
+        let steps = code[7] as u64 | (code[8] as u64) << 32;
+        cpu.steps += steps;
+        if steps != 0 {
+            cpu.op = (code[4] >> 24) as u8;
+        }
     }
 
     /// Open a unit at `cpu`'s PC.
@@ -1079,7 +1083,7 @@ impl<'a, B: Bus, const T: bool> Memo<'a, B, T> {
             self.written as u32,
             u32::from_le_bytes([now[0], now[1], now[2], now[3]]),
             u32::from_le_bytes([now[8], now[9], now[10], now[11]]),
-            u32::from_le_bytes([0, now[13], now[14], 0]),
+            u32::from_le_bytes([0, now[13], now[14], cpu.op]),
             cycles as u32,
             (cycles >> 32) as u32,
             steps as u32,
@@ -2127,11 +2131,7 @@ mod tests {
         );
         assert_eq!(got, want.0, "{grain:?} {tuning:?}");
         assert!(ram == want.1, "{grain:?} {tuning:?}: RAM");
-        // A replay leaves the opcode of the last instruction run before it (`Cpu::op`), which
-        // the next step sets before it is read.
-        let mut got_cpu = cpu.clone();
-        got_cpu.op = want.2.op;
-        assert_eq!(got_cpu, want.2, "{grain:?} {tuning:?}");
+        assert_eq!(cpu, want.2, "{grain:?} {tuning:?}");
         stats
     }
 

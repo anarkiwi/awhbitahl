@@ -292,6 +292,8 @@ struct Call {
     /// Cycles and instructions outside its segments.
     cycles: u32,
     steps: u32,
+    /// The opcode of its last instruction.
+    op: u8,
 }
 
 /// What a segment does from the registers and fibre cells it reads.
@@ -542,7 +544,7 @@ impl Tape {
         &mut self,
         notes: &Notes,
         near: &mut Near,
-        end: ([u8; 16], u16),
+        end: ([u8; 16], u16, u8),
         cycles: u64,
         steps: u64,
     ) -> Joined {
@@ -647,6 +649,7 @@ impl Tape {
             kept: !wrote,
             cycles,
             steps,
+            op: end.2,
         });
         Joined::Yes
     }
@@ -1219,7 +1222,13 @@ impl<'a, I: Bus, S: FnMut() -> bool> Run<'_, '_, I, S> {
         let tape = fx.tape.as_mut().expect("recording");
         let took = (cpu.cycles - cycles, cpu.steps - steps);
         let joined = match stop {
-            Stop::Sp => tape.finish(&memo.fib, &mut fx.near, (regs(cpu), cpu.pc), took.0, took.1),
+            Stop::Sp => tape.finish(
+                &memo.fib,
+                &mut fx.near,
+                (regs(cpu), cpu.pc, cpu.op),
+                took.0,
+                took.1,
+            ),
             _ => Joined::No,
         };
         memo.fib.clear();
@@ -1306,6 +1315,7 @@ impl<'a, I: Bus, S: FnMut() -> bool> Run<'_, '_, I, S> {
             fx.stale.mask &= call.kept;
             cpu.cycles += call.cycles as u64;
             cpu.steps += call.steps as u64;
+            cpu.op = call.op;
             held = cpu.cycles < end;
             memo.stats.tape_limited += !held as u64;
         }
@@ -1612,11 +1622,7 @@ mod tests {
         assert_eq!(got, want.0, "{what}");
         let differ: Vec<usize> = (0..0x10000).filter(|&a| ram[a] != want.1[a]).collect();
         assert_eq!(differ, [0usize; 0], "{what}: RAM");
-        // A replay leaves the opcode of the last instruction run before it (`Cpu::op`), which
-        // the next step sets before it is read.
-        let mut got_cpu = cpu.clone();
-        got_cpu.op = want.2.op;
-        assert_eq!(got_cpu, want.2, "{what}");
+        assert_eq!(cpu, want.2, "{what}");
         (got, stats)
     }
 
