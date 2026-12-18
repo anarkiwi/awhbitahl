@@ -953,10 +953,10 @@ def _all_fetches(song, syn):
 
 def join(song, synthesized):
     """The song facts with the synthetic ones (a :class:`Synthesized` or its ``facts``), for
-    the paths a lifter takes (docs/synth.md#the-join): play stays proven by the song facts, whose records,
-    per-state facts and cells are kept; code, edges, loads and the stores a certified call
-    also makes are joined. A store only synthetic calls make (:func:`unproven`) is left out,
-    so that it makes no byte variable."""
+    the paths a lifter takes (docs/synth.md#the-join): play stays proven by the song facts,
+    whose records, per-state facts and cells are kept; code, edges, loads and the stores a
+    certified call also makes are joined. A store only synthetic calls make
+    (:func:`unproven`) is left out, so that it makes no byte variable."""
     syn = _synthetic(synthesized)
     bad = unproven(song, synthesized)
     every = frozenset().union(*bad.values())
