@@ -96,3 +96,21 @@ tools/facts_where.py IN.pkl QUERY [--json]
 Numbers are decimal, `0x` or `$` hex. `--json` prints one record per line, otherwise one line
 each for reading. The exit code is 0 where the query is answered, matches or not, and 2 with
 a one-line reason on standard error where the input or query is not.
+
+## `tools/facts_diff.py`
+
+```
+tools/facts_diff.py A.pkl B.pkl [--fields KIND,...] [--json] [--check]
+```
+
+`awhbitahl.facts.diff(a, b)` gives, per kind, the element keys `b` holds and `a` does not
+(`added`) and the reverse (`removed`); `factsdiff.compare(a, b)` gives each as the record
+above, its origins from the side that holds it where that side keeps them, else as
+`{"kind", "element"}`, and `sides`, the synth sides whose outcome differs
+(`{"side", "from", "to"}`, null where a result lacks the side). Each pickle is a `Facts` or a
+`Synthesized`, compared by the facts a lifter takes: a synth result's joined facts.
+
+`--fields` takes any of the kinds and `side`. `--json` prints the comparison as one document;
+otherwise one line per change, `+` added or `-` removed, under its pc (its address where it has
+none), with its origins, or `same`. The exit code is 0, 1 with `--check` where anything
+differs, and 2 with a one-line reason where the input is not read.
