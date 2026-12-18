@@ -17,7 +17,6 @@ from tqdm import tqdm
 from awhbitahl import components as C
 from awhbitahl import compose as K
 from awhbitahl import cost
-from awhbitahl import driven as D
 from awhbitahl import inputs as I
 from awhbitahl import memo
 from awhbitahl import segments as S
@@ -38,7 +37,6 @@ __all__ = [
     "remap_digest",
     "from_dict",
     "by_segments",
-    "by_driven",
     "certify",
     "verify",
     "closure",
@@ -57,8 +55,6 @@ _PROBE = 4
 #: The calls segments may be cut and made again over, in those the feed locations have been
 #: looked for a repeat in; past them, the repeat is looked for in twice as many.
 _SPEND = 1
-#: The calls a cover point takes at least before driven groups are looked for.
-_DRIVEN = 16 * C.CHUNK
 _LOAD, _STORE = C.ACCESSES.index("load"), C.ACCESSES.index("store")
 _SITE = {0: "address", 1: "address", 2: "control"}
 _WHAT = {0: "the address of the load", 1: "the address of the store", 2: "where control goes"}
@@ -153,8 +149,6 @@ class Segmented(_Claim):
         feed: the locations of any segment's state, ascending.
         calls: the calls claimed to make every access and take every edge: every segment's
             state has repeated within them.
-        driven: groups of addresses free for every segment, each group's together.
-        tuples: per group, every tuple of values its addresses hold where a segment ends.
     """
 
     state: str
@@ -173,8 +167,6 @@ class Segmented(_Claim):
     calls: int
     accesses: dict = field(repr=False)
     edges: tuple = field(repr=False)
-    driven: tuple = ()
-    tuples: tuple = field(default=(), repr=False)
     inputs: tuple = ()
     reads: tuple = field(default=(), repr=False)
 
@@ -592,13 +584,13 @@ def by_segments(
         needed=needed,
         **kw,
     )
-    got = (cuts, free, values, (), (), found)
+    got = (cuts, free, values, found)
     return _segmented(state, pc, remap_id, volatile, kw, got), found
 
 
 def _segmented(state, pc, remap_id, volatile, kw, got):
-    """The :class:`Segmented` of ``got``: ``(cuts, free, values, driven, tuples, found)``."""
-    cuts, free, values, driven, tuples, found = got
+    """The :class:`Segmented` of ``got``: ``(cuts, free, values, found)``."""
+    cuts, free, values, found = got
     accesses, reads = I.split(_accesses(found.trace.accesses), found.trace.inputs)
     return Segmented(
         state=state_digest(state),
@@ -615,34 +607,10 @@ def _segmented(state, pc, remap_id, volatile, kw, got):
         calls=found.trace.lead + found.trace.calls,
         accesses=accesses,
         edges=_edges(found.trace.edges),
-        driven=tuple(tuple(g) for g in driven),
-        tuples=tuple(tuples),
         inputs=found.trace.inputs,
         reads=reads,
         **kw,
     )
-
-
-def by_driven(state, pc, limit, *, comps=None, **kw):
-    """``(certificate, found)``: the :class:`Segmented` of the driven groups, cuts and tuples
-    :func:`~awhbitahl.driven.propose` finds for ``pc`` called from ``state``, and
-    their :class:`~awhbitahl.segments.Found`; ``comps`` the components to propose
-    from (learned over ``learn`` calls where None), ``kw`` as :func:`by_segments` takes them.
-
-    Raises:
-        awhbitahl.segments.Refused: no driven groups are found within ``limit`` calls.
-    """
-    remap, learn = kw.get("remap"), kw.get("learn", C.CHUNK)
-    remap_id, spans = _remap_id(remap, kw.get("remap_id")), _spans(kw.get("exclude", (C.STACK,)))
-    run = {"acc": kw.get("acc", 0), "max_cycles": kw.get("max_cycles", C.MAX_CYCLES)}
-    if comps is None:
-        ranges = tuple(range(lo, hi) for lo, hi in spans)
-        comps = C.learn(state, pc, min(learn, limit), exclude=ranges, remap=remap, **run)
-    volatile, inputs = _volatile(spans), _spans(kw.get("inputs", ()))
-    more = {"volatile": volatile, "exclude": spans, "learn": learn, "inputs": inputs}
-    cuts, driven, tuples, found = D.propose(state, pc, limit, comps, remap=remap, **more, **run)
-    got = (cuts, (), {}, driven, tuples, found)
-    return _segmented(state, pc, remap_id, volatile, run, got), found
 
 
 # pylint: disable-next=too-many-arguments
@@ -657,7 +625,6 @@ def certify(
     remap_id=None,
     exclude=(C.STACK,),
     learn=C.CHUNK,
-    driven=False,
     inputs=(),
     machine=None,
     segments=True,
@@ -665,9 +632,7 @@ def certify(
     """The :class:`Certificate` of the cover point of ``pc`` called from ``state``, as
     :func:`~awhbitahl.components.cover` finds it. Where the feed locations do not
     repeat within ``limit`` calls, the :class:`Segmented` of the cuts
-    :func:`~awhbitahl.segments.propose` finds, else an :class:`Open`; one of
-    :data:`_DRIVEN` calls or more replaced by the :class:`Segmented` of :func:`by_driven` if
-    shorter.
+    :func:`~awhbitahl.segments.propose` finds, else an :class:`Open`.
 
     Args:
         state: as :func:`~awhbitahl.components.machine` takes it.
@@ -676,7 +641,6 @@ def certify(
             the ranges of ``exclude`` outside the stack page are its ``volatile``.
         remap_id: the :func:`remap_digest` of ``remap``, given with it.
         learn: the calls the components are first learned over (``cover``'s ``first``).
-        driven: whether to look for driven groups too (each costs runs made again).
         inputs: ``(lo, hi)`` address ranges (as ``exclude``) whose every load returns any
             byte: never a feed, and listed apart as ``reads``.
         machine: a :class:`~jennings.machine.Machine`, whose answered addresses are then
@@ -693,15 +657,14 @@ def certify(
     if machine is not None:
         max_cycles, inputs = machine.cap(max_cycles), (*_spans(inputs), *machine.answered())
     run = (acc, max_cycles, remap, remap_id, exclude, learn)
-    cert = _certify(state, pc, limit, run, driven, (inputs, segments))
+    cert = _certify(state, pc, limit, run, (inputs, segments))
     if machine is not None and not isinstance(cert, Open):
         if machine.writes_controls(_access_keys(cert.accesses)):
             raise RuntimeError("a store certified reaches a device's control address")
     return cert
 
 
-# pylint: disable-next=too-many-arguments,too-many-positional-arguments
-def _certify(state, pc, limit, run, driven, given):
+def _certify(state, pc, limit, run, given):
     """:func:`certify` without a machine; ``run`` its ``acc``, ``max_cycles``, ``remap``,
     ``remap_id``, ``exclude`` and ``learn``, ``given`` its ``inputs`` and ``segments``."""
     acc, max_cycles, remap, remap_id, exclude, learn = run
@@ -710,31 +673,12 @@ def _certify(state, pc, limit, run, driven, given):
     kw = {"acc": acc, "max_cycles": max_cycles, "remap": remap}
     how = {"remap_id": remap_id, "spans": spans, "learn": learn, "inputs": inputs}
     how["segments"] = segments
-    cert, comps = _joint(state, pc, limit, {**how, **kw})
-    calls = limit if isinstance(cert, Open) else cert.calls - 1
-    if not driven or calls < _DRIVEN:
-        return cert
-    try:
-        shorter, _found = by_driven(
-            state,
-            pc,
-            calls,
-            remap_id=remap_id,
-            exclude=spans,
-            learn=learn,
-            comps=comps,
-            inputs=inputs,
-            **kw,
-        )
-    except S.Refused:
-        return cert
-    return shorter if isinstance(cert, Open) or shorter.calls < cert.calls else cert
+    return _joint(state, pc, limit, {**how, **kw})[0]
 
 
 def _joint(state, pc, limit, how):
-    """``(certificate, comps)``: what :func:`certify` finds without driven groups, and the
-    components it learned; ``how`` its ``remap_id``, ``spans``, ``learn``, ``inputs`` and run
-    keywords."""
+    """``(certificate, comps)``: what :func:`certify` finds, and the components it learned;
+    ``how`` its ``remap_id``, ``spans``, ``learn``, ``inputs`` and run keywords."""
     remap_id, spans, learn = how["remap_id"], how["spans"], how["learn"]
     kw = {k: how[k] for k in ("acc", "max_cycles", "remap")}
     exclude = tuple(range(lo, hi) for lo, hi in spans)
@@ -870,7 +814,7 @@ def _mismatch(state, cert, remap_id, inputs=None):
             return "a cycle per segment, and a cut call"
         if any(mu < cert.lead or lam < 1 for mu, lam in cert.cycles):
             return "a preperiod is at least the leading calls and a period at least 1"
-        return _driven_mismatch(cert)
+        return None
     if isinstance(cert, Composed):
         if len(cert.regs) != len(cert.starts) or len(cert.orbits) != len(cert.groups):
             return "registers per segment and an orbit per unit"
@@ -879,22 +823,6 @@ def _mismatch(state, cert, remap_id, inputs=None):
         return "a preperiod is at least 0 and a period at least 1"
     if any(loc not in cert.feed or not 0 <= m < 0xFF for loc, m in cert.masks):
         return "a mask is of a feed location and leaves some bit out"
-    return None
-
-
-def _driven_mismatch(cert):
-    """What of ``cert``'s driven groups and their tuples is malformed, None where none is."""
-    cells = [c for g in cert.driven for c in g]
-    if len(set(cells)) != len(cells) or not all(0 <= c < REG for c in cells):
-        return "a driven group is of addresses, none in another group"
-    if any(not g for g in cert.driven) or len(cert.tuples) != len(cert.driven):
-        return "a driven group has addresses and tuples"
-    if not all(0 <= v < 256 for held in cert.tuples for t in held for v in t):
-        return "a driven group's values are bytes"
-    if any(len(t) != len(g) for g, held in zip(cert.driven, cert.tuples) for t in held):
-        return "a driven group's tuples have a value per address"
-    if set(cells) & {loc for _, loc in cert.free}:
-        return "a driven address is not free"
     return None
 
 
@@ -1046,8 +974,6 @@ def _verify_segments(state, cert, remap):
             lead=cert.lead,
             free=cert.free,
             values=dict(cert.values),
-            driven=cert.driven,
-            tuples=cert.tuples,
             acc=cert.acc,
             max_cycles=cert.max_cycles,
             remap=remap,

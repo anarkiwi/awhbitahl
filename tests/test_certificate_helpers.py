@@ -8,7 +8,6 @@ import pytest
 
 from awhbitahl import certificate as V
 from awhbitahl import components as C
-from awhbitahl import driven as D
 from awhbitahl import segments as S
 
 RAM = bytes(0x10000)
@@ -145,35 +144,6 @@ def test_a_refusal_is_its_own_unclosed_reason():
     assert S._unclosed(e, 10) is e
 
 
-def test_driven_groups_are_checked_for_their_form():
-    seg = segmented(driven=((0x30, 0x31),), tuples=(((0, 1), (1, 2)),))
-    assert V._driven_mismatch(seg) is None
-    assert V.from_dict(seg.to_dict()) == seg
-    for bad, why in (
-        (((0x30, 0x30),), "none in another group"),
-        (((),), "has addresses and tuples"),
-    ):
-        assert why in V._driven_mismatch(segmented(driven=bad, tuples=((),)))
-    assert "bytes" in V._driven_mismatch(segmented(driven=((0x30,),), tuples=(((256,),),)))
-    assert "a value per" in V._driven_mismatch(segmented(driven=((0x30,),), tuples=(((1, 2),),)))
-    assert "not free" in V._driven_mismatch(segmented(driven=((0x2002,),), tuples=(((1,),),)))
-
-
-def test_tuples_are_held_together_merged_and_split_per_address():
-    rows = np.array([[1, 2, 9], [1, 3, 9], [1, 2, 8]], np.uint8)
-    got = D._tuples(rows, [0x30, 0x31, 0x32], [(0x30, 0x31), (0x32,)], 1)
-    assert got == (((1, 2), (1, 3)), ((9,),))
-    assert D._merged(got, (((0, 0),), ((8,), (9,)))) == (((0, 0), (1, 2), (1, 3)), ((8,), (9,)))
-    assert D._split(((1, 2), (1, 3), (4, 2))) == (((1,), (4,)), ((2,), (3,)))
-
-
-def test_the_groups_a_run_made_again_left_state_otherwise_by_are_its_culprits():
-    trace = SimpleNamespace(differs={(1, 0x30, 0x40), (1, 0x31, 0x99), (1, 0x50, 0x40)})
-    parts = SimpleNamespace(cells=((0x40,), ()))
-    groups = ((0x30,), (0x31, 0x32))
-    assert D._culprits(trace, parts, groups) == {(0x30,)}
-
-
 def _part(calls, starts=(0x1000, 0x1010), stop="sp", odd=None, **kw):
     """A decoded part of ``calls`` calls, its items as given."""
     held = {
@@ -193,14 +163,13 @@ def _part(calls, starts=(0x1000, 0x1010), stop="sp", odd=None, **kw):
         "again": (np.array([], np.int64), np.array([], np.int64)),
         "arrivals": np.array([0x1010 << 32 | 2], np.int64),
         "values": set(),
-        "tuples": set(),
         "differs": set(),
     }
     return {**held, **kw}
 
 
 def test_parts_of_calls_join_as_one_run_of_them():
-    a = _part(3, values={(5, 3)}, tuples={(0, b"\x01")})
+    a = _part(3, values={(5, 3)})
     b = _part(4, feed=np.array([5 << 9 | 4], np.int64), accesses=np.array([1, 3], np.int64))
     a["arrivals"] = np.array([0x1010 << 32 | 2, 0x1020 << 32 | 1], np.int64)
     got = S._merge([a, b], [0, 3], [3, 4])
@@ -238,9 +207,8 @@ def test_a_core_result_is_decoded_with_its_calls_counted_on():
         "fork_edges": b"",
         "arrivals": b"",
         "values": [(5, 1)],
-        "tuples": [(0, [1, 2])],
         "differs": [],
     }
     got = S._decoded(raw, 10)
-    assert got["odd"] == (11, 1, None, True) and got["tuples"] == {(0, b"\x01\x02")}
+    assert got["odd"] == (11, 1, None, True)
     assert got["feed"].tolist() == [5] and got["values"] == {(5, 1)}

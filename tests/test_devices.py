@@ -171,12 +171,6 @@ def test_entry_registers_from_a_device_refuse_the_runs_without_it():
     regs = M.Machine([M.Irq(0xBC04, 1000)])
     assert regs.hosted() and not M.Machine([latch()], 1000).hosted()
     ram = image(LONG)[0]
-    got = by_fallback(LONG, regs, 1 << 17, quick=10)
-    cells = memo.state_cells([range(0x10000)], regs.volatile(IO))
-    want = memo.orbit(
-        machine(ram), PLAY, 0, MAX_CYCLES, 1 << 17, volatile=IO, cells=cells, machine=regs
-    )
-    assert got[:2] == want[:2]
     with pytest.raises(ValueError):
         V.certify(ram, PLAY, 1000, machine=regs)
     with pytest.raises(F.Unproven):
@@ -235,43 +229,6 @@ LONG = """
     inc $11
 +   rts
 """
-
-
-def test_flow_without_device_reads_is_flow_without_a_machine():
-    ram = image(LONG)[0]
-    kw = {"keep": [range(0x10000)], "volatile": IO, "quick": 1000, "learn": 1 << 10}
-    bare = memo.flow(machine(ram), PLAY, 0, MAX_CYCLES, 1 << 17, **kw)
-    got = memo.flow(
-        machine(ram), PLAY, 0, MAX_CYCLES, 1 << 17, machine=M.Machine([latch()], 9), **kw
-    )
-    assert bare[4]["route"] == got[4]["route"] == "fed"
-    assert bare[:2] == got[:2] and list(bare[2]) == list(got[2]) and list(bare[3]) == list(got[3])
-
-
-def by_fallback(src, mach, limit, quick=1000):
-    """The flow of ``src`` on ``mach``, after asserting it closes by the memo's fallback."""
-    kw = {"keep": [range(0x10000)], "volatile": IO, "quick": quick, "learn": 1 << 10}
-    got = memo.flow(machine(image(src)[0]), PLAY, 0, MAX_CYCLES, limit, machine=mach, **kw)
-    assert got[4]["route"] == "fallback" and got[0] == "closed"
-    return got
-
-
-def test_flow_refuses_a_result_that_writes_a_control():
-    by_fallback("lda #1\nsta $b011\n" + LONG, M.Machine([stealer()], 1000), 70_000)
-
-
-def test_flow_closes_by_the_memo_on_the_machine():
-    got = memo.flow(
-        machine(image(LATCHED)[0]),
-        PLAY,
-        0,
-        MAX_CYCLES,
-        1000,
-        volatile=IO,
-        machine=M.Machine([latch()], 1000),
-    )
-    assert got[:2] == ("closed", 257) and got[4]["route"] == "memo-first"
-    assert got[4]["devices"]["relevant"] == [(0, 0)] and got[4]["devices"]["reads"] >= 256
 
 
 def test_facts_closure_on_the_machine():

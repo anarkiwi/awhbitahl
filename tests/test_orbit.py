@@ -3,7 +3,6 @@ so the addresses its accesses take and the branch arms it runs over the states u
 are every run's, the check of a lift's bounds and decisions (no part of the lift)."""
 
 import progs as W
-import pytest
 
 from awhbitahl import orbit
 
@@ -54,27 +53,6 @@ end:
 """
 
 
-#: :data:`PAST` with the index a position stepping 1..7 and 0: its reads pass ``tab + 4``
-#: first in the fifth call.
-LATE = """
-play:   LDX pos
-        INX
-        CPX #8
-        BCC keep
-        LDX #0
-keep:   STX pos
-rd:     LDA tab,X
-        TAX
-use:    LDA other,X
-        STA $C000
-        RTS
-pos:    .byte 0
-tab:    .byte 0, 1, 2, 3, 4, 5, 6, 7
-other:  .byte 0, 0, 0, 0, 0, 0, 0, 0
-end:
-"""
-
-
 def test_orbit_under_the_overrun_rule():
     """Under an overrun site the read past the table reads 0, so the read it indexes takes the
     other table's first byte, not the byte the original's read gives."""
@@ -89,82 +67,17 @@ def test_orbit_under_the_overrun_rule():
     assert got[1][key] == [labels["other"]]
 
 
-#: :data:`STEP` with a 24-bit count the calls add one to and write out: memory as a whole
-#: repeats only after 2**24 calls, the position feeding every address and branch after three.
-DRIFT = STEP.replace(
-    """play:   LDA pos""",
-    """play:   LDA cnt
-        CLC
-        ADC #1
-        STA cnt
-        LDA cnt+1
-        ADC #0
-        STA cnt+1
-        LDA cnt+2
-        ADC #0
-        STA cnt+2
-        STA $C002
-        LDA pos""",
-).replace("pos:    .byte 0", "pos:    .byte 0\ncnt:    .byte 0, 0, 0")
-
-
-@pytest.mark.parametrize(
-    "src,find,calls",
-    [(STEP, orbit.orbit, 4), (DRIFT, orbit.cover, 3)],
-    ids=["orbit", "cover"],
-)
-def test_orbit_and_cover_take_every_access_and_arm(src, find, calls):
+def test_orbit_takes_every_access_and_arm():
     """The orbit of :data:`STEP` closes once init's state and the three positions it steps
-    through have run; the drifting program's memory never repeats, so there is no orbit, but
-    its position, the only cell feeding an address or a branch, repeats after three calls
-    (the cover). Either takes the read's pair and rows (the wrap adds its carry) and runs the
+    through have run. It takes the read's pair and rows (the wrap adds its carry) and runs the
     compare's branch one way; a read of a device, or too few calls, has none."""
-    img, labels, _ = W.assemble_end(src)
+    img, labels, _ = W.assemble_end(STEP)
     play = labels["play"]
-    if find is orbit.cover:
-        assert orbit.orbit(bytes(img), play, [W.IO], 5000) is None
-    got = find(bytes(img), play, [W.IO], 5000)
+    got = orbit.orbit(bytes(img), play, [W.IO], 5000)
     rows = labels["rows"]
-    assert got[0] == calls
+    assert got[0] == 4
     assert got[1][(labels["rd"], False)] == [0xFB, 0xFC, rows + 2, rows + 4, rows + 7]
     bcs = labels["rd"] + 4
     assert got[2][bcs] == [bcs + 2]
-    assert find(bytes(img), play, [W.IO], 2) is None
-    assert find(bytes(img), labels["dead"], [W.IO], 5000) is None
-
-
-def test_runs_reuse_where_the_sites_change_no_access():
-    """A run is made again only where new sites redirect an address the last one accessed,
-    taken on from the last one's census at the first call that accesses one: it is the cover
-    run anew."""
-    img, labels, _ = W.assemble_end(PAST)
-    tab = labels["tab"]
-    site = {"pc": labels["rd"], "addr": [tab, tab + 0xFF], "ok": [[tab, tab + 2]]}
-    runs = orbit.Runs(labels["play"], [W.IO], "cover")
-    plain = runs(img)
-    assert runs(img, [{**site, "ok": [[tab, tab + 5]]}]) == plain and runs.ran == 1
-    redirected = runs(img, [site])
-    assert runs.ran == 2 and redirected[1][(labels["use"], False)] == [labels["other"]]
-    img, labels, _ = W.assemble_end(LATE)
-    tab = labels["tab"]
-    sites = [{"pc": labels["rd"], "addr": [tab, tab + 0xFF], "ok": [[tab, tab + 4]]}]
-    runs = orbit.Runs(labels["play"], [W.IO], "cover")
-    plain = runs(img)
-    ((old, ran),) = runs.census[bytes(img)]
-    assert orbit._diverges(ran, old, orbit._tables(sites, runs.vol)) == 4
-    redirected = runs(img, sites)
-    assert redirected != plain and runs.ran == 2
-    assert redirected == orbit.cover(bytes(img), labels["play"], [W.IO], sites=sites)
-    closing = orbit.Runs(labels["play"], [W.IO], 5)
-    assert closing(img) == orbit.orbit(img, labels["play"], [W.IO], 5)
-
-
-def test_runs_reuse_where_a_site_spans_the_pointer():
-    """A site over all of memory at a read through a pair leaves the pair's bytes as they are,
-    so the run of :data:`STEP`, whose reads stay inside the rows, is not made again."""
-    img, labels, _ = W.assemble_end(STEP)
-    rows = labels["rows"]
-    site = {"pc": labels["rd"], "addr": [0, 0xFFFF], "ok": [[rows, rows + 10]]}
-    runs = orbit.Runs(labels["play"], [W.IO], "cover")
-    plain = runs(img)
-    assert runs(img, [site]) == plain and runs.ran == 1
+    assert orbit.orbit(bytes(img), play, [W.IO], 2) is None
+    assert orbit.orbit(bytes(img), labels["dead"], [W.IO], 5000) is None

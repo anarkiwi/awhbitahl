@@ -1,4 +1,5 @@
-"""awhbitahl.memo.flow: every access and edge of a routine, against the brute-force orbit."""
+"""The flow of the calls (``memo._fed``, ``memo._far``, as :func:`awhbitahl.facts.flowed` takes
+them): every access and edge of a routine, against the brute-force orbit."""
 
 import importlib
 import random
@@ -11,19 +12,35 @@ from awhbitahl import kept, memo
 
 #: The whole state of :data:`RAM`'s memory and the registers carried between calls.
 WHOLE = memo.state_cells(**RAM)
+#: The fewest calls a flow is learned over.
+FIRST = 1 << 10
+
+
+def routed(ram, limit, learn=memo.QUICK):
+    """``(accesses, edges, stats)`` of the calls of ``ram`` by the fed or kept route over
+    ``learn`` calls (at least :data:`FIRST`, at most ``limit``), else by the far routes within
+    ``limit`` calls; None where no route completes."""
+    learned, cache = min(limit, max(learn, FIRST)), {}
+    got = memo._fed(machine(ram), PLAY, 0, MAX_CYCLES, learned, RAM["volatile"], cache)
+    if got is None and limit > learned:
+        got = memo._far(machine(ram), PLAY, 0, MAX_CYCLES, limit, learned, RAM["volatile"], cache)
+    return got
 
 
 def proven(ram, limit, **kw):
-    """:func:`memo.flow` of ``ram`` past the memo-first calls, after asserting its sets are the
-    brute-force orbit's where that closes, and hold them where it stays open."""
+    """``("closed", 0, accesses, edges, stats)`` of :func:`routed` ``ram``, after asserting its
+    sets are the brute-force orbit's where that closes, and hold them where it stays open; None
+    where no route completes."""
     (end, _, accesses, edges), _ = brute_force(ram, limit, cells=WHOLE, volatile=RAM["volatile"])
-    got = memo.flow(machine(ram), PLAY, 0, MAX_CYCLES, limit, quick=0, **RAM, **kw)
-    sets = list(got[2]), list(got[3])
-    if end == "closed" or got[4]["route"] == "fallback":
-        assert sets == (accesses, edges), got[4]
+    got = routed(ram, limit, **kw)
+    if got is None:
+        return None
+    sets = list(got[0]), list(got[1])
+    if end == "closed":
+        assert sets == (accesses, edges), got[2]
     else:
-        assert set(accesses) <= set(sets[0]) and set(edges) <= set(sets[1]), got[4]
-    return got
+        assert set(accesses) <= set(sets[0]) and set(edges) <= set(sets[1]), got[2]
+    return ("closed", 0, *got)
 
 
 def stored(got, addr):
@@ -118,16 +135,9 @@ hit !byte 0
     assert stored(got, s["hit"])
 
 
-def test_a_volatile_load_falls_back_to_the_memo():
+def test_a_volatile_load_is_proven_by_no_route():
     ram, _ = image("    lda $b012\n    inc c\n    rts\nc !byte 0")
-    got = proven(ram, 100)
-    assert (got[0], got[4]["route"]) == ("volatile", "fallback")
-
-
-def test_what_the_memo_closes_first_is_its_result():
-    ram, _ = image(COUNTERS)
-    got = memo.flow(machine(ram), PLAY, 0, MAX_CYCLES, 1000, **RAM)
-    assert (got[0], got[1], got[4]["route"]) == ("closed", 16, "memo-first")
+    assert proven(ram, 100) is None
 
 
 @pytest.mark.parametrize("seed", range(400))
@@ -180,7 +190,7 @@ hit !byte 0
     assert stored(got, s["hit"])
 
 
-def test_a_call_that_runs_out_of_cycles_late_ends_the_orbit_as_the_memo_ends_it():
+def test_a_call_that_runs_out_of_cycles_late_is_proven_by_no_route():
     src = """
     inc c
     ldy c
@@ -193,8 +203,7 @@ def test_a_call_that_runs_out_of_cycles_late_ends_the_orbit_as_the_memo_ends_it(
 c   !byte 0
 """
     ram, _ = image(src)
-    got = proven(ram, 1 << 12)
-    assert got[4]["route"] == "fallback"
+    assert proven(ram, 1 << 12) is None
 
 
 def test_variables_in_the_stack_page_are_state():
@@ -326,7 +335,7 @@ def _counters(rng):
 def test_the_native_follower_is_the_python_one(seed, monkeypatch):
     ram, _ = image(_counters(random.Random(seed)))
     got = proven(ram, 1 << 15, learn=1 << 6)
-    if got[4]["route"] != "kept":
+    if got is None or got[4]["route"] != "kept":
         return
     follow = kept.kept_orbit
     monkeypatch.setattr(kept, "kept_orbit", lambda *a, **k: follow(*a, **k, engine="python"))
@@ -471,10 +480,9 @@ tab !fill 3, 0
     assert all(stored(got, s["tab"] + i) for i in range(3)) and got[4]["learned"] == 3 << 16
 
 
-def test_fed_cells_that_do_not_repeat_within_the_limit_fall_back_to_the_memo():
+def test_fed_cells_that_do_not_repeat_within_the_limit_are_proven_by_no_route():
     src = LATE.replace("cmp #200", "cmp v+2")
-    got = proven(image(src)[0], 1 << 16, learn=1 << 10)
-    assert got[4]["route"] == "fallback" and got[0] == "open"
+    assert proven(image(src)[0], 1 << 16, learn=1 << 10) is None
 
 
 #: Two counters of coprime periods gating a third, followed past the calls learned.
@@ -543,9 +551,8 @@ def test_far_routes_learn_each_call_count_once_and_reuse_its_census(monkeypatch)
     assert len(seen["census"]) == len(seen["learn"])
     for k in seen:
         seen[k].clear()
-    ram = image(KEPT_FAR)[0]
-    got = memo.flow(machine(ram), PLAY, 0, MAX_CYCLES, 1 << 18, quick=0, learn=1 << 10, **RAM)
-    assert got[4]["route"] == "kept-far" and seen["learn"] == [1 << 10, 31 * 37]
+    got = routed(image(KEPT_FAR)[0], 1 << 18, learn=1 << 10)
+    assert got[2]["route"] == "kept-far" and seen["learn"] == [1 << 10, 31 * 37]
     assert len(seen["census"]) == 2
 
 

@@ -7,7 +7,6 @@ import random
 import numpy as np
 import pytest
 import test_components as T
-import test_driven as TD
 from helpers import IO
 
 from awhbitahl import certificate as V
@@ -55,8 +54,6 @@ SITES = {
     "both": (0, 0),
     "back": (6, 0),
 }
-#: A sweep's byte given an input's low bit: an input that reaches a driven group.
-INPUT_W = "    lda $b41b\n    and #1\n    ora w\n    sta w"
 
 
 def routine(name):
@@ -264,17 +261,9 @@ def test_checking_in_parts_is_checking_in_one(name, monkeypatch):
         assert parts.windows == whole.windows == 4096 and parts.alike <= whole.alike
 
 
-def _driven(ram, cells):
-    """The :class:`~V.Segmented` of 500 calls with ``cells`` driven over the tuples they hold."""
-    rows = C.trajectory(ram, PLAY, list(cells), 2000)
-    tuples = (tuple(map(tuple, np.unique(rows, axis=0).tolist())),)
-    given = {"driven": (cells,), "tuples": tuples}
-    return _examined(ram, 500, (), 0, given)
-
-
 def _examined(ram, calls, cuts, lead, given):
     """The :class:`~V.Segmented` :func:`S.examine` bears out, ``given`` its free locations,
-    values, driven groups and tuples."""
+    values."""
     found = S.examine(ram, PLAY, calls, cuts, lead=lead, inputs=NOISE, **given)
     accesses, reads = I.split(V._accesses(found.trace.accesses), NOISE)
     return V.Segmented(
@@ -294,25 +283,9 @@ def _examined(ram, calls, cuts, lead, given):
         calls=found.trace.lead + found.trace.calls,
         accesses=accesses,
         edges=V._edges(found.trace.edges),
-        driven=given.get("driven", ()),
-        tuples=given.get("tuples", ()),
         inputs=NOISE,
         reads=reads,
     )
-
-
-@pytest.mark.parametrize(
-    "after, ok", [("    lda $b41b\n    sta $b40f\n    lda #0", True), (INPUT_W, False)]
-)
-def test_an_input_that_reaches_a_driven_group_is_refused(after, ok):
-    ram, s = TD.image(TD.SWEEP, after=after)
-    cert = _driven(ram, (s["dir"], s["w"]))
-    assert cert.reads
-    got = V.verify(ram, cert)
-    assert got.ok == ok, got.detail
-    if not ok:
-        first = got.dependent[0]
-        assert (first.change, first.location) == ("state", s["w"])
 
 
 def test_a_load_of_an_input_in_a_segment_made_again_with_free_values_is_dependent():

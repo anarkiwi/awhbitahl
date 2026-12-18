@@ -90,14 +90,14 @@ stopped where the flow proves the state, at the end of the call it is in (a call
 
 `flowed(image, pc, volatile=(), *, learn=None, max_cycles, inputs)` gives `Flowed(calls,
 accesses, edges, route)` by the fed or the kept route of
-[`memo.flow`](memo.md#proven-orbit-from-the-flow-of-the-calls) over `learn` calls (`QUICK`),
+[the flow of the calls](memo.md#proven-orbit-from-the-flow-of-the-calls) over `learn` calls (`QUICK`),
 `volatile` and `inputs` volatile, and None where neither completes, a call loads a volatile
 address (an input load included), jams or does not return. On the fed route the fed cells
 repeat within the calls and `calls` is the calls to that repeat. On the kept route the kept
 cells repeat within them, each unit is followed through their cycle, and the route is taken
 only where no unit meets a situation the stepped calls did not (`kept_orbit(..., runs=0)`);
 `calls` is then the calls stepped. Nothing replays the result apart from the flow that gave
-it: it rests on the taint tracker being complete, as `memo.flow` does, where a closure rests
+it: it rests on the taint tracker being complete, where a closure rests
 on determinism alone and a certificate on its verification.
 
 With `values`, a state's flow gives its record only where no proven store may write a byte of
@@ -115,12 +115,12 @@ and pairs are those of the `calls` calls:
   stepped call.
 
 A state whose certificate is refused is tried once more by `flowed(..., far=memo_limit)`,
-which adds `memo.flow`'s `fed-far` and `kept-far` routes: the memo over the fed cells alone,
+which adds the `fed-far` and `kept-far` routes: the memo over the fed cells alone,
 or over the kept cells alone, to their first repeat within `memo_limit` calls, and the fed or
 kept route over the calls to it. The arguments above hold of them unchanged, over more calls:
 a `fed-far` record's `calls` are calls learned from that reach past the fed cells' repeat, and
 a `kept-far` record's are the calls stepped. Without `values` the kept routes may also run
-situations their calls did not meet (`beyond=None`), which `memo.flow` proves exact for
+situations their calls did not meet (`beyond=None`), which the kept route proves exact for
 accesses and edges. With `values` they may not: a situation run is a call from a state put
 together from a stepped call and a unit's state, so the slots and pairs it would give are
 those of real calls site by site, but nothing observes them there; a state that needs such

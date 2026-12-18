@@ -11,7 +11,6 @@ import sys
 import time
 
 import numpy as np
-
 from reference_facts import states_of, volatile
 
 from awhbitahl import facts as F
