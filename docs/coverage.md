@@ -135,7 +135,7 @@ pointer, the previous target of the next `chains` record. `save` writes one `.np
 hardware counter there terminates. There is no default address: the caller names it.
 
 `one_way(cov, mem)` gives the branches a coverage map saw go one way only and the targets
-they never took. The static flow helpers it and the listings use (`successors`,
+they never took. The static flow helpers it uses (`successors`,
 `instruction_bytes`, `control_operands`, `STOPS`, `return_edges`, `control_dependence`) are
 `cloudchaymber.flow.graph`'s ([cloudchaymber docs/flow.md](https://github.com/anarkiwi/cloudchaymber/blob/main/docs/flow.md#graphs)).
 
@@ -143,15 +143,14 @@ they never took. The static flow helpers it and the listings use (`successors`,
 
 `coverage report/html/xml/lcov` (with `--fail-under`) work on 6502 code through the
 `awhbitahl.coverage.plugin` coverage.py plugin. A reported source `prog.s` needs a sidecar
-`prog.s.jcov`; `Listing` produces both from memory, entry points and a `CoverageMap`, and
-`write_data` turns a `CoverageMap` into coverage.py branch data.
+`prog.s.jcov` (`save_sidecar`); `elf.write_sidecars` writes them for ELF/DWARF sources,
+[jennings-handler](https://github.com/anarkiwi/jennings-handler)'s `listing.Listing` writes a
+disassembly and its sidecar from memory, entry points and a `CoverageMap`, and `write_data`
+turns a `CoverageMap` into coverage.py branch data.
 
 ```python
-from awhbitahl.coverage.listing import Listing
 from awhbitahl.coverage.report import write_data
 
-listing = Listing.disassemble(mpu.memory, [0x0800], mpu.cov, ranges=[(0x0800, 0x0FFF)])
-listing.write("prog.s")                       # prog.s + prog.s.jcov
 write_data(mpu.cov, "prog.s")                 # .coverage-6502
 write_data(mpu.cov, "prog.s", suffix=True, context="test_a")   # per-process, for combine
 ```
@@ -172,45 +171,6 @@ coverage combine                  # merge suffixed .coverage-6502.* files
 coverage report -m --fail-under=90
 coverage html; coverage lcov
 ```
-
-`Listing.disassemble` is [dejennings](https://github.com/anarkiwi/dejennings)' recursive
-descent (`dejennings.descend`) rendered by `dejennings.text`, with the coverage sidecar built
-from its rows. `listing.descended` gives the dejennings `Listing` itself.
-
-- Descent starts from the entry points, every executed address, and the targets of
-  `cov.edges` and `cov.entries`, so code reached only through `JMP (ind)` or RTS dispatch is
-  listed. The coverage map is the descent's oracle (`listing.oracle`): executed starts, dynamic
-  edges, interrupt entries, and the bytes read and written.
-- Every entry is taken with all RAM (`$01` = `$30`), as the coverage CPU sees memory.
-- A branch side dejennings proves unreachable (cloudchaymber) is left out of the arcs.
-- Executed instruction starts are always listed, even when they overlap. Statically found
-  starts that overlap listed bytes are dropped.
-- Bytes inside `ranges` that no instruction covers become non-executable `.byte` rows.
-- `names={address: name}` override dejennings' labels. `inside=[(lo, hi)]` limits static
-  descent to instructions wholly inside those inclusive spans; targets elsewhere are left
-  undecoded.
-
-### Computed transfers
-
-`Listing.disassemble(..., resolve=True)` also decodes code reached only through table entries
-a run never took (dejennings' resolution on `cloudchaymber.vsa.resolve`). It is opt-in because even when a run executed
-every table target, an unbounded index can find a valid-looking target in data the run never
-touched.
-
-```python
-listing = Listing.disassemble(mem, entries, cov, ranges=[(0x1000, 0x1FFF)], resolve=True)
-listing.resolved                  # [[transfer, target]], statically resolved edges
-```
-
-The resolver (`cloudchaymber.vsa.resolve.Tables`, its rules in
-[cloudchaymber docs/smc.md](https://github.com/anarkiwi/cloudchaymber/blob/main/docs/smc.md#computed-transfers)) takes the coverage map's executed
-instructions, their bytes and the bytes written as its oracle inputs.
-
-Tables the resolver cannot bound or find are given by hand: `Listing.disassemble(...,
-tables=[(lo, hi, n, stride, high)])` decodes from the words of each split table and keeps its
-bytes as data. `resolve.split_table(mem, lo, hi, n, stride=1, high=None)` gives a table's
-`(words, cells)`: word `k` has its low byte at `lo + stride * k` and its high byte at
-`hi + stride * k`, or `high` for every word.
 
 The sidecar is JSON and independent of how the source was produced:
 
@@ -906,8 +866,8 @@ and counts what a plain orbit to the whole state's first repeat adds to each cer
 
 `tools/cover_segments.py --pc ADDR STATE...` prints the cuts found (or given with `--cut`) and
 a row per segment: its start, what it depends on, what is held and free, its state and its
-cycle. `tools/cover_sites.py STATE --pc ADDR CELL...` lists and disassembles the instructions
-that load or store given cells.
+cycle. jennings-handler's `python -m jennings_handler.sites STATE --pc ADDR CELL...` lists and
+disassembles the instructions that load or store given cells.
 
 ### Driven groups
 

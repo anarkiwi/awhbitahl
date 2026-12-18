@@ -34,7 +34,9 @@ class Facts:
     the ``entry_sp`` values (SP after the call's return address) each entry was called at; on a
     banked host, the bank configuration indices ``banks`` each start ran in and the
     ``entry_port`` ``[dir, data]`` port register values each entry was called with; with
-    ``collect(..., ea=True)`` the effective-address evidence ``ea`` (:meth:`EA.records`)."""
+    ``collect(..., ea=True)`` the effective-address evidence ``ea`` (:meth:`EA.records`); from
+    a free-running machine (:mod:`awhbitahl.freerun`) the opcodes ``fetches`` per start, data
+    ``accesses`` per ``(pc, store)`` and the interrupt ``entries`` ``{pc: kind}``."""
 
     starts: list = field(default_factory=list)
     edges: list = field(default_factory=list)
@@ -45,6 +47,30 @@ class Facts:
     banks: dict = field(default_factory=dict)
     entry_port: dict = field(default_factory=dict)
     ea: dict = field(default_factory=dict)
+    fetches: dict = field(default_factory=dict)
+    accesses: dict = field(default_factory=dict)
+    entries: dict = field(default_factory=dict)
+
+    def union(self, other):
+        """The facts of both runs: every set field merged, ``page1`` ranges widened. ``ea`` is
+        not merged: it is kept only where one side has none."""
+        out = Facts(starts=sorted(set(self.starts) | set(other.starts)))
+        out.edges = sorted(set(map(tuple, self.edges)) | set(map(tuple, other.edges)))
+        for name in ("writes", "heights", "entry_sp", "banks", "fetches", "accesses"):
+            a, b = getattr(self, name), getattr(other, name)
+            setattr(out, name, {k: sorted(set(a.get(k, ())) | set(b.get(k, ()))) for k in a | b})
+        ports = defaultdict(set)
+        for src in (self.entry_port, other.entry_port):
+            for k, vs in src.items():
+                ports[k].update(map(tuple, vs))
+        out.entry_port = {k: sorted(map(list, v)) for k, v in ports.items()}
+        out.page1 = dict(self.page1)
+        for pc, (lo, hi) in other.page1.items():
+            old = out.page1.get(pc, (lo, hi))
+            out.page1[pc] = [min(old[0], lo), max(old[1], hi)]
+        out.entries = {**self.entries, **other.entries}
+        out.ea = self.ea or other.ea
+        return out
 
     def to_dict(self):
         d = {
@@ -61,6 +87,12 @@ class Facts:
             d["ea"] = {
                 int(pc): {int(op): dict(r) for op, r in v.items()} for pc, v in self.ea.items()
             }
+        if self.fetches:
+            d["fetches"] = {int(a): sorted(v) for a, v in self.fetches.items()}
+        if self.accesses:
+            d["accesses"] = [[int(p), bool(st), sorted(v)] for (p, st), v in self.accesses.items()]
+        if self.entries:
+            d["entries"] = {int(a): k for a, k in self.entries.items()}
         return d
 
     @classmethod
@@ -81,6 +113,11 @@ class Facts:
                 int(pc): {int(op): dict(r) for op, r in v.items()}
                 for pc, v in d.get("ea", {}).items()
             },
+            fetches={int(a): sorted(int(x) for x in v) for a, v in d.get("fetches", {}).items()},
+            accesses={
+                (int(p), bool(st)): sorted(int(x) for x in v) for p, st, v in d.get("accesses", [])
+            },
+            entries={int(a): k for a, k in d.get("entries", {}).items()},
         )
 
     def dumps(self):

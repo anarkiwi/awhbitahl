@@ -18,7 +18,6 @@ from awhbitahl.native import REG, Remap, periods_of
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import cover_compare  # noqa: E402  pylint: disable=wrong-import-position
 import cover_segments  # noqa: E402  pylint: disable=wrong-import-position
-import cover_sites  # noqa: E402  pylint: disable=wrong-import-position
 import cover_verify  # noqa: E402  pylint: disable=wrong-import-position
 
 PLAY = T.PLAY
@@ -510,9 +509,6 @@ def test_the_tools_cut_list_and_certify_state_dumps(tmp_path, capsys):
     assert "closes at None" in capsys.readouterr().out
     assert cover_segments.main([str(path), "--pc", "1000", *cut_at, "--lead", "5"]) == 1
     assert "refused: replay" in capsys.readouterr().out
-    assert cover_sites.main([str(path), "--pc", "1000", "B402", "--calls", "8"]) == 0
-    out = capsys.readouterr().out
-    assert "$B402:\n store at $" in out and "STA $B402,X" in out
     assert cover_verify.main([str(path), "--pc", "1000", "--limit", "60", "--save"]) == 0
     assert "| 11 |" in capsys.readouterr().out
     saved = V.from_dict(json.loads((tmp_path / "state.bin.cert.json").read_text()))
