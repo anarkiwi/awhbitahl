@@ -1,6 +1,8 @@
 """Run facts of an entry called again and again, proven from each start state by a certificate
 and its verification (docs/facts.md)."""
 
+import dataclasses
+
 import numpy as np
 from cloudchaymber import masks
 from jennings.memory import NativeMemory
@@ -10,7 +12,7 @@ from awhbitahl import certificate as V
 from awhbitahl import components as C
 from awhbitahl import compose as K
 from awhbitahl import facts as F
-from awhbitahl.facts import LIMIT, MAX_CYCLES, TAINT, Facts, merge
+from awhbitahl.facts import LIMIT, MAX_CYCLES, TAINT, Facts
 from awhbitahl.native import Valued as NativeValued
 from awhbitahl.native import mpu_of
 
@@ -50,40 +52,28 @@ def certify(states, pc, volatile, limit=LIMIT):
     ``states`` (images of the whole address space): each proven by the whole state's repeat
     within :data:`CLOSURE` calls (:func:`closed_valued`), else certified and verified, with
     the values its certified calls give (:func:`valued`)."""
-    states = [bytes(s) for s in states]
-    edges, certs, own, got = set(), {}, {}, {}
+    states, parts = [bytes(s) for s in states], {}
     for state in tqdm(sorted(set(states)), desc="certify", unit="state"):
-        own[state], more, got[state], record = _proved(state, pc, volatile, limit)
-        edges.update(more)
-        certs[state] = {**record, **got[state].record()}
-    executed = {pc} | {a for a, _ in edges} | {b for _, b in edges}
-    per = tuple(own[s] for s in states)
-    acc = {}
-    for mine in per:
-        acc = merge(acc, mine)
-    each = [got[s] for s in states]
-    shut = set().union(*(v.open for v in each))
-    at = tuple(_kept(v.slots, shut) for v in each)
-    pairs = tuple(_kept(v.pairs, shut) for v in each)
-    joined = [{}, {}]
-    for a, b in zip(at, pairs):
-        joined = [merge(joined[0], a), merge(joined[1], b)]
-    return Facts(
-        accesses=acc,
-        executed=frozenset(executed),
-        edges=frozenset(edges),
-        proven={pc: "certificate"},
-        certificates=tuple(certs[s] for s in states),
-        states=per,
-        assumed=ASSUMED,
-        slots=joined[0],
-        bases=joined[1],
-        state_slots=at,
-        state_bases=pairs,
-        cells=_joined_values(each, states, "cells"),
-        scratch=_scratch(each, per),
-        fetches=_joined_values(each, states, "fetches"),
-    )
+        mine, edges, got, record = _proved(state, pc, volatile, limit)
+        parts[state] = Facts(
+            accesses=mine,
+            executed=frozenset({pc} | {q for e in edges for q in e}),
+            edges=frozenset(map(tuple, edges)),
+            proven={pc: "certificate"},
+            certificates=({**record, **got.record()},),
+            states=(mine,),
+            assumed=ASSUMED,
+            slots=got.slots,
+            bases=got.pairs,
+            state_slots=(got.slots,),
+            state_bases=(got.pairs,),
+            cells=got.cells,
+            scratch=got.dead,
+            fetches=got.fetches,
+        )
+    facts = F.joined([parts[s] for s in states], states)
+    more = {"executed": facts.executed | {pc}, "proven": {pc: "certificate"}, "assumed": ASSUMED}
+    return dataclasses.replace(facts, **more)
 
 
 def _proved(state, pc, volatile, limit):
@@ -153,38 +143,6 @@ def _form(cert):
         got = {"situations": list(cert.situations), "closed": cert.closed, "folds": folds}
         return {"form": form, **got}
     return {"form": form}
-
-
-def _scratch(each, per):
-    """The bytes each state's calls (:class:`Valued`, accesses ``per``) store before loading
-    them or never access."""
-    touched = [frozenset().union(*mine.values()) for mine in per]
-    dead = frozenset().union(*(v.dead for v in each))
-    return frozenset(
-        a for a in dead if all(a in v.dead or a not in t for v, t in zip(each, touched))
-    )
-
-
-def _kept(placed, shut):
-    """``placed`` (``{(pc, store, i): set}``) without the instructions ``shut``."""
-    return {k: v for k, v in placed.items() if k[0] not in shut}
-
-
-def _joined_values(each, states, name):
-    """``{addr: values}`` of the :class:`Valued` field ``name`` joined over the start states:
-    the bytes bound in every state that has them, each with its values in all of them and, in
-    a state that never stores it, the value the state holds there."""
-    bound, left = {}, set()
-    for v in each:
-        bound.update((a, set()) for a in getattr(v, name))
-        left |= getattr(v, f"{name}_open")
-    out = {}
-    for a in sorted(set(bound) - left):
-        values = set()
-        for v, state in zip(each, states):
-            values.update(getattr(v, name).get(a, (state[a],)))
-        out[a] = tuple(sorted(values))
-    return out
 
 
 class Valued:

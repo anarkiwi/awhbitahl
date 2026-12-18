@@ -98,6 +98,56 @@ def test_per_state_of_different_song_sets_keeps_the_side_that_has_them():
     assert F.per_state(two, ({1: frozenset({3})},)) == two
 
 
+def test_joined_song_set_follows_state_by_state():
+    """Parts joined as a song set keep each part's own states in order, where the union of
+    the same parts joins them state by state; the rest is the union's."""
+    got, both = F.joined((SONG, OTHER)), F.union(SONG, OTHER)
+    assert got.states == SONG.states + OTHER.states
+    assert got.state_slots == SONG.state_slots + OTHER.state_slots
+    assert len(both.states) == 1
+    for name in ("accesses", "executed", "edges", "slots", "cells", "fetches", "scratch"):
+        assert getattr(got, name) == getattr(both, name), name
+
+
+def test_an_instruction_one_part_leaves_open_has_no_slot_in_the_join():
+    """``$1003`` loads in both parts and only the song places it: the other part's accesses
+    there are in no slot, so the join holds no slot of it, joined or per state."""
+    bare = dataclasses.replace(OTHER, slots={}, state_slots=({},))
+    for got in (F.union(SONG, bare), F.joined((SONG, bare))):
+        assert got.accesses[(0x1003, False)] == frozenset({0x20, 0x21, 0x22, 0x30})
+        assert got.slots == {} and not any(got.state_slots)
+    assert F.union(SONG, OTHER).slots
+
+
+def test_a_part_run_on_its_own_adds_the_value_its_image_holds():
+    """``$22`` is bound where the song stores it. A part that only loads it holds its image's
+    value there for its whole run, which the song set then holds too; where the parts may
+    share a run that value is not known. A part that stores it unbound leaves no bound."""
+    image, other = bytes(0x10000), bytearray(0x10000)
+    other[0x22] = 9
+    loads = F.Facts(accesses={(0x1003, False): frozenset({0x22})}, cells={}, fetches={})
+    stores = F.Facts(accesses={(0x1009, True): frozenset({0x22})}, cells={}, fetches={})
+    assert F.joined((SONG, loads), (image, bytes(other))).cells == {0x22: (0, 1, 9)}
+    assert F.joined((SONG, loads)).cells == {}
+    assert F.joined((SONG, stores), (image, bytes(other))).cells == {}
+    assert F.joined((SONG, loads), (image, bytes(other))).fetches == {0x1007: (0, 0x10)}
+
+
+def test_joined_scratch_stays_beside_a_part_that_only_stores_it():
+    """Scratch in the song, ``$22`` stays scratch in a song set beside a state that only
+    stores it and not beside one that loads it."""
+    stores = F.Facts(accesses={(0x1009, True): frozenset({0x22})}, scratch=frozenset())
+    loads = F.Facts(accesses={(0x1003, False): frozenset({0x22})}, scratch=frozenset())
+    assert F.joined((SONG, stores, stores)).scratch == frozenset({0x22})
+    assert F.joined((SONG, stores, loads)).scratch == frozenset()
+
+
+def test_joined_of_no_parts_is_empty():
+    got = F.joined(())
+    assert got.accesses == {} and got.states == () and got.slots == {} and got.cells == {}
+    assert got.scratch == frozenset() and got.entry is None
+
+
 #: A synthetic call: it runs $1009, stores $40, bounds $22 to 5, $41 to 9 and $21, which the
 #: song loads unbounded, to 3; it fetches $1007 as $12 and $100A, which no instruction the song
 #: runs holds, as 1.
