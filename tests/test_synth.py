@@ -6,7 +6,7 @@ import progs as W
 import pytest
 
 from awhbitahl import facts as F
-from awhbitahl import runfacts, synth, synthdomain
+from awhbitahl import runfacts, synth, synthcopies, synthdomain
 from awhbitahl.provenance import State
 
 #: A song-data arm: the table's entries never set bit 7, which the store's arm needs.
@@ -63,7 +63,7 @@ cur:    .byte 0
 flag:   .byte 0
 tab:    .byte $C1,$C2
 """
-#: An arm that reads a byte no song reads.
+#: An arm that reads a byte no song reads, constant across one state, not across two.
 UNREAD = """
 play:   LDX cur
         LDA tab,X
@@ -155,9 +155,24 @@ def test_masked_store_arm_is_unreachable_and_never_run():
     assert not got.runs and got.facts.executed == frozenset()
 
 
-def test_arm_reading_an_unread_byte_needs_it():
-    """Every change that takes the arm reads a byte no song reads: the side needs it."""
+def test_arm_reading_a_constant_byte_no_song_reads_is_closed():
+    """The arm reads a byte no song reads, which every state holds alike and play never
+    stores: the run reading it is accepted, its read synthetic."""
     got, labels = synthesized(UNREAD)
+    s = side(got, labels["br"], labels["arm"])
+    assert s.outcome == "closed"
+    assert got.provenance("accesses", ((labels["arm"], False), labels["other"])) == "synthetic"
+
+
+def test_arm_reading_a_byte_the_states_disagree_on_needs_it():
+    """Two states' inits leave the byte the arm reads unalike and no song reads it: every
+    change that takes the arm reads it, so the side needs it."""
+    img, labels = W.assemble(UNREAD, 0x1000)
+    other = bytearray(img)
+    other[labels["other"]] = 8
+    states = [bytes(img), bytes(other)]
+    facts = runfacts.certify(states, labels["play"], [W.IO])
+    got = synth.synth(states, labels["play"], [W.IO], facts, quiet=True)
     s = side(got, labels["br"], labels["arm"])
     assert s.outcome == "unread"
     assert f"${labels['other']:04X}" in s.why
@@ -190,12 +205,12 @@ def test_domain_kinds(src):
     assert not dom.holds(labels["play"], 0) and dom.holds(labels["tab"], 0x81)
 
 
-#: An arm that stores a byte no song stores.
+#: An arm that stores, through an index, a byte no song stores.
 STORES = """
 play:   LDX cur
         LDA tab,X
 br:     BEQ skip
-arm:    STA spare
+arm:    STA spare,X
 skip:   INX
         CPX #$02
         BNE keep
@@ -204,7 +219,7 @@ keep:   STX cur
         RTS
 cur:    .byte 0
 tab:    .byte 0,0
-spare:  .byte 0
+spare:  .byte 0,0
 """
 #: An arm on the register play is entered with, which only ever leaves 0 or 1 in it.
 REGISTER = """
@@ -236,19 +251,21 @@ sel:    .byte 1
 
 
 def test_arm_storing_an_unstored_byte_stays_open():
-    """Every change that takes the arm stores a byte no song stores: the side stays open and
-    its reason counts the refusals."""
+    """Every change that takes the arm stores, through an index, a byte no song stores: the
+    side stays open and its reason counts the refusals."""
     got, labels = synthesized(STORES)
     s = side(got, labels["br"], labels["arm"])
-    assert s.outcome == "open" and "stores outside the song set's objects" in s.why
+    assert s.outcome == "open" and "stores outside play's stores and objects" in s.why
     assert s.tried["situations"] == 2 and s.tried["certified"] == 0
 
 
-#: Per-voice counters: the songs only ever step voice 1's, and the arm steps voice 0's.
+#: Per-voice counters: the songs only ever step voice 1's, and the arm steps voice 0's
+#: through an index.
 VOICES = """
 play:   LDA sel
 br:     BEQ skip
-arm:    STA cnt
+arm:    LDX #$00
+st:     STA cnt,X
 skip:   INC cnt+1
         RTS
 cnt:    .byte 0,0
@@ -273,7 +290,7 @@ def test_arm_storing_another_entry_of_a_stored_object_is_closed():
     got, labels = voices(lambda lab: [range(lab["cnt"], lab["cnt"] + 2)])
     s = side(got, labels["br"], labels["arm"])
     assert s.outcome == "closed"
-    assert got.provenance("accesses", ((labels["arm"], True), labels["cnt"])) == "synthetic"
+    assert got.provenance("accesses", ((labels["st"], True), labels["cnt"])) == "synthetic"
 
 
 @pytest.mark.parametrize(
@@ -290,7 +307,7 @@ def test_arm_storing_an_object_no_song_stores_into_stays_open(objects):
     into: the run is refused."""
     got, labels = voices(objects)
     s = side(got, labels["br"], labels["arm"])
-    assert s.outcome == "open" and "stores outside the song set's objects" in s.why
+    assert s.outcome == "open" and "stores outside play's stores and objects" in s.why
     assert got.runs == ()
 
 
@@ -443,7 +460,8 @@ go:     JMP hd0
 hd0:    INC cnt
         RTS
 hd1:    RTS
-hd2:    INC cnt+1
+hd2:    LDX #$01
+st:     INC cnt,X
         RTS
 pos:    .byte 0
 cnt:    .byte 0,0
@@ -490,19 +508,19 @@ def test_a_dispatch_table_s_unseen_handler_is_reached_by_its_index():
     (run,) = [r for r in got.runs if r.side == (lab["go"], lab["hd2"])]
     assert [(a, v) for a, _, v in run.changed] == [(lab["song"], 2)]
     cnt = lab["cnt"] + 1
-    assert got.provenance("accesses", ((lab["hd2"], True), cnt)) == "synthetic"
+    assert got.provenance("accesses", ((lab["st"], True), cnt)) == "synthetic"
     assert got.provenance("executed", lab["hd2"]) == "synthetic"
 
 
 @pytest.mark.parametrize("objects,dispatch", [(True, False), (False, True)])
 def test_a_dispatch_needs_its_table_and_the_counters_object(objects, dispatch):
     """Without the dispatch table no side leads to the handler; without the counters'
-    object the handler's read of the byte no song touches is refused."""
+    object the handler's indexed store of the byte no song stores is refused."""
     got, lab = dispatched(objects, dispatch)
     assert not got.runs
     if dispatch:
         s = side(got, lab["go"], lab["hd2"])
-        assert (s.outcome, s.why) == ("unread", f"needs ${lab['cnt'] + 1:04X}")
+        assert s.outcome == "open" and "stores outside play's stores and objects" in s.why
     else:
         assert all(s.branch != lab["go"] for s in got.sides)
 
@@ -548,3 +566,137 @@ def test_a_table_s_bytes_play_stores_or_runs_are_not_its_song_data():
     assert lab["play"] not in reach
     plain = synthdomain.domain([bytes(img)], facts, [W.IO], lab["play"])
     assert plain.reach[synthdomain.base_key(bytes(img), lab["rd"])] == {lab["tab"] + 1}
+
+
+#: A countdown no song runs: its byte is song data whose bit 7 every song sets, the arm
+#: compares it with a constant byte no song reads and counts it down by its own store.
+COUNTDOWN = """
+play:   LDA cnt
+br:     BMI out
+arm:    CMP lim
+        BNE dec
+        STA $C000
+dec:    DEC cnt
+out:    RTS
+cnt:    .byte $FF
+lim:    .byte $03
+"""
+
+
+def test_arm_reading_a_constant_and_storing_a_byte_its_code_names_is_closed():
+    """The arm reads a byte no song reads, constant across the song set, and stores the
+    song-data byte its ``DEC`` names: the run is accepted, its compare and store synthetic,
+    and the arm's own branch reached from it."""
+    got, labels = synthesized(COUNTDOWN)
+    s = side(got, labels["br"], labels["arm"])
+    assert s.outcome == "closed"
+    run = next(r for r in got.runs if r.side == (labels["br"], labels["arm"]))
+    assert [a for a, _, _ in run.changed] == [labels["cnt"]]
+    assert got.provenance("accesses", ((labels["arm"], False), labels["lim"])) == "synthetic"
+    assert got.provenance("accesses", ((labels["dec"], True), labels["cnt"])) == "synthetic"
+    assert got.provenance("executed", labels["dec"]) == "synthetic"
+
+
+def test_a_store_through_a_patched_operand_is_not_play_s_own():
+    """A direct store whose operand play patches stores where the patch says, not where its
+    code names: refused outside the song set's stores."""
+    src = """
+play:   LDA sel
+br:     BEQ skip
+arm:    LDA #$00
+st:     STA spare
+skip:   LDA lo
+        STA st+1
+        RTS
+sel:    .byte 0
+lo:     .byte $00
+spare:  .byte 0
+"""
+    img, labels = W.assemble(src, 0x1000)
+    img[labels["lo"]] = (labels["spare"] + 1) & 0xFF
+    states = [bytes(img)]
+    facts = runfacts.certify(states, labels["play"], [W.IO])
+    got = synth.synth(states, labels["play"], [W.IO], facts, quiet=True)
+    s = side(got, labels["br"], labels["arm"])
+    assert s.outcome == "open" and "stores outside play's stores and objects" in s.why
+
+
+#: Two copies of a compare on a voice's song byte. Voice 0's has a join just before its
+#: compare (the songs take its gate both ways), so its chain is the compare alone and no
+#: candidate of its own sets its byte; voice 1's chain reaches its byte.
+COPIES = """
+play:   LDX cur
+        LDA m0
+        CPX #$00
+        BEQ j0
+        NOP
+j0:     CMP #$05
+b0:     BNE n0
+a0:     STA $C000
+n0:     LDA m1
+        CPX #$07
+        BEQ j1
+        NOP
+j1:     CMP #$05
+b1:     BNE n1
+a1:     STA $C001
+n1:     LDA cur
+        EOR #$01
+        STA cur
+        RTS
+cur:    .byte 0
+m0:     .byte 0
+m1:     .byte 0
+"""
+
+
+def test_a_closed_side_is_carried_to_its_copy():
+    """Voice 1's arm closes by its byte; voice 0's copy of that chain takes the analogous
+    change, its own byte set alike, as a certified run of its own."""
+    got, labels = synthesized(COPIES)
+    one = side(got, labels["b1"], labels["a1"])
+    zero = side(got, labels["b0"], labels["a0"])
+    assert one.outcome == "closed" and "carried" not in one.why
+    assert zero.outcome == "closed"
+    assert f"carried from ${labels['b1']:04X}->${labels['a1']:04X}" in zero.why
+    run = next(r for r in got.runs if r.side == (labels["b0"], labels["a0"]))
+    assert run.changed == ((labels["m0"], 0xFF, 0x05),)
+    k = got.runs.index(run)
+    assert got.facts.certificates[k]["ok"]
+    assert got.provenance("executed", labels["a0"]) == "synthetic"
+
+
+def test_a_carried_change_stays_within_the_copy_s_values():
+    """Voice 0's byte is init-only, 0 or 1 by the song: the change carried from voice 1 sets
+    it to 5, no value its kind may take, so it is never made and voice 0's side, which
+    depends on data, stays open."""
+    img, labels = W.assemble(COPIES, 0x1000)
+    m0 = labels["m0"]
+    other = bytearray(img)
+    other[m0] = 1
+    mems = [bytes(img), bytes(other)]
+    states = [State(k, m, (), (m0,)) for k, m in enumerate(mems)]
+    facts = runfacts.certify(mems, labels["play"], [W.IO])
+    got = synth.synth(states, labels["play"], [W.IO], facts, quiet=True)
+    assert side(got, labels["b1"], labels["a1"]).outcome == "closed"
+    assert side(got, labels["b0"], labels["a0"]).outcome == "open"
+    assert all(r.side != (labels["b0"], labels["a0"]) for r in got.runs)
+
+
+@pytest.mark.parametrize(
+    "mode,at,theirs,loc,want",
+    [
+        ("abs", 0x1100, 0x1200, 0x1100, 0x1200),
+        ("absx", 0x1100, 0x1200, 0x1105, 0x1205),
+        ("zpx", 0xF0, 0x10, 0x05, 0x25),
+        ("indy", 0xFE, 0x20, 0xFF, 0x21),
+        ("abs", 0x1100, 0x1200, 0x1010, 0x1030),
+        ("abs", 0x1100, 0x1200, 0x3000, 0x3000),
+        ("abs", 0x1100, 0x1200, synth.REG + 1, synth.REG + 1),
+    ],
+)
+def test_mapped_locations_of_a_copy(mode, at, theirs, loc, want):
+    """A byte an operand of the chain names maps to the copy's operand's, through an index
+    at that index and through a pointer its pointer's; a byte of the chain's own code moves
+    with the copy; any other byte and a register stay."""
+    assert synthcopies.mapped(loc, {(mode, at): theirs}, range(0x1008, 0x1012), 0x20) == want
