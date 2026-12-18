@@ -90,11 +90,12 @@ set of the lattice points seen (bit `k` for `lo + k * stride`), `null` once the 
 `awhbitahl.freerun` observes a program on vagrant-moses' cycle-exact C64 (`vagrant_moses.machine`)
 with the real ROMs (`freerun.real_roms()`, `RomFetchError` offline), the VIC-II, both CIAs and
 their interrupts. `freerun.boot(roms)` resets the machine through the KERNAL's reset vector and
-runs a driver program until it idles at BASIC's input loop (`freerun.READY`).
+runs a driver program until it idles at BASIC's input loop (`vagrant_moses.kernal.READY`).
 
 ```python
 f = freerun.run(image, entry, frames, segments)        # a PRG: SYS entry
 f = freerun.resume(ram, {"pc": pc, "a": a, ...}, frames) # a snapshot: its RAM and registers
+f = freerun.resume(ram, regs, frames, chips=vsf_bytes)    # ... and its chips (x64sc VSF)
 f = freerun.play(image, segments, ((init, port), (play, port)), songs, frames, quiet=True)
 f = freerun.observe(machine, roms, cycles, calls, repeat, every, segments, regs)
 ```
@@ -103,7 +104,12 @@ f = freerun.observe(machine, roms, cycles, calls, repeat, every, segments, regs)
   from an idle loop of three bytes in free RAM. When the program returns, the machine idles
   there with interrupts enabled. Everything after the entry is traced, interrupts included.
 - `resume` loads a 64 KiB RAM (a VICE snapshot's) over the booted machine and leaves `READY`
-  with the snapshot's registers and CPU port. The chips keep the booted KERNAL's state.
+  with the snapshot's registers and CPU port. The chips keep the booted KERNAL's state. With
+  `chips`, the bytes of the x64sc snapshot (VSF) the RAM came from, the machine is instead
+  built by `vagrant_moses.vsf.machine`: the CIAs, VIC-II (beam, raster compare, interrupt
+  latch and mask, colour RAM), SIDs and REU hold the snapshot's state, PAL or NTSC follows its
+  VIC-II, and the run starts at `pc` with no boot state. What does and does not transfer is
+  vagrant-moses' `docs/c64.md` (*VICE snapshots*).
 - `play` calls init per song (A the song less one) and then play once a frame, each under the
   `$01` given and with the interrupt flag set. With `quiet` (a PSID), every interrupt source is
   masked first, as sidplayfp's driver does (`freerun.mask`). Without it (an RSID), the KERNAL's
@@ -113,25 +119,25 @@ f = freerun.observe(machine, roms, cycles, calls, repeat, every, segments, regs)
   sei)`) in turn from the idle loop, then `repeat` every `every` cycles; or, with `regs`, a free
   run from those registers.
 
-Each run is made twice from the same start, on a `clone()` and on the machine itself:
+Each run is one native pass on the machine itself: vagrant-moses' SMC recorder and trace
+(`smc.Recorder`, `smc.Tracer` with `smc.trace_table()`) give the starts, edges, stored values,
+page-1 ranges, stack heights, bank bits, fetched opcodes and data addresses per start, and the
+interrupt kinds entered per handler, with no Python call per instruction. The opcode table
+reads at the operand of the undocumented `NOP` zp/abs/abs,X forms, as the CPU does; `JSR`,
+`BRK`, `PHA` and `PHP` store only by their pushes.
 
-1. The native pass arms vagrant-moses' SMC recorder and trace (`smc.Recorder`, `smc.Tracer`
-   with `freerun.trace_table()`, built from cloudchaymber's opcode table). It gives the starts,
-   edges, stored values, page-1 ranges, stack heights and bank bits per start, with no Python
-   call per instruction.
-2. The site pass traps (`set_trap`) only at the starts whose bytes the run stores to, or whose
-   addressing is indexed or indirect. Each trap records the opcode fetched and the data address.
-   A trapped start is dropped once none of its bytes can change: every value the native pass saw
-   stored there is the one it holds. A start with constant zero-page or absolute addressing has
-   its address from its own bytes.
-
-`entries` are the starts reached through the hardware NMI and IRQ vectors, as the CPU reads
-them under each bank configuration the run used.
+`entries` names each handler the CPU entered while the trace was open `nmi`, or `irq` for an
+IRQ source or `BRK` (through the IRQ vector). `entry_beams` gives the raster `[line, line
+cycle]` (`machine.beam`) of each distinct position the CPU began entering a handler at, from
+the machine's entry events. The handler of each event is the hardware vector's target under
+the CPU port and vector bytes of that cycle (from recorder watches on `$00-$01` and
+`$FFFA-$FFFF`, taken once a frame, and the host's own writes).
 
 ### Run states and stages
 
 `states` and `stages` repeat a `run` (an `int` entry) or a `resume` (a dict of registers as
-`entry`, with `image` as the whole RAM) and conclude from it.
+`entry`, with `image` as the whole RAM and, with `chips`, a snapshot's chip state) and
+conclude from it.
 
 ```python
 end, unpacked = freerun.states(image, entry, frames, segments, at=["end", "unpacked"])
@@ -145,8 +151,9 @@ run's start: the registers (`pc a x y sp p`), the CPU port (`port_dir`, `port_da
 and `$01`), and `uint8` arrays of the 64 KiB `ram`, the `colour` RAM's nybbles and the `vic`,
 `cia1` and `cia2` registers as the machine holds them. The machine holds no SID, so `sid` is
 the last value the run wrote to each of its 32 registers (0 for none). With `jammed`, the CPU
-stopped at a `JAM` at `pc`. `regs()` gives what `resume` takes. `snapshot(machine)` gives
-the state of any machine.
+stopped at a `JAM` at `pc`. `line` and `line_cycle` are the VIC-II beam's raster line and
+line cycle there (`machine.beam`), so a stage's cut has its beam as `stage.state.line`.
+`regs()` gives what `resume` takes. `snapshot(machine)` gives the state of any machine.
 
 A `Cut` (or the text `freerun.cut` parses) names where `states` takes one. A cut the run never
 reaches gives None.
@@ -176,4 +183,24 @@ The passes behind them, each from the same start:
 2. A pass trapping those starts and the cut pcs finds the cut cycles; a cycle cut runs to its
    cycle and traps the next decode.
 3. A replay runs to each cut cycle, takes the state there and, for a stage, a `clone()` the
-   stage's facts are observed on (two passes, as above) up to the next cut.
+   stage's facts are observed on (one native pass, as above) up to the next cut.
+
+### Value search and who writes this
+
+```python
+freerun.where(states_or_stages, value)    # [[addr, ...] per state]: value a byte or bytes
+w = freerun.who_writes(image, entry, frames, lo, hi, segments, at="end", limit=4096)
+w.last[addr]   # {"kind", "pc", "op", "cycle"}: the last write that changed the byte
+w.log          # [{"cycle", "addr", "pc", "value", "old", "op", "kind"}, ...], oldest first
+w.dropped      # writes the log lost past `limit`
+```
+
+`where` searches the RAM of each `RunState` (or `Stage`'s state; None stays None) for a byte
+or a byte string and gives its ascending start addresses. `who_writes` runs as `states` does
+(`entry` an `int` or a dict of registers, `chips` as `resume`) up to the cut `at` (None if
+the run never reaches it), with vagrant-moses' recorder armed: `Recorder.writers(lo, hi)` for
+each byte's last writer and `Recorder.watch(lo, hi, limit)` for the latest `limit` writes,
+a store of the value already held included. `kind` is one of `smc.WRITERS` (`cpu`,
+`irq_push`, `nmi_push`, `brk_push`, `reu_dma`, `cpu_port`, ...); `op` is the opcode for
+`cpu` and `cpu_port`, else None; `cycle` counts from the run's start (a push: its handler's
+first decode). The host's own writes (the call frame, the CPU port) are not kept.

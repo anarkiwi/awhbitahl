@@ -4,6 +4,7 @@
 import crunch_progs as C
 import numpy as np
 import pytest
+from vagrant_moses import kernal
 from vagrant_moses import roms as vroms
 
 from awhbitahl import freerun
@@ -126,5 +127,5 @@ def test_stack_keyed_decrypt_is_a_stage(roms):
 def test_snapshot_of_a_booted_machine(roms):
     m = freerun.boot(roms)
     s = freerun.snapshot(m, m.cycle - 5)
-    assert s.cycle == 5 and s.pc == freerun.READY and not s.jammed
+    assert s.cycle == 5 and s.pc == kernal.READY and not s.jammed
     assert not s.sid.any() and int(s.ram[0x0314]) | int(s.ram[0x0315]) << 8 == 0xEA31
