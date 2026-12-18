@@ -927,18 +927,7 @@ def _proven_stores(sets, unproven_at):
 def _all(song, syn):
     """The song facts with every one of the synthetic facts ``syn``, its stores among them,
     as synth's own frontier and proofs take them."""
-    both = kept_scratch(song, syn), kept_scratch(syn, song)
-    return dataclasses.replace(
-        song,
-        accesses=merge(song.accesses, syn.accesses),
-        executed=song.executed | syn.executed,
-        edges=song.edges | syn.edges,
-        slots=None if song.slots is None else merge(song.slots, syn.slots or {}),
-        bases=None if song.bases is None else merge(song.bases, syn.bases or {}),
-        cells=_song_values(song, syn, "cells", frozenset()),
-        scratch=None if None in both else both[0] | both[1],
-        fetches=_all_fetches(song, syn),
-    )
+    return _joined(song, syn, {}, _all_fetches(song, syn))
 
 
 def _all_fetches(song, syn):
@@ -964,6 +953,13 @@ def join(song, synthesized):
     syn = synthesized.facts
     bad = unproven(song, synthesized)
     every = frozenset().union(*bad.values())
+    return _joined(song, syn, bad, _song_values(song, syn, "fetches", every))
+
+
+def _joined(song, syn, bad, fetches):
+    """The song facts with the synthetic facts ``syn`` but the stores ``bad`` names
+    (:func:`unproven`), the joined ``fetches`` given."""
+    every = frozenset().union(*bad.values())
     both = kept_scratch(song, syn), kept_scratch(syn, song)
     return dataclasses.replace(
         song,
@@ -978,7 +974,7 @@ def join(song, synthesized):
         ),
         cells=_song_values(song, syn, "cells", every),
         scratch=None if None in both else both[0] | both[1],
-        fetches=_song_values(song, syn, "fetches", every),
+        fetches=fetches,
     )
 
 
