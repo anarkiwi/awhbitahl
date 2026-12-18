@@ -68,13 +68,30 @@ situation run once, and its orbit is the first repeat of its state.
 
 A unit with any other link is closed. Such a link is keyed on the read-value classes of its
 cell: the values, under the link's mask, that the cell takes over the source unit's nodes (and
-those the units that may store it first leave), never the source unit's phase. From the unit's
+those the units that may store it first leave). Where the unit has a projection (below) of
+period `lam_p` and the link's source unit has a cycle of its own of period `lam_w` (its orbit,
+or its projection where it is closed), the link is instead keyed on the unit's own phase
+(*congruence*): at a node met at phase `i` of the projection, the link holds the values its
+source holds at the calls `t` with `t ≡ i + next (mod g)`, `g = gcd(lam_p, lam_w)` (the call
+`i` itself within the preperiods). A closed source contributes the nodes its closure reaches
+at those calls of its own projection. The projection is found by closing the unit once over
+the read-value classes; the unit is then closed again with congruence, and only that closure
+is kept. Each link's `g` is recorded in the composition's `moduli` (0 where the link is
+folded or keyed on its classes). From the unit's
 start, every state reachable with each such link holding any of its values is stepped, and
 each situation is run once: at a state, the situation is run with the links read so far at
 every combination of their values, and a run that reads another link widens them. The
 situations of a closed unit are its claim; its orbit is recorded as `(0, 0)` and the joint
 period as 0. The joint period is never needed for the proof: every call's node of the unit is
 one the closure reaches, since each call's link values are among those it steps with.
+
+What a closed unit claims: the nodes reachable with each link at the values its source can
+hold at the node's phase. That is the set of nodes its calls meet where the correlation
+between the unit and its links runs through their periods: a link whose values at a phase
+class are correlated with each other or with the unit's columns other than through the phase
+(two links that always hold equal values, say) still lets the closure reach nodes no call
+meets. Whether the facts are exact is not left to that: the sandwich (below) proves them
+exact or refuses the certificate.
 
 A closed unit's *projection* is the most columns of its node whose next values are, in every
 situation run, a function of their own values and the folded phase. They have an orbit of
@@ -104,7 +121,8 @@ layout and checks that:
   of the calls run whole are the composed nodes, and at every call of the first `PREFIX`, a
   closed unit's cells are among the nodes its closure reaches;
 - the first `PREFIX` calls, run whole, make no access and take no edge the claim lacks, and
-  each returns.
+  each returns;
+- where a unit is closed, the sandwich holds (below).
 
 The transition reruns carry the proof. The composition follows only its tabulated transitions
 (a situation to its next node, with its accesses and edges), so checking each transition once,
@@ -117,6 +135,26 @@ They do not compare the whole memory's orbit. The composed orbit is that of the 
 cells, which repeat no later than the whole memory and often sooner: a byte no later run reads
 (an output, or a counter that steers nothing) can keep the whole memory from repeating while
 every access already has, so requiring the two orbits to be equal would refuse a correct claim.
+
+## The sandwich
+
+A closed unit's closure over-approximates: what its situation runs show is an upper bound `U`
+on its calls' facts, and what its first `N` calls played show is a lower bound `L`. Where they
+are equal the facts are exact, whatever the node sets.
+
+- Accesses and edges (`certificate.verify`): the first `N = PREFIX` calls are run whole; while
+  the closure claims an access or edge they do not make, `N` doubles. The certificate fails
+  `"inexact"` where `SANDWICH` calls still do not make them, or where the whole state repeats
+  first (no more calls can).
+- Value facts (`runfacts.valued`): slots, base and index pairs, fetches, cells, their open
+  sets and scratch are each built twice by the same steps, from the runs and lead (`U`) and
+  from `N` calls played (`L`), starting at the verdict's `N` and doubling the same way. The
+  certificate is `Unproven` where they still differ at `SANDWICH` calls or after the whole
+  state repeats, naming the facts that differ.
+
+A call played that makes an access, edge or value the closure lacks is refused at once. The
+record of a sandwiched certificate says `"claim": "sandwich"` and the `"sandwich"` calls
+played; the lift never receives facts of a closure that the played calls did not reach.
 
 ## Run facts
 

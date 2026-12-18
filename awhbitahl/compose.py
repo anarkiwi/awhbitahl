@@ -43,6 +43,8 @@ ROUNDS = 256
 #: The most calls the check runs whole, and the calls among them it compares unit cells at.
 PREFIX = 1 << 20
 SAMPLES = 64
+#: The most calls the sandwich of a closed composition plays before it refuses as inexact.
+SANDWICH = 1 << 26
 
 Refused = S.Refused
 
@@ -562,6 +564,7 @@ def compose(
         "folded": [u[4] for u in got["units"]],
         "closed": [u[5] for u in got["units"]],
         "nodes": [u[6] for u in got["units"]],
+        "moduli": [list(u[7]) for u in got["units"]],
         "runs": [u[2] for u in got["units"]],
         "seconds": {k: round(v, 3) for k, v in clock.items()},
     }

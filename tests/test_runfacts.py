@@ -176,6 +176,7 @@ def test_the_whole_states_repeat_bounds_every_stored_byte():
     rec = facts.certificates[0]
     assert rec["form"] == "closure" and rec["calls"] == 5 and rec["ok"]
     assert rec["cells_open"] == 0 and rec["slots_open"] == []
+    assert "claim" not in rec and "sandwich" not in rec
     assert facts.cells[labels["tmp"]] == (0, 1, 2, 3, 4)
     assert facts.cells[labels["cur"]] == (0, 1, 2, 3)
     assert not facts.fetches

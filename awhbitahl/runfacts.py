@@ -102,7 +102,7 @@ def _proved(state, pc, volatile, limit):
         if not store and vol[list(at)].any():
             raise Unproven(f"entry ${pc:04X} loads a volatile address at ${q:04X}")
         mine[(q, store)] = mine.get((q, store), frozenset()) | frozenset(at)
-    got = valued(state, pc, cert, mine, volatile, limit)
+    got = valued(state, pc, cert, mine, volatile, limit, verdict.sandwich)
     record = {"calls": cert.calls, "feed": len(cert.feed), "ok": verdict.ok, **_form(cert)}
     return mine, cert.edges, got, {**record, "assumed": list(verdict.assumed)}
 
@@ -216,16 +216,19 @@ class Valued:
         cells_open, fetches_open: the cells of each kind the calls do not bound, a data cell
             that may hold every value among them.
         dead, live: the bytes no call loads before storing it, and those some call does.
+        sandwich: of a closed composition, the calls played whose facts are its closure's
+            (``docs/segmentation.md``, *The sandwich*); 0 otherwise.
     """
 
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-    def __init__(self, placed, cells, fetches, dead, live):
+    def __init__(self, placed, cells, fetches, dead, live, sandwich=0):
         self.slots, self.pairs, self.open = placed
         every = {a for a, v in cells[0].items() if len(v) == 0x100}
         self.cells = {a: v for a, v in cells[0].items() if a not in every}
         self.cells_open = set(cells[1]) | every
         self.fetches, self.fetches_open = fetches
         self.dead, self.live = frozenset(dead), frozenset(live)
+        self.sandwich = sandwich
 
     def record(self):
         """The JSON-ready counts of a certificate's record."""
@@ -237,21 +240,23 @@ class Valued:
             "fetches": len(self.fetches),
             "fetches_open": [f"{a:04x}" for a in sorted(self.fetches_open)],
             "scratch": len(self.dead - self.live),
+            **({"claim": "sandwich", "sandwich": self.sandwich} if self.sandwich else {}),
         }
 
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-def valued(state, pc, cert, acc, volatile, limit=LIMIT):
+def valued(state, pc, cert, acc, volatile, limit=LIMIT, sandwich=0):
     """The :class:`Valued` of certificate ``cert`` of entry ``pc`` from ``state``, an
     image of the whole address space,
     ``acc`` its accesses ``{(pc, store): addresses}``: its calls replayed once each
     (jennings' :mod:`~awhbitahl.facts` stages, each class's first call where a value
     is not asked for), the slots and pairs where they join to the certified accesses, the
     values each code cell held when fetched where the certificate bounds them, the values each
-    data cell of the feed held, and the bytes dead at entry."""
+    data cell of the feed held, and the bytes dead at entry; ``sandwich`` the calls whose
+    accesses and edges a closed composition's verdict found its closure's."""
     mine = F.Facts(acc, frozenset({pc} | {q for e in cert.edges for q in e}))
     if isinstance(cert, V.Composed):
-        return composed_valued(state, pc, cert, mine, volatile)
+        return composed_valued(state, pc, cert, mine, volatile, sandwich)
     ran = C.Calls(state, pc, max_cycles=MAX_CYCLES)
     run = {"limit": limit, "max_cycles": MAX_CYCLES}
     passes = F.Passes(state, pc, cert, mine, **run, calls=ran)
@@ -277,26 +282,21 @@ def _bits(raw, n):
     return [set(np.flatnonzero(b).tolist()) for b in bits]
 
 
-def _lead_noted(state, pc, cert, stores, asked):
-    """``(slots, pairs, open, fetched, stored, early)`` of the whole calls before ``cert``'s
-    first cut call (``stores`` the bool bytes stored), ``asked`` the bool code and data bytes
-    whose values are asked for;
-    ``fetched`` ``{addr: (values, kind)}`` as the composed runs note them."""
-    if not cert.lead:
+def _noted_calls(state, pc, n, stores, asked):
+    """``(slots, pairs, open, fetched, stored, early)`` of the first ``n`` whole calls
+    (``stores`` the bool bytes stored), ``asked`` the bool code and data bytes whose values
+    are asked for; ``fetched`` ``{addr: (values, kind)}`` as the composed runs note them, and
+    ``early`` the bytes some call loads before storing them."""
+    if not n:
         return {}, {}, set(), {}, {}, set()
-    slots, pairs, shut = F.slots(state, pc, cert.lead, stores, max_cycles=MAX_CYCLES)
-    got = F.valued(state, pc, cert.lead, asked[0], max_cycles=MAX_CYCLES, pairs=False)
+    slots, pairs, shut = F.slots(state, pc, n, stores, max_cycles=MAX_CYCLES)
+    got = F.valued(state, pc, n, asked[0], max_cycles=MAX_CYCLES, pairs=False)
     cells, bits, seen, other = got.cells()
     cells = np.frombuffer(cells, np.uint16).tolist()
     kinds = [int(f) | int(o) << 1 for f, o in zip(seen, other)]
     fetched = {a: (v, k) for a, v, k in zip(cells, _bits(bits, len(cells)), kinds) if k}
-    held = F.stored_values(state, pc, cert.lead, asked[1], max_cycles=MAX_CYCLES)
-    early, m = set(), mpu_of(NativeMemory(bytes(state)[:0x10000]))
-    for _ in range(cert.lead):
-        _, log = m.run_to_rts_accesses(pc, cert.acc, MAX_CYCLES)
-        log = np.asarray(log, np.int64)
-        _, first = np.unique(log & 0xFFFF, return_index=True)
-        early.update((log[first][(log[first] >> 16 & 1) == 0] & 0xFFFF).tolist())
+    held = F.stored_values(state, pc, n, asked[1], max_cycles=MAX_CYCLES)
+    early = set(F.loaded_first(state, pc, n, max_cycles=MAX_CYCLES))
     return slots, pairs, set(shut), fetched, {a: set(v) for a, v in held.items()}, early
 
 
@@ -334,46 +334,106 @@ def _fetched(state, pc, cert, noted, lead, cells):
     return values, shut
 
 
-def composed_valued(state, pc, cert, mine, volatile):
+# pylint: disable-next=too-many-arguments,too-many-positional-arguments,too-many-locals
+def composed_valued(state, pc, cert, mine, volatile, sandwich=0):
     """The :class:`Valued` of composed certificate ``cert`` (accesses and instructions
     ``mine``): what its runs and lead calls show, a unit's cell's values widened past its mask,
-    a byte no run stores bound, and a byte dead where no run loads it before storing it."""
+    a byte no run stores bound, and a byte dead where no run loads it before storing it. Of a
+    closed one, sandwiched (:func:`_sandwiched`) from the ``sandwich`` calls its verdict
+    played."""
     loaded, stores, code = F.footprint(mine, state)
-    data = stores & (~code | loaded)
+    data, cand = stores & (~code | loaded), loaded & stores
     for lo, hi in F.exclude(_spans(volatile)):
-        data[lo:hi] = False
+        data[lo:hi] = cand[lo:hi] = False
     noted = K.noted(state, cert.composition(), pc, acc=cert.acc, max_cycles=cert.max_cycles)
-    lead = _lead_noted(state, pc, cert, stores, (code & stores, data))
+    asked = (stores, (code & stores, data))
+    lead = _noted_calls(state, pc, cert.lead, *asked)
     keys = np.frombuffer(noted["slots"], np.uint64).astype(np.int64)
     twos = np.frombuffer(noted["pairs"], np.uint64).astype(np.int64)
     bad = set(noted["open"]) | lead[2]
     bad |= {int(q) for q in np.unique(keys >> 36) if stores[q]}
     at = F.merge(F._decoded([keys], bad, F._address), lead[0])  # pylint: disable=protected-access
     pairs = F.merge(F._decoded([twos], bad, F._pair), lead[1])  # pylint: disable=protected-access
+    fetched, open_ = _fetched(state, pc, cert, noted, lead[3], np.flatnonzero(code & stores))
+    addrs, raw = noted["stored"]
+    held = dict(zip(addrs, _bits(raw, len(addrs))))
+    still = set(np.flatnonzero(data).tolist()) - set(held)
+    for a, v in lead[4].items():
+        held[a] = held.get(a, set()) | v
+    ctx = (state, cert, mine, data, cand, still, open_)
+    got = _finish(ctx, (at, pairs, bad), fetched, held, set(noted["early"]) | lead[5])
+    if cert.closed:
+        got.sandwich = _sandwiched(ctx, got, asked, bad, sandwich or K.PREFIX)
+    return got
+
+
+def _finish(ctx, placed, fetched, held, early):
+    """The :class:`Valued` of a composed certificate (``ctx`` its state, certificate,
+    accesses, data and scratch candidate bytes, the data bytes no run stores and the code
+    bytes left open) from ``placed`` ``(slots, pairs, bad)``, the values ``fetched`` of its
+    stored code bytes and ``held`` of its data bytes, and the bytes loaded ``early``."""
+    state, cert, mine, data, cand, still, open_ = ctx
+    at, pairs, bad = placed
     left = F.differ(at, mine.accesses, bad)
     shut = left | bad
     at = {q: v for q, v in at.items() if q[0] not in shut}
     pairs = {q: v for q, v in pairs.items() if q[0] not in shut}
     image, feed = np.frombuffer(bytes(state)[:0x10000], np.uint8), set(cert.feed)
-    fetched, open_ = _fetched(state, pc, cert, noted, lead[3], np.flatnonzero(code & stores))
-    addrs, raw = noted["stored"]
-    held = dict(zip(addrs, _bits(raw, len(addrs))))
-    still = set(np.flatnonzero(data).tolist()) - set(held)
     values = {
-        a: tuple(sorted({int(image[a])} | held.get(a, set()) | lead[4].get(a, set())))
+        a: tuple(sorted({int(image[a])} | held.get(a, set())))
         for a in np.flatnonzero(data).tolist()
         if a in feed or a in still
     }
     values = F.widened(values, cert.masks)
     fetched = {a: tuple(v) for a, v in F.widened(fetched, cert.masks).items() if a not in open_}
-    early = set(noted["early"]) | lead[5]
-    cand = loaded & stores
-    for lo, hi in F.exclude(_spans(volatile)):
-        cand[lo:hi] = False
     dead = [a for a in np.flatnonzero(cand).tolist() if a not in early]
     live = [a for a in np.flatnonzero(cand).tolist() if a in early]
     data_open = set(np.flatnonzero(data).tolist()) - feed - still
     return Valued((at, pairs, shut), (values, data_open), (fetched, open_), dead, live)
+
+
+#: The fields of a :class:`Valued` the sandwich compares.
+SANDWICHED = (
+    "slots",
+    "pairs",
+    "open",
+    "cells",
+    "cells_open",
+    "fetches",
+    "fetches_open",
+    "dead",
+    "live",
+)
+
+
+def _played(n):
+    """Whether :func:`~awhbitahl.certificate.verify` played ``n`` calls without the whole
+    state repeating: it plays :data:`~awhbitahl.compose.PREFIX` calls doubled."""
+    k, r = divmod(n, K.PREFIX)
+    return r == 0 and k & (k - 1) == 0
+
+
+def _sandwiched(ctx, upper, asked, bad, n):
+    """The calls played whose :class:`Valued` is ``upper``, a closed composition's, the
+    sandwich: what the closure's runs show is an upper bound on its calls' facts, what its
+    first ``n`` calls played show a lower bound, and the two equal make it exact. ``n``
+    doubles until they agree; raises :class:`Unproven` where
+    :data:`~awhbitahl.compose.SANDWICH` calls played do not, naming the fields that
+    differ."""
+    state, cert = ctx[0], ctx[1]
+    image = np.frombuffer(bytes(state)[:0x10000], np.uint8)
+    code = np.flatnonzero(asked[1][0]).tolist()
+    while True:
+        got = _noted_calls(state, cert.pc, n, *asked)
+        fetched = {a: sorted({int(image[a])} | set(got[3].get(a, (set(), 0))[0])) for a in code}
+        lower = _finish(ctx, (got[0], got[1], bad | got[2]), fetched, got[4], got[5])
+        differ = [k for k in SANDWICHED if getattr(upper, k) != getattr(lower, k)]
+        if not differ:
+            return n
+        if n >= K.SANDWICH or not _played(n):
+            how = f"entry ${cert.pc:04X}: its closure's {', '.join(differ)} are not those"
+            raise Unproven(f"{how} of {n} calls played")
+        n *= 2
 
 
 def _spans(volatile):

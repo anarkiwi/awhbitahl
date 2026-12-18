@@ -373,7 +373,9 @@ class Verdict:
             (a segment reads a volatile address before writing it) and ``"cycles"`` (the
             segments' longest runs could together pass ``max_cycles``). ``"inputs"``: a load
             of ``inputs`` is not shown to reach only stores to volatile addresses
-            (``dependent`` names it).
+            (``dependent`` names it). Of a closed :class:`Composed`, ``"inexact"``: the
+            accesses and edges its closure claims are not those of its first
+            :data:`~awhbitahl.compose.SANDWICH` calls played.
         detail: that failure in words.
         calls: the calls replayed.
         accesses: ``(pc, kind)`` to the addresses the certificate lists that no replayed call
@@ -390,6 +392,8 @@ class Verdict:
             to reach more than stores to volatile addresses.
         reached: ``(pc, address, volatile)``: a volatile address a load's value is left in.
         forks: the runs made again with other bytes of the loads of inputs.
+        sandwich: of a closed :class:`Composed`, the calls played whose accesses and edges
+            are the closure's (the sandwich, ``docs/segmentation.md``).
     """
 
     ok: bool
@@ -403,6 +407,7 @@ class Verdict:
     dependent: tuple = ()
     reached: tuple = ()
     forks: int = 0
+    sandwich: int = 0
 
 
 @dataclass(frozen=True)
@@ -1074,8 +1079,12 @@ def verify(
         return _verify_segments(state, cert, remap)
     if isinstance(cert, Composed):
         got = K.check(state, cert.composition(), cert.pc, acc=cert.acc, max_cycles=cert.max_cycles)
-        got = got or _prefix(state, cert)
-        return Verdict(True, calls=cert.calls) if got is None else Verdict(False, *got)
+        if got is not None:
+            return Verdict(False, *got)
+        got, played = _prefix(state, cert)
+        if got is not None:
+            return Verdict(False, *got, sandwich=played)
+        return Verdict(True, calls=cert.calls, sandwich=played if cert.closed else 0)
     failure, acc, edges = _replay(state, cert, remap)
     if failure:
         return Verdict(False, *failure, calls=cert.calls)
@@ -1125,26 +1134,34 @@ def verify(
 
 
 def _prefix(state, cert):
-    """``(failed, detail)`` where the first :data:`~awhbitahl.compose.PREFIX` of composed
-    ``cert``'s calls (all of them where a unit is closed), run whole from ``state``, make an
-    access or take an edge it does not claim, or one does not return; None where they stay
-    within it."""
-    keys = _access_keys(cert.accesses)
-    stores = np.union1d(keys[keys >> 16 & 1 == 1] & 0xFFFF, np.arange(C.STACK.start, C.STACK.stop))
+    """``(failure, calls)``: ``failure`` ``(failed, detail)`` where composed ``cert``'s calls,
+    run whole from ``state``, make an access or take an edge it does not claim, or one does
+    not return, None where they stay within it; ``calls`` the calls run. Its first
+    :data:`~awhbitahl.compose.PREFIX` calls (all of them where it has fewer) are run; where a
+    unit is closed, the calls run double until they make every access and take every edge it
+    claims, and it fails ``"inexact"`` where :data:`~awhbitahl.compose.SANDWICH` do not."""
+    mine, theirs = _access_keys(cert.accesses), _edge_keys(cert.edges)
+    stores = np.union1d(mine[mine >> 16 & 1 == 1] & 0xFFFF, np.arange(C.STACK.start, C.STACK.stop))
     spans = [range(lo, min(hi, 0x10000)) for lo, hi in cert.volatile]
     cells = memo.state_cells(keep=[range(int(a), int(a) + 1) for a in stores], volatile=spans)
     calls = K.PREFIX if cert.closed else min(cert.calls, K.PREFIX)
-    args = (cert.pc, cert.acc, cert.max_cycles, calls)
-    end, calls, acc, edges = C.machine(state).orbit(*args, cells=cells)
-    if end not in ("open", "closed"):
-        return "replay", "call %d ended as %r" % (calls - 1, end)
-    acc, edges = np.asarray(acc, np.int64), np.asarray(edges, np.int64)
-    if (
-        np.setdiff1d(acc, _access_keys(cert.accesses)).size
-        or np.setdiff1d(edges, _edge_keys(cert.edges)).size
-    ):
-        return "accesses", "the calls run whole make accesses or take edges it does not claim"
-    return None
+    while True:
+        args = (cert.pc, cert.acc, cert.max_cycles, calls)
+        end, ran, acc, edges = C.machine(state).orbit(*args, cells=cells)
+        if end not in ("open", "closed"):
+            return ("replay", "call %d ended as %r" % (ran - 1, end)), ran
+        ran = min(ran, calls)
+        acc, edges = np.asarray(acc, np.int64), np.asarray(edges, np.int64)
+        if np.setdiff1d(acc, mine).size or np.setdiff1d(edges, theirs).size:
+            how = "the calls run whole make accesses or take edges it does not claim"
+            return ("accesses", how), ran
+        short = np.setdiff1d(mine, acc).size, np.setdiff1d(theirs, edges).size
+        if not cert.closed or not any(short):
+            return None, ran
+        if end == "closed" or calls >= K.SANDWICH:
+            how = "its closure claims %d accesses and %d edges the first %d calls do not make"
+            return ("inexact", how % (*short, ran)), ran
+        calls *= 2
 
 
 def _orbit(m, cert, limit, **state):

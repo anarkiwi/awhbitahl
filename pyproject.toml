@@ -103,7 +103,6 @@ strict-roots = true
 "target/**" = "cargo build output, gitignored"
 
 [tool.pysayme.allow]
-"tests/facts_reference.py:scratch -> awhbitahl/facts.py:scratch" = { reason = "the call by call loop the class replay of scratch is tested against, kept apart on purpose", claim = "reference" }
 
 [tool.pysayme.ignore-dists]
 pytest = "test runner: tests call it, they do not reimplement it"

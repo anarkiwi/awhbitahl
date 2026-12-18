@@ -2089,7 +2089,7 @@ fn verify_transitions<'py>(
 /// cell, mask, unit or None for its own, column, next, [(unit, export)])], [(cell, mask)]
 /// exports)``): a dict of ``failed``, ``detail`` and ``at`` where a
 /// run or the composition is refused, else of ``units`` (per unit ``(mu, lam, runs, steps,
-/// folded, closed, nodes)``), ``mu`` and ``lam`` of all their cells together (``lam``
+/// folded, closed, nodes, moduli)``), ``mu`` and ``lam`` of all their cells together (``lam``
 /// 0 where a unit is closed), ``probed`` per unit its cells at each call of ``probes`` (for a
 /// closed unit every node it reaches, ascending),
 /// ``accesses`` and ``edges`` (uint64 keys), ``cycles`` and ``live`` per segment, ``feed``
@@ -2189,6 +2189,7 @@ fn compose_units<'py>(
                 f.folded.clone(),
                 f.closed,
                 f.nodes,
+                f.moduli.clone(),
             )
         })
         .collect();

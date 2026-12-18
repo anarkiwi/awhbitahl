@@ -477,11 +477,95 @@ def test_a_closed_unit_reaches_every_node_a_call_meets(phased):
     assert _closed_nodes(got, 2) >= met
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a closed unit keys each link on the values its cell takes over the source unit's "
-    "nodes, not on the source's phase: it reaches (node, value) pairs no call meets",
-)
 def test_a_closed_unit_reaches_only_the_nodes_some_call_meets(phased):
+    """Voice 0 keys the counter's low bit on its own phase (``tog``'s period 2, the
+    counter's 1 << 17): each phase meets one value, and the closure is exact."""
     _ram, got = phased
+    assert got.stats["moduli"][2] == [2, 2]
     assert _closed_nodes(got, 2) == PHASED_NODES
+
+
+#: Voice 1 steps ``cnt`` and ``twin`` alike; voice 0, closed over both with its own phase
+#: ``tog``, stores to ``$b406`` only where they differ. Keyed on its phase each link takes
+#: every value of its class, so the closure meets ``cnt != twin``, a node no call meets.
+TWINS = """
+    ldx #1
+loop cpx #1
+    bne v0
+    inc cnt
+    inc twin
+    jmp next
+v0  lda tog
+    eor #1
+    sta tog
+    eor cnt
+    and #1
+    beq +
+    nop
++   lda cnt
+    sec
+    sbc twin
+    sta imm+1
+imm lda #0
+    sta $b407
+    beq next
+    sta $b406
+next dex
+    bpl loop
+    rts
+cnt !byte 0
+twin !byte 0
+tog !byte 0
+"""
+#: :data:`TWINS` without the store: the difference reaches only an operand fetched.
+TWINS_FETCH = TWINS.replace("    beq next\n    sta $b406\n", "")
+
+
+def _closed_cert(src):
+    ram, _s = G.T.image(src)
+    cert = R.composed(ram, PLAY, [IO], folds=((), (), ()))
+    assert cert.closed
+    return ram, cert
+
+
+def _valued(ram, cert, verdict):
+    mine = {(q, kind == C.STORE): frozenset(at) for (q, kind), at in cert.accesses.items()}
+    return R.valued(ram, PLAY, cert, mine, [IO], sandwich=verdict.sandwich)
+
+
+def test_the_sandwich_refuses_a_closure_that_claims_an_access_no_call_makes():
+    """The whole state repeats after 256 calls, none of which store to ``$b406``: the
+    closure's accesses are not theirs, and no more calls can make them so."""
+    ram, cert = _closed_cert(TWINS)
+    got = V.verify(ram, cert)
+    assert not got.ok and got.failed == "inexact"
+    assert got.sandwich == 257
+    assert "1 accesses" in got.detail
+
+
+def test_the_sandwich_refuses_a_closure_that_claims_a_value_no_call_fetches():
+    """Accesses and edges agree, but the closure fetches ``imm``'s operand with a value no
+    call does: the value facts are refused, naming them."""
+    ram, cert = _closed_cert(TWINS_FETCH)
+    verdict = V.verify(ram, cert)
+    assert verdict.ok and verdict.sandwich == 257
+    with pytest.raises(R.Unproven, match="fetches"):
+        _valued(ram, cert, verdict)
+
+
+def test_an_exact_closure_is_sandwiched_and_says_so():
+    """:data:`PHASED`'s closure is exact: its first :data:`~awhbitahl.compose.PREFIX` calls
+    make every access and every value fact it claims, and the record says so."""
+    ram, cert = _closed_cert(PHASED)
+    verdict = V.verify(ram, cert)
+    assert verdict.ok and verdict.sandwich == K.PREFIX
+    got = _valued(ram, cert, verdict).record()
+    assert got["claim"] == "sandwich" and got["sandwich"] == K.PREFIX
+
+
+@pytest.mark.parametrize(
+    "n, played",
+    [(K.PREFIX, True), (4 * K.PREFIX, True), (3 * K.PREFIX, False), (257, False)],
+)
+def test_played_tells_a_doubled_prefix_from_a_repeat(n, played):
+    assert R._played(n) is played  # pylint: disable=protected-access
