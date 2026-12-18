@@ -555,12 +555,13 @@ def test_the_sandwich_refuses_a_closure_that_claims_a_value_no_call_fetches():
 
 def test_an_exact_closure_is_sandwiched_and_says_so():
     """:data:`PHASED`'s closure is exact: its first :data:`~awhbitahl.compose.PREFIX` calls
-    make every access and every value fact it claims, and the record says so."""
+    make every access and value fact it claims, and the record says so."""
     ram, cert = _closed_cert(PHASED)
     verdict = V.verify(ram, cert)
     assert verdict.ok and verdict.sandwich == K.PREFIX
     got = _valued(ram, cert, verdict).record()
-    assert got["claim"] == "sandwich" and got["sandwich"] == K.PREFIX
+    assert got["claim"] == "sandwich" and got["sandwich"][0] == K.PREFIX
+    assert got["sandwich"][1] == K.PREFIX
 
 
 @pytest.mark.parametrize(

@@ -57,7 +57,9 @@ def certify(states, pc, volatile, limit=LIMIT):
             mine[(q, store)] = mine.get((q, store), frozenset()) | frozenset(at)
         own[state] = mine
         edges.update(cert.edges)
-        got[state] = valued(state, pc, cert, mine, volatile, limit, verdict.sandwich)
+        got[state] = valued(
+            state, pc, cert, mine, volatile, limit, verdict.sandwich, verdict.noted or None
+        )
         record = {"calls": cert.calls, "feed": len(cert.feed), "ok": verdict.ok, **_form(cert)}
         certs[state] = {**record, "assumed": list(verdict.assumed), **got[state].record()}
     executed = {pc} | {a for a, _ in edges} | {b for _, b in edges}
@@ -174,7 +176,8 @@ class Valued:
         cells_open, fetches_open: the cells of each kind the calls do not bound, a data cell
             that may hold every value among them.
         dead, live: the bytes no call loads before storing it, and those some call does.
-        sandwich: of a closed composition, the calls played whose facts are its closure's
+        sandwich: of a closed composition, ``(accesses, values)``: the calls played whose
+            accesses and edges, and whose value facts, are its closure's
             (``docs/segmentation.md``, *The sandwich*); 0 otherwise.
     """
 
@@ -198,12 +201,12 @@ class Valued:
             "fetches": len(self.fetches),
             "fetches_open": [f"{a:04x}" for a in sorted(self.fetches_open)],
             "scratch": len(self.dead - self.live),
-            **({"claim": "sandwich", "sandwich": self.sandwich} if self.sandwich else {}),
+            **({"claim": "sandwich", "sandwich": list(self.sandwich)} if self.sandwich else {}),
         }
 
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-def valued(state, pc, cert, acc, volatile, limit=LIMIT, sandwich=0):
+def valued(state, pc, cert, acc, volatile, limit=LIMIT, sandwich=0, noted=None):
     """The :class:`Valued` of certificate ``cert`` of entry ``pc`` from ``state``, an
     image of the whole address space,
     ``acc`` its accesses ``{(pc, store): addresses}``: its calls replayed once each
@@ -211,10 +214,11 @@ def valued(state, pc, cert, acc, volatile, limit=LIMIT, sandwich=0):
     is not asked for), the slots and pairs where they join to the certified accesses, the
     values each code cell held when fetched where the certificate bounds them, the values each
     data cell of the feed held, and the bytes dead at entry; ``sandwich`` the calls whose
-    accesses and edges a closed composition's verdict found its closure's."""
+    accesses and edges a closed composition's verdict found its closure's, ``noted`` what its
+    runs showed the verdict (:func:`~awhbitahl.compose.noted`), None to compose again."""
     mine = F.Facts(acc, frozenset({pc} | {q for e in cert.edges for q in e}))
     if isinstance(cert, V.Composed):
-        return composed_valued(state, pc, cert, mine, volatile, sandwich)
+        return composed_valued(state, pc, cert, mine, volatile, sandwich, noted)
     ran = C.Calls(state, pc, max_cycles=MAX_CYCLES)
     run = {"limit": limit, "max_cycles": MAX_CYCLES}
     passes = F.Passes(state, pc, cert, mine, **run, calls=ran)
@@ -247,14 +251,15 @@ def _noted_calls(state, pc, n, stores, asked):
     ``early`` the bytes some call loads before storing them."""
     if not n:
         return {}, {}, set(), {}, {}, set()
-    slots, pairs, shut = F.slots(state, pc, n, stores, max_cycles=MAX_CYCLES)
-    got = F.valued(state, pc, n, asked[0], max_cycles=MAX_CYCLES, pairs=False)
+    ran, run = C.Calls(state, pc, max_cycles=MAX_CYCLES), {"max_cycles": MAX_CYCLES}
+    got = F.valued(state, pc, n, asked[0], **run, ran=ran, stored=asked[1])
+    slots, pairs, shut = F.slots(state, pc, n, stores, **run, ran=ran, pairs=got)
     cells, bits, seen, other = got.cells()
     cells = np.frombuffer(cells, np.uint16).tolist()
     kinds = [int(f) | int(o) << 1 for f, o in zip(seen, other)]
     fetched = {a: (v, k) for a, v, k in zip(cells, _bits(bits, len(cells)), kinds) if k}
-    held = F.stored_values(state, pc, n, asked[1], max_cycles=MAX_CYCLES)
-    early = set(F.loaded_first(state, pc, n, max_cycles=MAX_CYCLES))
+    held = F._stored_of(got.stored())  # pylint: disable=protected-access
+    early = set(F.loaded_first(state, pc, n, **run, calls=ran))
     return slots, pairs, set(shut), fetched, {a: set(v) for a, v in held.items()}, early
 
 
@@ -293,17 +298,19 @@ def _fetched(state, pc, cert, noted, lead, cells):
 
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments,too-many-locals
-def composed_valued(state, pc, cert, mine, volatile, sandwich=0):
+def composed_valued(state, pc, cert, mine, volatile, sandwich=0, noted=None):
     """The :class:`Valued` of composed certificate ``cert`` (accesses and instructions
     ``mine``): what its runs and lead calls show, a unit's cell's values widened past its mask,
     a byte no run stores bound, and a byte dead where no run loads it before storing it. Of a
     closed one, sandwiched (:func:`_sandwiched`) from the ``sandwich`` calls its verdict
-    played."""
+    played; ``noted`` what its runs show, None to compose again for it."""
     loaded, stores, code = F.footprint(mine, state)
     data, cand = stores & (~code | loaded), loaded & stores
     for lo, hi in F.exclude(_spans(volatile)):
         data[lo:hi] = cand[lo:hi] = False
-    noted = K.noted(state, cert.composition(), pc, acc=cert.acc, max_cycles=cert.max_cycles)
+    if noted is None:
+        run = {"acc": cert.acc, "max_cycles": cert.max_cycles}
+        noted = K.noted(state, cert.composition(), pc, **run)
     asked = (stores, (code & stores, data))
     lead = _noted_calls(state, pc, cert.lead, *asked)
     keys = np.frombuffer(noted["slots"], np.uint64).astype(np.int64)
@@ -321,7 +328,7 @@ def composed_valued(state, pc, cert, mine, volatile, sandwich=0):
     ctx = (state, cert, mine, data, cand, still, open_)
     got = _finish(ctx, (at, pairs, bad), fetched, held, set(noted["early"]) | lead[5])
     if cert.closed:
-        got.sandwich = _sandwiched(ctx, got, asked, bad, sandwich or K.PREFIX)
+        got.sandwich = (sandwich, _sandwiched(ctx, got, asked, bad, sandwich or K.PREFIX))
     return got
 
 
@@ -371,16 +378,19 @@ def _played(n):
     return r == 0 and k & (k - 1) == 0
 
 
-def _sandwiched(ctx, upper, asked, bad, n):
+def _sandwiched(ctx, upper, asked, bad, played):
     """The calls played whose :class:`Valued` is ``upper``, a closed composition's, the
     sandwich: what the closure's runs show is an upper bound on its calls' facts, what its
-    first ``n`` calls played show a lower bound, and the two equal make it exact. ``n``
-    doubles until they agree; raises :class:`Unproven` where
-    :data:`~awhbitahl.compose.SANDWICH` calls played do not, naming the fields that
-    differ."""
+    first ``n`` calls played show a lower bound, and the two equal make it exact at any
+    ``n``. ``n`` starts at the calls the verdict played (``played``) and doubles until they
+    agree; raises :class:`Unproven` where :data:`~awhbitahl.compose.SANDWICH` calls do not,
+    or all the calls before the whole state repeats (``played``, the verdict's, tells
+    where), naming the fields that differ."""
     state, cert = ctx[0], ctx[1]
     image = np.frombuffer(bytes(state)[:0x10000], np.uint8)
     code = np.flatnonzero(asked[1][0]).tolist()
+    whole = K.SANDWICH if _played(played) else played
+    n = played
     while True:
         got = _noted_calls(state, cert.pc, n, *asked)
         fetched = {a: sorted({int(image[a])} | set(got[3].get(a, (set(), 0))[0])) for a in code}
@@ -388,10 +398,10 @@ def _sandwiched(ctx, upper, asked, bad, n):
         differ = [k for k in SANDWICHED if getattr(upper, k) != getattr(lower, k)]
         if not differ:
             return n
-        if n >= K.SANDWICH or not _played(n):
+        if n >= whole:
             how = f"entry ${cert.pc:04X}: its closure's {', '.join(differ)} are not those"
             raise Unproven(f"{how} of {n} calls played")
-        n *= 2
+        n = min(2 * n, whole)
 
 
 def _spans(volatile):

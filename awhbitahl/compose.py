@@ -624,12 +624,12 @@ def _rerun(state, comp, pc, acc, max_cycles):
     return run, lead_acc, lead_edges, m
 
 
-def check(state, comp, pc, *, acc=0, max_cycles=C.MAX_CYCLES):
+def check(state, comp, pc, *, acc=0, max_cycles=C.MAX_CYCLES, notes=None):
     """``(failed, detail)`` where ``comp`` (a :class:`Composition`) is not what the calls of
     ``pc`` from ``state`` do, None where every run it names is as it claims, runs alike with
     the writable memory outside its state changed, its units' cells at sampled calls are those
     of the calls run whole, and its masks and units are the fixed point its own runs' taint
-    gives."""
+    gives; ``notes``, a dict where given, takes what its runs show (:func:`noted`)."""
     run, lead_acc, lead_edges, m = _rerun(state, comp, pc, acc, max_cycles)
     core, units = _core(), [tuple(u) for u in comp.units]
     probes = _probes(comp)
@@ -638,6 +638,8 @@ def check(state, comp, pc, *, acc=0, max_cycles=C.MAX_CYCLES):
     )
     if "failed" in got:
         return got["failed"], got["detail"]
+    if notes is not None:
+        notes.update(got["noted"])
     wrong = core.verify_transitions(*run.args(units), got["every"])
     if wrong is not None:
         return wrong["failed"], wrong["detail"]

@@ -148,13 +148,13 @@ are equal the facts are exact, whatever the node sets.
   first (no more calls can).
 - Value facts (`runfacts.valued`): slots, base and index pairs, fetches, cells, their open
   sets and scratch are each built twice by the same steps, from the runs and lead (`U`) and
-  from `N` calls played (`L`), starting at the verdict's `N` and doubling the same way. The
-  certificate is `Unproven` where they still differ at `SANDWICH` calls or after the whole
-  state repeats, naming the facts that differ.
+  from `N` calls played (`L`), starting at the verdict's `N` and doubling. Equal at any `N`,
+  `L` is no more than the facts and `U` no less. The certificate is `Unproven` where they still differ at `SANDWICH` calls or
+  after the whole state repeats, naming the facts that differ.
 
 A call played that makes an access, edge or value the closure lacks is refused at once. The
 record of a sandwiched certificate says `"claim": "sandwich"` and the `"sandwich"` calls
-played; the lift never receives facts of a closure that the played calls did not reach.
+played, `[accesses, values]`; the lift never receives facts of a closure that the played calls did not reach.
 
 ## Run facts
 

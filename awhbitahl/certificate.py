@@ -394,6 +394,8 @@ class Verdict:
         forks: the runs made again with other bytes of the loads of inputs.
         sandwich: of a closed :class:`Composed`, the calls played whose accesses and edges
             are the closure's (the sandwich, ``docs/segmentation.md``).
+        noted: of a :class:`Composed`, what its runs show beside their accesses
+            (:func:`~awhbitahl.compose.noted`).
     """
 
     ok: bool
@@ -408,6 +410,7 @@ class Verdict:
     reached: tuple = ()
     forks: int = 0
     sandwich: int = 0
+    noted: dict = field(default_factory=dict, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -1078,13 +1081,16 @@ def verify(
     if isinstance(cert, Segmented):
         return _verify_segments(state, cert, remap)
     if isinstance(cert, Composed):
-        got = K.check(state, cert.composition(), cert.pc, acc=cert.acc, max_cycles=cert.max_cycles)
+        noted = {}
+        run = {"acc": cert.acc, "max_cycles": cert.max_cycles}
+        got = K.check(state, cert.composition(), cert.pc, **run, notes=noted)
         if got is not None:
             return Verdict(False, *got)
         got, played = _prefix(state, cert)
         if got is not None:
             return Verdict(False, *got, sandwich=played)
-        return Verdict(True, calls=cert.calls, sandwich=played if cert.closed else 0)
+        played = played if cert.closed else 0
+        return Verdict(True, calls=cert.calls, sandwich=played, noted=noted)
     failure, acc, edges = _replay(state, cert, remap)
     if failure:
         return Verdict(False, *failure, calls=cert.calls)
