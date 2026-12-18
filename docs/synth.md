@@ -71,7 +71,8 @@ In each situation, the needed bits come from two sources:
 - The data and address taint of the branch's way at call entry (`native.Learner`, with no
   control dependences, by bits), over the variable bytes and the registers.
 
-Candidates are tried in this order, fewest bits first:
+Candidates are tried in this order, fewest bits first, after the changes carried from a closed
+side the side's chain is a copy of (*Copies*):
 
 1. The first value root with the bits of each cube of its cover set. With several roots (a
    relation), the cover is the one the others' values give, the others as they are.
@@ -101,17 +102,43 @@ The candidate's call is run once and checked in this order:
 1. It takes the side.
 2. It returns within `facts.MAX_CYCLES`.
 3. It loads no volatile address.
-4. It loads only where the song set does, or a byte of an object play stores into. An indexed
-   or indirect load is checked against the song set's loads that share its mode and base
-   operand, a dispatch table's load against its entries too, and a table's load against the
-   song data of its table's extent too. Any other load at an instruction
-   the songs execute is checked against that instruction's song loads. A load at new code is
-   checked against the song set's whole footprint.
-5. It stores only to bytes of an object play stores into, the stack page or the volatile
-   ranges.
+4. It loads only where the song set does, a byte of an object play stores into, a byte it
+   stored itself earlier in the call, or a constant byte the candidate leaves alone: one
+   play never stores, outside the stack page and the volatile ranges and the objects play
+   stores into, that every state holds alike (`Domain.constant`; code and fixed init-only
+   bytes among them). Any other load is checked against the song set's: an indexed or
+   indirect load against the song set's loads that share its mode and base operand, a
+   dispatch table's load against its entries too, and a table's load against the song data
+   of its table's extent too; any other load at an instruction the songs execute against
+   that instruction's song loads, and a load at new code against the song set's whole
+   footprint.
+5. It stores only to bytes of an object play stores into, the stack page, the volatile
+   ranges, or the byte a direct (`zp` or `abs`) store names by its operand, where play never
+   patches that instruction's bytes: play's own store of a byte its code names. Bytes play
+   stores are variable state; a store through an index or a pointer that no song makes
+   stays refused.
 
 Only then is the call certified (`runfacts.certify_call`): run again from the stored state and
 seen alike, event for event. A refused candidate is never certified.
+
+## Copies
+
+Copies of one routine (per-voice code, unrolled loops) repeat a chain of instructions at
+other addresses. Where a run closes a side, the closure is carried to the sides whose branch
+ends a copy of its chain (`synthcopies.copy_of`): the longest run of the chain's last
+instructions, the branch among them, whose opcodes and branch offsets the instructions the
+same distance on repeat, the two sides' targets the same distance from their branches.
+Operands may differ: each operand address of the chain maps to the copy's.
+
+Before its own candidates, a side tries the changes of each closed side it is a copy of
+(each once), mapped to the copy (`synthcopies.mapped`): a byte an operand of the chain names
+to the copy's operand's (through an index, at the same index; through a pointer, the
+pointer's bytes), a byte of the chain's own instructions (a patched operand) to the copy's,
+a register or any other byte unchanged. Each change sets the same bits to the same values
+in each of the side's situations, distinct on its needed bits and the mapped locations, and
+only where its location may take that value (`Domain.holds`, or the values calls are entered
+with). The run is accepted and certified as any other: a carried closure is a certified run
+of the copy taking the side, never an asserted one.
 
 ## Objects and dispatch tables
 
@@ -141,9 +168,9 @@ and no synthetic fact changes them, the extents, song data or header sizes.
 
 | Outcome | Meaning | `why` |
 |---|---|---|
-| `closed` | a run took it, or an accepted call took it on the way | the source state, its call class and the changed `(loc, mask, value)` |
+| `closed` | a run took it, or an accepted call took it on the way | the source state, its call class and the changed `(loc, mask, value)`; a carried closure (*Copies*) names the side it was carried from |
 | `unreachable` | the code alone makes it so, whatever any variable byte holds: `cloudchaymber.frontier.unreachable` proves it with the fixed bytes fixed and the stored bytes held to their stored bits | the flag and its value |
-| `unread` | every candidate that took the side read a byte the song set does not read there | those addresses |
+| `unread` | every candidate that took the side read a byte the song set does not read there and that is not constant across it | those addresses |
 | `open` | otherwise | situations, distinct keys, candidates, and refusals by reason; or that no certified call executes the branch |
 
 A side is `unreachable` only where code makes it so: a flag a constant sets, a repeated test

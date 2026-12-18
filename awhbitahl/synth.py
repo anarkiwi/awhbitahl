@@ -1,3 +1,4 @@
+# pylint: disable=too-many-lines
 """Synthetic run facts: the branch sides the song set leaves unrun, taken from certified calls'
 entries with only the bits each side needs changed, each accepted call certified.
 Every frontier side ends closed, unreachable, needing a byte no state reads, or open
@@ -18,6 +19,7 @@ from awhbitahl import components as C
 from awhbitahl import runfacts as R
 from awhbitahl.facts import MAX_CYCLES, Facts, kept_scratch, merge
 from awhbitahl.native import REG, Learner, mpu_of
+from awhbitahl.synthcopies import Closing, copy_of, mapped
 from awhbitahl.synthdomain import (
     Domain,
     accesses_of,
@@ -61,11 +63,13 @@ _ROOT_REGS = {"X": REG + 1, "Y": REG + 2, "C": REG + 8, "Z": REG + 9, "I": REG +
 _ROOT_REGS.update({"D": REG + 11, "V": REG + 13, "N": REG + 14})
 TIERS = 3
 _NO_DATA = ("imm", "impl", "acc", "rel")
+#: The modes whose operand alone names the byte accessed, with their instructions' sizes.
+_DIRECT = {"zp": 2, "abs": 3}
 #: The phases :func:`synth` times.
 PHASES = ("need", "situations", "candidates", "runs", "certification", "frontier")
 _READS = "reads outside the song set"
 _MISSES = "does not take the side"
-_STORES = "stores outside the song set's objects"
+_STORES = "stores outside play's stores and objects"
 
 
 class Side(NamedTuple):
@@ -318,7 +322,7 @@ class _Search:
             ("situations", "keys", "untainted", "candidates", "certified"), 0
         )
         self.refused, self.unread, self.keys, self.sources = {}, set(), set(), 0
-        self.time = {}
+        self.time, self.carried = {}, set()
 
     def refuse(self, why, addrs=()):
         self.refused[why] = self.refused.get(why, 0) + 1
@@ -517,6 +521,24 @@ class _Search:
         vals = sorted(v for v in self.ctx.entry_regs.get(loc, ()) if v != cur and ok(v))
         return [((loc, 0xFF if bit is None else 1, v),) for v in vals]
 
+    def carried_changes(self, template, mem, regs):
+        """``template``'s changes (``(loc, mask, value)``) made on this situation: each
+        location's ``mask`` bits set to ``value``'s, where its values allow; None where one
+        does not, or none changes anything."""
+        out = []
+        for loc, mask, value in template:
+            cur = int(_value(mem, regs, loc))
+            v = cur & ~mask | value & mask
+            if v == cur:
+                continue
+            if loc >= REG:
+                if loc not in REGISTERS or v not in self.ctx.entry_regs.get(loc, ()):
+                    return None
+            elif not self.ctx.dom.holds(loc, v):
+                return None
+            out.append((loc, mask, v))
+        return tuple(out) or None
+
     def attempt(self, mem, regs, changes, clock):
         """``(state, regs, facts)`` where ``changes`` on the situation give a call that takes
         the side, returns, loads no volatile byte and reads and stores only where the song set
@@ -525,7 +547,7 @@ class _Search:
         mem, regs = _apply(mem, regs, changes)
         with clock("runs", self.time):
             pcs, log, returned = _run(mem, regs, self.ctx.pc)
-            ok = self._checked(pcs, log, returned)
+            ok = self._checked(pcs, log, returned, changes)
         if not ok:
             return None
         self.tried["certified"] += 1
@@ -537,9 +559,10 @@ class _Search:
                 return None
         return mem, regs, facts
 
-    def _checked(self, pcs, log, returned):
+    def _checked(self, pcs, log, returned, changes):
         """Whether the call takes the side, returns, loads no volatile byte, loads only where
-        the song set does at the same base and stores only where it does; else the first
+        the song set does at the same base, a byte it stored before, or a constant byte the
+        changes leave alone, and stores only where play may (:meth:`_named`); else the first
         refusal noted."""
         if not _takes(pcs, *self.side):
             self.refuse(_MISSES)
@@ -554,21 +577,37 @@ class _Search:
         if dom.volatile[ea[loads]].any():
             self.refuse("loads a volatile address")
             return False
+        free = dom.storable | dom.constant
+        free[[loc for loc, _, _ in changes if loc < REG and not dom.storable[loc]]] = False
+        loads &= ~free[ea] & ~_stored_before(ea, store)
         bad = set()
         for q, a in set(zip(at[loads].tolist(), ea[loads].tolist())):
-            if dom.storable[a]:
-                continue
             reach = dom.reach.get(base_key(image, q))
             if a not in reach if reach is not None else not (dom.loaded[a] or dom.written[a]):
                 bad.add(a)
         if bad:
             self.refuse(_READS, bad)
             return False
-        stores = ea[(store == 1) & ~stack]
-        if (~(dom.storable[stores] | dom.volatile[stores])).any():
+        stores = (store == 1) & ~stack
+        stores &= ~(dom.storable[ea] | dom.volatile[ea])
+        if not all(
+            self._named(q, a) for q, a in set(zip(at[stores].tolist(), ea[stores].tolist()))
+        ):
             self.refuse(_STORES)
             return False
         return True
+
+    def _named(self, q, a):
+        """Whether the store at ``q`` to ``a`` is play's own store of a byte its code names:
+        a direct store whose instruction bytes play never patches, to its operand's address."""
+        image, dom = self.ctx.image, self.ctx.dom
+        mode = OPCODES[image[q]][1]
+        if mode not in _DIRECT:
+            return False
+        size = _DIRECT[mode]
+        at = [(q + i) & 0xFFFF for i in range(size)]
+        operand = int.from_bytes(bytes(image[b] for b in at[1:]), "little")
+        return operand == a and not dom.written[at].any()
 
     def ended(self):
         """``(outcome, why)`` of a side no candidate closed."""
@@ -595,6 +634,14 @@ def _writer(log, loc):
     first = reads[0] if reads.size else len(log)
     wrote = mine[(store == 1) & (mine < first)]
     return int(log[wrote[-1]] >> 17) if wrote.size else None
+
+
+def _stored_before(ea, store):
+    """Per access of a call, whether an earlier access of it stored its address."""
+    pos = np.arange(ea.size)
+    first = np.full(0x10000, ea.size, np.int64)
+    np.minimum.at(first, ea[store == 1], pos[store == 1])
+    return first[ea] < pos
 
 
 def _writers(log):
@@ -684,6 +731,46 @@ def _search(search, sources, ctx, taints, clock):
                 return Run(search.side, src.label, cls, after, ch, state), facts
     search.sources = len(sources)
     return None, None
+
+
+def _carry(search, closings, sources, ctx, clock):
+    """``(run, facts, closing)``: the first run taking ``search``'s side from the changes
+    of a closed side whose chain it ends a copy of (:func:`.synthcopies.copy_of`), mapped
+    to the copy (:func:`.synthcopies.mapped`), each within its location's values, tried at
+    each situation of the side's sources distinct on the side's needed bits and the changed
+    locations; else ``(None, None, None)``. Each closing is tried once per side."""
+    for closing in closings:
+        if closing.side in search.carried:
+            continue
+        search.carried.add(closing.side)
+        copy = copy_of(ctx.image, closing, search.side)
+        if copy is None:
+            continue
+        template = [(mapped(loc, *copy), m, v) for loc, m, v in closing.changed]
+        locs = [loc for loc, _, _ in template]
+        for src in sources:
+            for loc, v in src.regs.items():
+                ctx.entry_regs.setdefault(loc, set()).update(v)
+            values = [r for r in search.need.roots if "value" in r.uses]
+            with clock("situations", search.time):
+                reach = src.reaching(_reach_pcs(ctx.image, search.need), search.side[0])
+                keys = _keys(src, reach, values, search.need.mask)
+            seen = set()
+            for key, cls in keys:
+                here = tuple(int(v) for v in src.peek(cls, locs))
+                if (key, here) in seen:
+                    continue
+                seen.add((key, here))
+                with clock("situations", search.time):
+                    mem, regs = src.situation(cls)
+                changes = search.carried_changes(template, mem, regs)
+                if changes is None:
+                    continue
+                got = search.attempt(mem, regs, changes, clock)
+                if got is not None:
+                    state, after, facts = got
+                    return Run(search.side, src.label, cls, after, changes, state), facts, closing
+    return None, None, None
 
 
 def _attempts(search, tries, clock):
@@ -842,6 +929,7 @@ def synth(
         bases.setdefault(q, set()).update((base, i) for i in entries)
     ctx = _Context(image, pc, tuple(volatile), dom, {}, dom.variable(), bases)
     done, runs, synthetic, taints, searches, rounds = {}, [], [], {}, {}, 0
+    closings = []
     held, held_for = dom.held, 0
     while True:
         rounds += 1
@@ -886,14 +974,20 @@ def synth(
             search = searches.setdefault(key, _Search(key, None, ctx))
             with clock("need", search.time):
                 search.need = FR.need(image, executed, edges, f, fetches=fetches)
-            run, got = _search(search, sources, ctx, taints, clock)
+            run, got, closing = _carry(search, closings, sources, ctx, clock)
+            if run is None:
+                run, got = _search(search, sources, ctx, taints, clock)
             if run is None:
                 done[key] = Side(*key, *search.ended(), dict(search.tried), dict(search.time))
                 continue
             runs.append(run)
             synthetic.append(got)
+            closings.append(Closing(key, search.need.path, run.changed))
             added += 1
-            done[key] = Side(*key, "closed", _closed(run), dict(search.tried), dict(search.time))
+            why = _closed(run)
+            if closing is not None:
+                why += f", carried from ${closing.side[0]:04X}->${closing.side[1]:04X}"
+            done[key] = Side(*key, "closed", why, dict(search.tried), dict(search.time))
             sources.append(_Call(("synthetic", len(runs) - 1), run.state, run.regs, pc))
             for other in sides:
                 okey = (other.branch, other.target)

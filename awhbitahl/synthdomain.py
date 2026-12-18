@@ -24,8 +24,10 @@ class Domain(NamedTuple):
     ``song`` the song data init leaves alone, ``init`` the values of the init-only bytes the
     states disagree on, ``fixed`` the init-only bytes every state holds alike, the song
     set's footprint, ``storable`` the bytes a synthetic run may store outside the stack
-    page and the volatile ranges, and ``targets`` ``{pc: targets}`` the patched transfers'
-    targets of the dispatch tables."""
+    page and the volatile ranges, ``targets`` ``{pc: targets}`` the patched transfers'
+    targets of the dispatch tables, ``constant`` the bytes play never stores that every
+    state holds alike outside the stack page and the volatile ranges, and ``code`` the song
+    set's instruction bytes."""
 
     stored: frozenset
     held: dict
@@ -38,6 +40,8 @@ class Domain(NamedTuple):
     volatile: np.ndarray
     storable: np.ndarray
     targets: dict
+    constant: np.ndarray
+    code: np.ndarray
 
     def variable(self):
         """The addresses a synthetic state may change, as ascending ranges."""
@@ -197,4 +201,7 @@ def domain(
         reach.setdefault(base_key(mems[0], q), set()).update(at[free[at]].tolist())
     reach = {k: frozenset(v) for k, v in reach.items()}
     room = _storable(written, keep, objects)
-    return Domain(stored, held, song, init, fixed, loaded, written, reach, vol, room, targets)
+    constant = keep & ~room & ~differ
+    return Domain(
+        stored, held, song, init, fixed, loaded, written, reach, vol, room, targets, constant, code
+    )
