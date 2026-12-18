@@ -8,14 +8,26 @@ from coverage import CoverageData
 from jennings.assembler import Assembler
 
 from awhbitahl.coverage import CoverageMPU
-from awhbitahl.coverage.listing import Listing
-from awhbitahl.coverage.plugin import PLUGIN_NAME
+from awhbitahl.coverage.plugin import PLUGIN_NAME, save_sidecar
 from awhbitahl.coverage.pytest_plugin import Cov6502
 from awhbitahl.coverage.report import executed_arcs
 
 pytest_plugins = ["pytester"]
 
 ORG, END = 0x0800, 0x0807
+#: The listing of the branch program and its sidecar tables.
+SOURCE = (
+    "0800  A5 10     L0800: LDA $10\n0802  F0 02            BEQ L0806\n"
+    "0804  A2 01            LDX #$01\n0806  EA        L0806: NOP\n0807  00               BRK\n"
+)
+SIDECAR = {
+    "lines": [[1, 0x800], [2, 0x802], [3, 0x804], [4, 0x806], [5, 0x807]],
+    "arcs": [[-1, 1], [1, 2], [2, 3], [2, 4], [3, 4], [4, 5], [5, -5]],
+    "transitions": [
+        [0x800, 1, 1, 2], [0x800, 1, -1, 1], [0x802, 8, 2, 3], [0x802, 4, 2, 4],
+        [0x804, 1, 3, 4], [0x806, 1, 4, 5], [0x807, 1, 5, -5],
+    ],
+}  # fmt: skip
 BRANCH = ["LDA $10", "BEQ $0806", "LDX #$01", "NOP"]
 
 INNER = """
@@ -76,7 +88,8 @@ def _run(value):
 @pytest.fixture(name="project")
 def _project(pytester):
     src = pytester.path / "prog.s"
-    Listing.disassemble(_run(0).memory, [ORG]).write(src)
+    src.write_text(SOURCE)
+    save_sidecar(src, **SIDECAR)
     pytester.makepyfile(test_inner=INNER.format(org=ORG, end=END, code=_code(), src=str(src)))
     (pytester.path / ".coveragerc").write_text(
         "[run]\nplugins = awhbitahl.coverage.plugin\nbranch = True\n"
@@ -161,7 +174,8 @@ def test_xdist_workers_combine(project, monkeypatch):
 def test_fixture_object():
     rec = Cov6502()
     a, b = _run(0), _run(1)
-    assert rec.adopt(a) is a and rec.adopt(b._vm) is b._vm and rec.adopt(a.cov) is a.cov
+    vm = b._vm  # pylint: disable=protected-access
+    assert rec.adopt(a) is a and rec.adopt(vm) is vm and rec.adopt(a.cov) is a.cov
     assert rec.sources(Path("x.s"), "y.s").paths == ["x.s", "y.s"]
     merged = rec.coverage()
     assert merged == _run(0).cov.merge(_run(1).cov)

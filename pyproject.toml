@@ -23,7 +23,6 @@ classifiers = [
 dependencies = [
     "jennings>=0.39.0",
     "cloudchaymber>=0.14.0",
-    "dejennings>=0.1.1",
     "vagrant-moses>=0.33.1",
     "numpy>=1.23",
     "tqdm>=4.60",
@@ -56,7 +55,7 @@ source = ["awhbitahl"]
 profile = "black"
 line_length = 100
 known_first_party = ["awhbitahl"]
-known_third_party = ["jennings", "cloudchaymber", "dejennings"]
+known_third_party = ["jennings", "cloudchaymber"]
 
 [tool.black]
 line-length = 100

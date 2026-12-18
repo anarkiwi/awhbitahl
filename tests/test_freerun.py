@@ -2,14 +2,12 @@
 
 import json
 
-import dejennings as dj
 import pytest
 from cloudchaymber.isa import OPCODES
 from progs import assemble
 from vagrant_moses import roms as vroms
 
 from awhbitahl import freerun, trace
-from awhbitahl.coverage.listing import facts_oracle
 
 pytestmark = pytest.mark.skipif(
     not vroms.roms_available(), reason="the real C64 ROMs are unavailable"
@@ -132,7 +130,7 @@ tab:
     }
 
 
-def test_facts_round_trip_union_and_oracle(roms):
+def test_facts_round_trip_and_union(roms):
     img, labels, segments = _program()
     f = freerun.run(img, 0xC000, 5, segments, roms)
     back = trace.Facts.loads(f.dumps())
@@ -146,11 +144,6 @@ def test_facts_round_trip_union_and_oracle(roms):
     assert u.fetches[labels["flip"]] == [0x60, 0xCA, 0xEA] and 0x10 in u.starts
     assert (0x10, 0x12) in u.edges and u.page1[labels["loop"]] == [0x1F0, 0x1F1]
     assert u.entry_port[0x10] == [[0, 0]] and u.entries == f.entries
-    o = facts_oracle(f)
-    assert isinstance(o, dj.Oracle) and o.entries == frozenset({0xFF48})
-    assert o.fetches[labels["flip"]] == frozenset({0xCA, 0xEA})
-    lst = dj.descend(dj.Image().place(0xC000, bytes(img[0xC000 : labels["tab"] + 4])), oracle=o)
-    assert labels["irq"] in lst.insns
     json.dumps(f.to_dict())
 
 

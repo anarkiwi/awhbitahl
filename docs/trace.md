@@ -56,7 +56,8 @@ native core over a copy of an image.
 `Facts.to_dict` / `from_dict` and `dumps` / `loads` keep every field; `ea`, `fetches`, `accesses`
 and `entries` are absent from the dict when empty. `a.union(b)` holds the facts of both runs
 (sets merged, page-1 ranges widened; `ea` only where one side has none).
-`awhbitahl.coverage.listing.facts_oracle(facts)` is the `dejennings.Oracle` of the facts.
+[jennings-handler](https://github.com/anarkiwi/jennings-handler)'s `listing.facts_oracle(facts)`
+makes them a `dejennings.Oracle`.
 
 ## Effective-address evidence
 
