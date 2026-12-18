@@ -28,6 +28,7 @@ facts = runfacts.certify([s.memory for s in starts], play, volatile)  # accesses
 | Module | What |
 |---|---|
 | `awhbitahl.trace` | observed facts of a host-driven program: starts, edges, stored values, stack heights, page-1 accesses and effective addresses ([docs/trace.md](docs/trace.md)) |
+| `awhbitahl.freerun` | observed facts of a program, a snapshot or a tune running free on vagrant-moses' C64 with ROMs and interrupts: also fetched opcodes, per-site data addresses and interrupt entries ([docs/trace.md](docs/trace.md#free-running)) |
 | `awhbitahl.provenance` | init's runs per value of `A`: the start states they leave, their I/O to replay, the addresses they store, and each written byte's provenance ([docs/provenance.md](docs/provenance.md)) |
 | `awhbitahl.orbit`, `awhbitahl.memo` | an entry's calls to the first repeated state, natively and without emulating what was seen ([docs/memo.md](docs/memo.md)) |
 | `awhbitahl.runfacts` | the run facts (`facts.Facts`) of a routine from each start state, each proven by a verified certificate |

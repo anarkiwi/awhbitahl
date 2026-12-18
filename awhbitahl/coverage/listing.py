@@ -12,7 +12,7 @@ from cloudchaymber.vsa.resolve import split_table
 from awhbitahl.coverage._core import EXEC, READ, WRITE
 from awhbitahl.coverage.plugin import save_sidecar
 
-__all__ = ["Listing", "descended", "oracle"]
+__all__ = ["Listing", "descended", "facts_oracle", "oracle"]
 
 #: The ``$01`` value every entry is taken with: all RAM, as the coverage CPU sees memory.
 ALL_RAM = 0x30
@@ -34,6 +34,19 @@ def oracle(cov):
             (-1, True): frozenset(np.flatnonzero(flags & WRITE).tolist()),
         },
         entries=frozenset(t for _, t in cov.entries) | frozenset(t for _, t in cov.edges),
+    )
+
+
+def facts_oracle(facts):
+    """The :class:`dejennings.Oracle` of observed :class:`awhbitahl.trace.Facts`: executed
+    starts, edges, fetched opcodes per start, data addresses per ``(pc, store)`` and
+    interrupt entries."""
+    return dj.Oracle(
+        executed=frozenset(facts.starts),
+        edges=frozenset(map(tuple, facts.edges)),
+        fetches={a: frozenset(v) for a, v in facts.fetches.items()},
+        accesses={k: frozenset(v) for k, v in facts.accesses.items()},
+        entries=frozenset(facts.entries),
     )
 
 

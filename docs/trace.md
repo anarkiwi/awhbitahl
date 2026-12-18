@@ -48,10 +48,15 @@ native core over a copy of an image.
 | `banks` | on a banked host, `{pc: [configuration, ...]}` the bank configurations each start ran in |
 | `entry_port` | on a banked host, `{entry: [[dir, data], ...]}` the port registers each entry was called with |
 | `ea` | with `ea=True`, the effective-address evidence |
+| `fetches` | from `freerun`, `{pc: [opcode, ...]}` the opcodes fetched at each start |
+| `accesses` | from `freerun`, `{(pc, store): [address, ...]}` the data addresses each site read or stored |
+| `entries` | from `freerun`, `{pc: kind}` the interrupt handlers entered (`irq`, `nmi`) |
 
-`collect` fills every field but `banks` and `entry_port`, which a banked host's machine records
-itself. `Facts.to_dict` / `from_dict` and `dumps` / `loads` keep every field; `ea` is absent from
-the dict when empty.
+`collect` fills every field but `banks`, `entry_port`, `fetches`, `accesses` and `entries`.
+`Facts.to_dict` / `from_dict` and `dumps` / `loads` keep every field; `ea`, `fetches`, `accesses`
+and `entries` are absent from the dict when empty. `a.union(b)` holds the facts of both runs
+(sets merged, page-1 ranges widened; `ea` only where one side has none).
+`awhbitahl.coverage.listing.facts_oracle(facts)` is the `dejennings.Oracle` of the facts.
 
 ## Effective-address evidence
 
@@ -78,3 +83,46 @@ Each interval is `cloudchaymber.strided.Strided` (`Strided.from_list`, or
 (Balakrishnan and Reps' value-set analysis; stride 0 for one value) and `bits`, a hexadecimal bit
 set of the lattice points seen (bit `k` for `lo + k * stride`), `null` once the lattice exceeds
 `strided.CAP` points. An 8-bit index is therefore always exact.
+
+## Free-running
+
+`awhbitahl.freerun` observes a program on vagrant-moses' cycle-exact C64 (`vagrant_moses.machine`)
+with the real ROMs (`freerun.real_roms()`, `RomFetchError` offline), the VIC-II, both CIAs and
+their interrupts. `freerun.boot(roms)` resets the machine through the KERNAL's reset vector and
+runs a driver program until it idles at BASIC's input loop (`freerun.READY`).
+
+```python
+f = freerun.run(image, entry, frames, segments)        # a PRG: SYS entry
+f = freerun.resume(ram, {"pc": pc, "a": a, ...}, frames) # a snapshot: its RAM and registers
+f = freerun.play(image, segments, ((init, port), (play, port)), songs, frames, quiet=True)
+f = freerun.observe(machine, roms, cycles, calls, repeat, every, segments, regs)
+```
+
+- `run` places the `segments` of `image` on the booted machine and enters `entry` as `SYS` does,
+  from an idle loop of three bytes in free RAM. When the program returns, the machine idles
+  there with interrupts enabled. Everything after the entry is traced, interrupts included.
+- `resume` loads a 64 KiB RAM (a VICE snapshot's) over the booted machine and leaves `READY`
+  with the snapshot's registers and CPU port. The chips keep the booted KERNAL's state.
+- `play` calls init per song (A the song less one) and then play once a frame, each under the
+  `$01` given and with the interrupt flag set. With `quiet` (a PSID), every interrupt source is
+  masked first, as sidplayfp's driver does (`freerun.mask`). Without it (an RSID), the KERNAL's
+  interrupts stay live and idle time is traced. Only calls are traced when there is a play.
+  The facts of the songs are joined (`Facts.union`).
+- `observe` is the common core over a booted machine: `calls` (`freerun.Call(pc, a, port,
+  sei)`) in turn from the idle loop, then `repeat` every `every` cycles; or, with `regs`, a free
+  run from those registers.
+
+Each run is made twice from the same start, on a `clone()` and on the machine itself:
+
+1. The native pass arms vagrant-moses' SMC recorder and trace (`smc.Recorder`, `smc.Tracer`
+   with `freerun.trace_table()`, built from cloudchaymber's opcode table). It gives the starts,
+   edges, stored values, page-1 ranges, stack heights and bank bits per start, with no Python
+   call per instruction.
+2. The site pass traps (`set_trap`) only at the starts whose bytes the run stores to, or whose
+   addressing is indexed or indirect. Each trap records the opcode fetched and the data address.
+   A trapped start is dropped once none of its bytes can change: every value the native pass saw
+   stored there is the one it holds. A start with constant zero-page or absolute addressing has
+   its address from its own bytes.
+
+`entries` are the starts reached through the hardware NMI and IRQ vectors, as the CPU reads
+them under each bank configuration the run used.
