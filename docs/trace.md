@@ -127,3 +127,53 @@ Each run is made twice from the same start, on a `clone()` and on the machine it
 
 `entries` are the starts reached through the hardware NMI and IRQ vectors, as the CPU reads
 them under each bank configuration the run used.
+
+### Run states and stages
+
+`states` and `stages` repeat a `run` (an `int` entry) or a `resume` (a dict of registers as
+`entry`, with `image` as the whole RAM) and conclude from it.
+
+```python
+end, unpacked = freerun.states(image, entry, frames, segments, at=["end", "unpacked"])
+for s in freerun.stages(image, entry, frames, segments):           # [Stage]
+    s.pc, s.cycle, s.end, s.facts, s.state
+freerun.states(state.ram, state.regs(), frames)                     # go on from a state
+```
+
+A `RunState` is the machine before the instruction at its `pc`, `cycle` cycles from the
+run's start: the registers (`pc a x y sp p`), the CPU port (`port_dir`, `port_data`: `$00`
+and `$01`), and `uint8` arrays of the 64 KiB `ram`, the `colour` RAM's nybbles and the `vic`,
+`cia1` and `cia2` registers as the machine holds them. The machine holds no SID, so `sid` is
+the last value the run wrote to each of its 32 registers (0 for none). With `jammed`, the CPU
+stopped at a `JAM` at `pc`. `regs()` gives what `resume` takes. `snapshot(machine)` gives
+the state of any machine.
+
+A `Cut` (or the text `freerun.cut` parses) names where `states` takes one. A cut the run never
+reaches gives None.
+
+| Cut | Text | State |
+|---|---|---|
+| `Cut("pc", a)` | `pc=$C000` | before the first execution of `a` |
+| `Cut("cycle", n)` | `cycle=1000` | before the first instruction from cycle `n` |
+| `Cut("stage", k)` | `stage=2` | at stage `k`'s cut; stage 0 is the run's start |
+| `Cut("unpacked")` | `unpacked` | at the last stage's cut |
+| `Cut("end")` | `end` | at the first instruction from the run's last cycle, or the `JAM` |
+
+A stage starts at the first execution of a byte the run wrote since its start, or since the
+stage cut of the run of written addresses the byte lies in. Each address cuts once, so code
+that keeps rewriting an instruction is one stage. Execution through ROM does not cut, so a
+decruncher whose output BASIC then runs cuts where the program's own code is first executed.
+The cuts are by byte, so a decruncher that writes over its own stub, its packed data or the
+pages the program was loaded to cuts there too.
+
+Each `Stage` has its cut (`pc`, `cycle`), the cycle the next stage starts at or the run ends
+(`end`), the `Facts` of its cycles alone and its `RunState` at the cut (for stage 0, the
+machine before the entry).
+
+The passes behind them, each from the same start:
+
+1. The native trace of the whole run (stages only): the starts it stores a new byte to.
+2. A pass trapping those starts and the cut pcs finds the cut cycles; a cycle cut runs to its
+   cycle and traps the next decode.
+3. A replay runs to each cut cycle, takes the state there and, for a stage, a `clone()` the
+   stage's facts are observed on (two passes, as above) up to the next cut.

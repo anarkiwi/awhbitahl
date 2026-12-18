@@ -22,8 +22,12 @@ from .trace import Facts
 __all__ = [
     "BOOT_CYCLES",
     "Call",
+    "Cut",
     "READY",
+    "RunState",
+    "Stage",
     "boot",
+    "cut",
     "frame_cycles",
     "mask",
     "observe",
@@ -31,6 +35,9 @@ __all__ = [
     "real_roms",
     "resume",
     "run",
+    "snapshot",
+    "stages",
+    "states",
     "trace_table",
 ]
 
@@ -148,8 +155,9 @@ class _Host:
 
     # pylint: disable=too-many-instance-attributes,too-many-arguments,too-many-positional-arguments
 
-    def __init__(self, m, start, idle, calls, repeat, every, rec=None, tracer=None):
-        self.m, self.start, self.idle, self.calls = m, dict(start), idle, list(calls)
+    def __init__(self, m, start, idle, calls, repeat=None, every=0, rec=None, tracer=None):
+        self.cont = start is None
+        self.m, self.start, self.idle, self.calls = m, dict(start or {}), idle, list(calls)
         self.repeat, self.every, self.due = repeat, every, None
         self.rec, self.tr = rec, tracer
         self.fetches = defaultdict(set)
@@ -162,7 +170,19 @@ class _Host:
         """Trap at ``sites`` and the idle loop; a static site is dropped once seen when every
         byte of it holds the only value ``stored`` (``{address: values}``) ever puts there."""
         self.sites, self.stored = set(sites), stored or {}
+        if self.cont and self.tr is not None:
+            self.tr.phase(smc.Tracer.CALL, self.m.mpu.sp)
         self._rearm(self.m)
+
+    def fork(self, m, rec=None, tracer=None):
+        """A host of the same calls on ``m``, which is where this one's machine is now: one
+        that has left :data:`READY` continues the run as it is."""
+        h = type(self).__new__(type(self))
+        _Host.__init__(
+            h, m, self.start or None, self.idle, self.calls, self.repeat, self.every, rec, tracer
+        )
+        h.due, h.idling = self.due, self.idling
+        return h
 
     def _rearm(self, mc):
         if self.start:
@@ -270,10 +290,11 @@ class _Host:
         self.sites.discard(pc)
         self._rearm(mc)
 
-    def go(self, end, desc=None):
-        """Run to cycle ``end``, stopping at each paced call's due cycle."""
-        pbar = None
-        if desc is not None:
+    def go(self, end, desc=None, pbar=None):
+        """Run to cycle ``end``, stopping at each paced call's due cycle; ``desc`` shows a bar,
+        or ``pbar`` advances the caller's."""
+        own = pbar is None and desc is not None
+        if own:
             pbar = tqdm(total=end - self.m.cycle, desc=desc, unit="cyc", unit_scale=True)
         while self.m.cycle < end and not self.m.jammed:
             before = self.m.cycle
@@ -285,8 +306,13 @@ class _Host:
                 self._rearm(self.m)
             if pbar is not None:
                 pbar.update(self.m.cycle - before)
-        if pbar is not None:
+        if own:
             pbar.close()
+
+
+def _loop(m, idle):
+    """Place the idle loop, a ``JMP`` to itself, at ``idle``."""
+    m.ram[idle : idle + 3] = bytes([0x4C, idle & 0xFF, idle >> 8])
 
 
 def observe(
@@ -296,21 +322,32 @@ def observe(
     for ``regs`` (``pc`` and any of ``a x y sp p port_dir port_data``) and running ``cycles``
     cycles; or making ``calls`` (:class:`Call`) from an idle loop placed outside ``segments``,
     then ``repeat`` every ``every`` cycles, traced (and idle time too without a ``repeat``)."""
-    # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
     idle = _idle(m, segments) if calls or repeat else None
     if idle is not None:
-        m.ram[idle : idle + 3] = bytes([0x4C, idle & 0xFF, idle >> 8])
+        _loop(m, idle)
         regs = {"pc": idle}
+    return _observe(m, roms, cycles, _Host(m, regs, idle, calls, repeat, every), progress)
+
+
+def _trace(m, end, proto, desc=None):
+    """The native trace of a clone of ``m`` run by a fork of ``proto`` to cycle ``end``:
+    ``(facts, host, clone)``."""
     first = m.clone()
-    end = m.cycle + cycles
     rec = smc.Recorder(first, bytes(first.ram), banked=True)
-    tr = smc.Tracer(rec, trace_table(), NOWHERE if idle is None else idle, WINDOW)
+    tr = smc.Tracer(rec, trace_table(), NOWHERE if proto.idle is None else proto.idle, WINDOW)
     rec.begin()
-    one = _Host(first, regs, idle, calls, repeat, every, rec, tr)
+    one = proto.fork(first, rec, tr)
     one.arm()
-    one.go(end, "trace" if progress else None)
+    one.go(end, desc)
     rec.finish()
-    f = tr.facts()
+    return tr.facts(), one, first
+
+
+def _observe(m, roms, cycles, proto, progress):
+    """:func:`observe` of ``m`` run ``cycles`` cycles by forks of the host ``proto``."""
+    end = m.cycle + cycles
+    f, one, first = _trace(m, end, proto, "trace" if progress else None)
     written = {a for a, _ in f.writes}
     bits = dict(f.banks)
     code = {
@@ -327,7 +364,7 @@ def observe(
     for s, c in fixed.items():
         if OPCODES[c[0]][1] in _STATIC:
             _access(accesses, s, c[0], c[1] | (c[2] << 8 if OPCODES[c[0]][1] == "abs" else 0))
-    two = _Host(m, regs, idle, calls, repeat, every)
+    two = proto.fork(m)
     two.arm(sites, {a: set(v) for a, v in f.writes})
     two.go(end, "sites" if progress else None)
     m.set_trap(None, set())
@@ -410,4 +447,333 @@ def play(
         out = out.union(
             observe(m, roms, frames * frame, first, rep, frame, segments, None, progress)
         )
+    return out
+
+
+#: The kinds of :class:`Cut`.
+CUTS = ("pc", "cycle", "stage", "unpacked", "end")
+_REGS = ("pc", "a", "x", "y", "sp", "p", "port_dir", "port_data")
+_PROBE = 128
+
+
+class Cut(NamedTuple):
+    """A point of a run to take its state at: ``("pc", addr)`` the first execution of
+    ``addr``, ``("cycle", n)`` the first instruction from cycle ``n`` of the run, ``("stage",
+    k)`` the cut of stage ``k`` (:func:`stages`; 0 the run's start), ``("unpacked",)`` the last
+    stage's cut and ``("end",)`` the end of the run (where the CPU jammed, if it did)."""
+
+    kind: str
+    value: int = 0
+
+
+def cut(text):
+    """The :class:`Cut` ``text`` names: ``end``, ``unpacked``, ``pc=ADDR``, ``cycle=N`` or
+    ``stage=K``; a number is decimal, ``0x`` or ``$`` hexadecimal.
+
+    Raises:
+      ValueError: ``text`` names no cut.
+    """
+    kind, _, value = str(text).strip().lower().partition("=")
+    if kind not in CUTS or (kind in ("end", "unpacked")) == bool(value):
+        raise ValueError(f"not a cut: {text!r} (one of end, unpacked, pc=, cycle=, stage=)")
+    if not value:
+        return Cut(kind)
+    n = int(value[1:], 16) if value.startswith("$") else int(value, 0)
+    if n < 0 or (kind == "pc" and n > 0xFFFF):
+        raise ValueError(f"not a cut: {text!r}")
+    return Cut(kind, n)
+
+
+class RunState(NamedTuple):
+    """The machine at a point of a run, ``cycle`` cycles from its start, before the instruction
+    at ``pc`` (with ``jammed``, the ``JAM`` the CPU stopped at): the CPU registers, the CPU
+    port's direction and data (``$00``/``$01``), the 64 KiB RAM, the colour RAM's nybbles,
+    the VIC-II's and CIAs' registers as the machine holds them and the last value the run
+    wrote to each SID register (none: 0), all ``uint8`` arrays."""
+
+    cycle: int
+    pc: int
+    a: int
+    x: int
+    y: int
+    sp: int
+    p: int
+    port_dir: int
+    port_data: int
+    jammed: bool
+    ram: np.ndarray
+    colour: np.ndarray
+    vic: np.ndarray
+    sid: np.ndarray
+    cia1: np.ndarray
+    cia2: np.ndarray
+
+    def regs(self):
+        """The registers as :func:`resume` takes them."""
+        return {k: getattr(self, k) for k in _REGS}
+
+
+class Stage(NamedTuple):
+    """A stage of a run (:func:`stages`): from its cut, the first execution of ``pc`` at
+    ``cycle``, to cycle ``end``; its :class:`~awhbitahl.trace.Facts` and its
+    :class:`RunState` at the cut."""
+
+    pc: int
+    cycle: int
+    end: int
+    facts: Facts
+    state: RunState
+
+
+def _u8(buf):
+    """A copy of the machine's ``buf`` (RAM, colour RAM or a chip's registers)."""
+    return np.frombuffer(buf, np.uint8).copy()
+
+
+def snapshot(m, t0=0, sid=None):
+    """The :class:`RunState` of the machine ``m`` now, its cycle counted from ``t0``, with the
+    SID registers ``sid`` (default all 0)."""
+    r = m.mpu
+    return RunState(
+        cycle=m.cycle - t0,
+        pc=r.pc,
+        a=r.a,
+        x=r.x,
+        y=r.y,
+        sp=r.sp,
+        p=r.p,
+        port_dir=m.port_dir,
+        port_data=m.port_data,
+        jammed=bool(m.jammed),
+        ram=_u8(m.ram),
+        colour=_u8(m.colour) & 0x0F,
+        vic=_u8(m.vic.regs),
+        sid=np.zeros(mm.SID_STRIDE, np.uint8) if sid is None else np.array(sid, np.uint8),
+        cia1=_u8(m.cia1.regs),
+        cia2=_u8(m.cia2.regs),
+    )
+
+
+class _Cutter(_Host):
+    """The pass that finds a run's cuts: the first execution of each address in ``pcs``, of
+    each candidate in ``cand`` while it holds a byte the run wrote (a stage) and the decode a
+    :meth:`probe` waits for."""
+
+    def __init__(self, m, start, idle, calls, cand=(), pcs=(), wrote=None):
+        super().__init__(m, start, idle, calls, None, 0)
+        self.t0 = m.cycle
+        self.ref = _u8(m.ram)
+        self.wrote = np.zeros(0x10000, bool) if wrote is None else wrote
+        self.cand, self.pcs = set(cand), set(pcs)
+        self.cuts, self.reached = [], {}
+        self.probing, self.decoded = False, None
+
+    def _rearm(self, mc):
+        if self.probing and not self.start:
+            mc.set_trap(self.trap, mc.WATCH_ALL)
+            return
+        super()._rearm(mc)
+
+    def trap(self, mc):
+        if self.probing and not self.start:
+            self.probing, self.decoded = False, mc.cycle - self.t0
+            mc.stop = True
+            self._rearm(mc)
+        return super().trap(mc)
+
+    def _site(self, mc, pc):
+        if pc in self.pcs:
+            self.pcs.discard(pc)
+            self.reached[pc] = mc.cycle - self.t0
+        if pc in self.cand and mm.region(pc, mc.bits) == mm.RAM and mc.ram[pc] != self.ref[pc]:
+            self.cand.discard(pc)
+            self.cuts.append((pc, mc.cycle - self.t0))
+            self._seen(mc, pc)
+        if pc in self.sites and pc not in self.cand and pc not in self.pcs:
+            self.sites.discard(pc)
+            self._rearm(mc)
+
+    def _seen(self, mc, pc):
+        """Take the run of bytes the run writes around ``pc`` as they are now as the new
+        stage's own."""
+        lo = np.flatnonzero(~self.wrote[:pc])
+        hi = np.flatnonzero(~self.wrote[pc:])
+        lo = int(lo[-1]) + 1 if lo.size else 0
+        hi = pc + int(hi[0]) if hi.size else 0x10000
+        self.ref[lo:hi] = _u8(mc.ram)[lo:hi]
+
+    def probe(self):
+        """Run to the next decode: its cycle, or None when the CPU jams first."""
+        self.probing, self.decoded = True, None
+        self._rearm(self.m)
+        while self.decoded is None and not self.m.jammed:
+            self.m.run(self.m.cycle + _PROBE)
+            self.m.stop = False
+        self.probing = False
+        self._rearm(self.m)
+        return self.decoded
+
+
+class _Plan(NamedTuple):
+    """A run to repeat: the machine at its start and the host's arguments."""
+
+    m: object
+    regs: dict
+    idle: Optional[int]
+    calls: list
+
+    def host(self, m, cls=_Host, **kw):
+        """A ``cls`` host of the run on ``m``, a clone of :attr:`m`."""
+        return cls(m, self.regs, self.idle, self.calls, **kw)
+
+
+def _plan(image, entry, segments, roms, ntsc):
+    """The :class:`_Plan` of a run entered at ``entry`` as ``SYS`` enters it with ``image``'s
+    ``segments`` placed, or (``entry`` a dict of registers) resumed with ``image`` as RAM."""
+    if isinstance(entry, dict):
+        m = boot(roms, ntsc)
+        m.ram[0:0x10000] = bytes(image)[:0x10000]
+        return _Plan(m, dict(entry), None, [])
+    m = _placed(image, segments, roms, ntsc)
+    idle = _idle(m, segments)
+    _loop(m, idle)
+    return _Plan(m, {"pc": idle}, idle, [Call(entry)])
+
+
+def _candidates(plan, total, progress):
+    """``(starts, written)``: the instruction starts a run stores a byte other than the one it
+    started with to, and the addresses it stores to as a mask."""
+    f, _, _ = _trace(plan.m, plan.m.cycle + total, plan.host(plan.m), "trace" if progress else None)
+    ref = _u8(plan.m.ram)
+    wrote = np.zeros(0x10000, bool)
+    wrote[[a for a, _ in f.writes]] = True
+    changed = {a for a, v in f.writes if any(x != ref[a] for x in v)}
+    return changed.intersection(f.starts), wrote
+
+
+def _cuts(plan, total, cand, pcs, cycles, progress, wrote=None):
+    """``(stage cuts, {pc: cycle}, {cycle: decode cycle}, end)``: the stage cuts ``(pc,
+    cycle)``, the first execution of each pc in ``pcs``, the first decode from each of
+    ``cycles`` and the end of the run, the first decode from ``total`` or the jam."""
+    m = plan.m.clone()
+    host = plan.host(m, _Cutter, cand=cand, pcs=pcs, wrote=wrote)
+    host.arm(set(cand) | set(pcs))
+    decodes = {}
+    pbar = tqdm(total=total, desc="cuts", unit="cyc", unit_scale=True) if progress else None
+    last = None
+    for c in sorted({c for c in cycles if c < total}) + [total]:
+        if last is not None and last >= c:
+            decodes[c] = last
+            continue
+        host.go(host.t0 + c, pbar=pbar)
+        if m.jammed:
+            break
+        decodes[c] = last = host.probe()
+    if pbar is not None:
+        pbar.close()
+    m.set_trap(None, set())
+    end = decodes.pop(total, None)
+    end = m.cycle - host.t0 if end is None else end
+    return [c for c in host.cuts if c[1] < end], host.reached, decodes, end
+
+
+def _replay(plan, marks, forks, progress):
+    """``{cycle: (state, fork)}``: the run repeated to each cycle of ``marks`` (ascending),
+    its :func:`snapshot` there and, at those in ``forks``, ``(machine, host)`` to continue."""
+    m = plan.m.clone()
+    host = plan.host(m)
+    host.arm()
+    t0, sid = m.cycle, np.zeros(mm.SID_STRIDE, np.uint8)
+    window = (mm.SID_BASE, mm.SID_LAST + 1)
+
+    def listen():
+        rec = smc.Recorder(m, bytes(m.ram), banked=True)
+        tr = smc.Tracer(rec, trace_table(), NOWHERE, window, facts=False)
+        rec.begin()
+        tr.phase(smc.Tracer.CALL, m.mpu.sp)
+        return rec, tr
+
+    rec, tr = listen()
+    out = {}
+    pbar = tqdm(
+        total=max(marks, default=0),
+        desc="replay",
+        unit="cyc",
+        unit_scale=True,
+        disable=not progress,
+    )
+    for c in marks:
+        host.go(t0 + c, pbar=pbar)
+        for addr, value, write in tr.snap()[0]:
+            if write:
+                sid[(addr - mm.SID_BASE) % mm.SID_STRIDE] = value
+        fork = None
+        if c in forks:
+            rec.disarm()
+            k = m.clone()
+            fork = (k, host.fork(k))
+            rec, tr = listen()
+        out[c] = (snapshot(m, t0, sid), fork)
+    pbar.close()
+    rec.disarm()
+    return out
+
+
+def _total(frames, ntsc):
+    return frames * frame_cycles(ntsc)
+
+
+def states(
+    image, entry, frames, segments=(), at=(Cut("end"),), roms=None, ntsc=False, progress=False
+):
+    """The :class:`RunState` at each :class:`Cut` (or :func:`cut` text) of ``at``, None for one
+    the run never reaches, in a run of ``frames`` frames of a booted C64: entered at ``entry``
+    as ``SYS`` enters it with ``image``'s ``segments`` (``[lo, hi)``) placed, as :func:`run`;
+    or, ``entry`` a dict of registers, given ``image`` as its whole RAM, as :func:`resume`."""
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    roms = real_roms() if roms is None else roms
+    cuts = [c if isinstance(c, Cut) else cut(c) for c in at]
+    plan = _plan(image, entry, segments, roms, ntsc)
+    total = _total(frames, ntsc)
+    staged = any(c.kind in ("stage", "unpacked") for c in cuts)
+    cand, wrote = _candidates(plan, total, progress) if staged else (set(), None)
+    pcs = {c.value for c in cuts if c.kind == "pc"}
+    cycles = {c.value for c in cuts if c.kind == "cycle"}
+    found, reached, decodes, end = _cuts(plan, total, cand, pcs, cycles, progress, wrote)
+    stage = [0] + [c for _, c in found]
+    want = []
+    for c in cuts:
+        if c.kind == "end":
+            want.append(end)
+        elif c.kind == "pc":
+            want.append(reached.get(c.value))
+        elif c.kind == "cycle":
+            want.append(decodes.get(c.value))
+        elif c.kind == "stage":
+            want.append(stage[c.value] if c.value < len(stage) else None)
+        else:
+            want.append(stage[-1] if len(stage) > 1 else None)
+    got = _replay(plan, sorted({w for w in want if w is not None}), (), progress)
+    return [None if w is None else got[w][0] for w in want]
+
+
+def stages(image, entry, frames, segments=(), roms=None, ntsc=False, progress=False):
+    """The :class:`Stage` list of a run (as :func:`states` runs it): a stage starts at the run's
+    start, then at each first execution of a byte the run wrote there since its start, or since
+    the stage cut of the run of written bytes it lies in; an address cuts once."""
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    roms = real_roms() if roms is None else roms
+    plan = _plan(image, entry, segments, roms, ntsc)
+    total = _total(frames, ntsc)
+    cand, wrote = _candidates(plan, total, progress)
+    found, _, _, end = _cuts(plan, total, cand, (), (), progress, wrote)
+    pcs = [plan.calls[0].pc if plan.calls else plan.regs["pc"]] + [p for p, _ in found]
+    at = [0] + [c for _, c in found]
+    got = _replay(plan, at, set(at), progress)
+    out = []
+    for k, (pc, c) in enumerate(zip(pcs, at)):
+        stop = at[k + 1] if k + 1 < len(at) else end
+        state, (m, proto) = got[c]
+        facts = _observe(m, roms, stop - c, proto, progress)
+        out.append(Stage(pc, c, stop, facts, state))
     return out
