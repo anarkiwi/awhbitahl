@@ -215,20 +215,26 @@ An element is synthetic where these facts hold it and the song facts do not
 
 ## The join
 
-`synth.join(song, synthesized)` (a `Synthesized` or its `facts`) gives the facts a lifter
-takes its paths, copies and folding from. The song facts alone give table extents, song data,
-constants and sizes.
+`synth.join(song, synthesized)` (a `Synthesized`) gives the facts a lifter takes its paths
+and copies from. Synthesis shapes code only: every store-derived fact (which bytes are
+variable, their values, mirrors, code-as-data) is the certified song facts' alone.
 
-- `accesses`, `executed`, `edges`, `slots` and `bases` are joined.
+- `executed`, `edges` and loads in `accesses`, `slots` and `bases` are joined.
+- A synthetic store is joined only at addresses a certified store takes or that are volatile.
+  The rest, stores the certified runs never make, are left out and named by
+  `synth.unproven(song, synthesized)` (`{pc: addresses}`): a byte the song facts hold
+  constant stays constant.
 - `proven`, `certificates`, `states`, `state_slots`, `state_bases`, `assumed`, `entry` and
   `driver` are the song facts'. Play stays proven by the song set's proof, never relabelled
   `synthetic`.
 - `cells` are the song facts'. A synthetic value is added only for a byte the song facts
-  neither bound nor read.
-- `fetches` are as `cells`, except that a byte both bound holds the values of both: every
-  form a certified call fetched is code that runs.
+  neither bound nor read and that no unproven store takes.
+- `fetches` are as `cells`, except that a byte the song facts bind also holds the synthetic
+  fetches' values there that a certified call stores (its `cells`).
 - `scratch`: each side's bytes that stay scratch beside the other (`facts.kept_scratch`).
 - A song field that is None stays None.
+
+Synth's own frontier and proofs take every synthetic fact, unproven stores among them.
 
 `facts.union` is not the join: its `proven` would relabel play, and it drops a song bound
 wherever a synthetic call reads the byte unbounded.

@@ -101,8 +101,8 @@ class Run(NamedTuple):
 class Synthesized(NamedTuple):
     """:func:`synth`'s result: ``facts`` what the accepted states' certified calls give,
     ``sides`` a :class:`Side` per frontier side, ``runs`` the accepted :class:`Run`,
-    ``rounds`` the frontiers tried, ``song`` the song set's facts and ``time`` the seconds
-    spent per phase (:data:`PHASES`)."""
+    ``rounds`` the frontiers tried, ``song`` the song set's facts, ``time`` the seconds
+    spent per phase (:data:`PHASES`) and ``volatile`` the ranges synth took as volatile."""
 
     facts: Facts
     sides: tuple
@@ -110,6 +110,7 @@ class Synthesized(NamedTuple):
     rounds: int
     song: Facts
     time: dict
+    volatile: tuple = ()
 
     def provenance(self, kind, element):
         """``"song"`` where the song facts hold ``element`` of ``kind``, ``"synthetic"``
@@ -862,29 +863,70 @@ def _value(mem, regs, loc):
     return v if bit is None else v >> bit & 1
 
 
-def _song_values(song, synthetic, name):
+def _song_values(song, synthetic, name, unproved):
     """The value sets ``name`` of the song facts, with the synthetic facts' values for each
-    byte the song facts neither bound nor read; for ``fetches``, a byte both bound holds the
-    values of both, since every form a certified call fetched is code that runs."""
+    byte the song facts neither bound nor read and no synthetic call stores unproven; for
+    ``fetches``, a byte the song facts bind holds besides its own values those of the
+    synthetic calls' fetches there that a certified call stores (``cells``)."""
     mine, theirs = getattr(song, name), getattr(synthetic, name)
     if mine is None:
         return None
     out = dict(mine)
     code = name == "fetches"
+    stored = song.cells or {}
     for a, v in (theirs or {}).items():
         if a in mine:
             if code:
-                out[a] = tuple(sorted(set(mine[a]) | set(v)))
-        elif not song.reads(a, code):
+                out[a] = tuple(sorted(set(mine[a]) | (set(v) & set(stored.get(a, ())))))
+        elif a not in unproved and not song.reads(a, code):
             out[a] = tuple(v)
     return dict(sorted(out.items()))
 
 
-def join(song, synthesized):
-    """The song facts with the synthetic ones (a :class:`Synthesized` or its ``facts``), for
-    the paths a lifter takes (docs/synth.md#the-join): play stays proven by the song facts,
-    whose records, per-state facts and cells are kept; code, edges and accesses are joined."""
-    syn = synthesized.facts if isinstance(synthesized, Synthesized) else synthesized
+def _stored(facts):
+    """Every address a store of ``facts`` takes."""
+    return frozenset().union(*(a for (_, store), a in facts.accesses.items() if store))
+
+
+def _volatile_bytes(ranges):
+    """The addresses of ``ranges`` (``(lo, hi)``)."""
+    return frozenset(a for lo, hi in ranges for a in range(lo, min(hi, 0x10000)))
+
+
+def unproven(song, synthesized):
+    """``{pc: addresses}`` a synthetic call stores that no certified call of the song facts
+    stores and that are not volatile: stores the certified runs never make, which the join
+    leaves out (docs/synth.md#the-join)."""
+    syn = synthesized.facts
+    held = _stored(song) | _volatile_bytes(synthesized.volatile)
+    out = {}
+    for (pc, store), addrs in syn.accesses.items():
+        left = addrs - held
+        if store and left:
+            out[pc] = frozenset(left)
+    return dict(sorted(out.items()))
+
+
+def _proven_stores(sets, unproven_at):
+    """``sets`` (``{(pc, store, ...): frozenset}``) without the stores ``unproven_at``
+    (``{pc: addresses}``) names; for ``bases``, ``(base, index)`` pairs whose address it
+    names."""
+    out = {}
+    for key, got in sets.items():
+        pc, store = key[0], key[1]
+        if store and pc in unproven_at:
+            bad = unproven_at[pc]
+            got = frozenset(
+                x for x in got if (sum(x) & 0xFFFF if isinstance(x, tuple) else x) not in bad
+            )
+        if got:
+            out[key] = got
+    return out
+
+
+def _all(song, syn):
+    """The song facts with every one of the synthetic facts ``syn``, its stores among them,
+    as synth's own frontier and proofs take them."""
     both = kept_scratch(song, syn), kept_scratch(syn, song)
     return dataclasses.replace(
         song,
@@ -893,9 +935,50 @@ def join(song, synthesized):
         edges=song.edges | syn.edges,
         slots=None if song.slots is None else merge(song.slots, syn.slots or {}),
         bases=None if song.bases is None else merge(song.bases, syn.bases or {}),
-        cells=_song_values(song, syn, "cells"),
+        cells=_song_values(song, syn, "cells", frozenset()),
         scratch=None if None in both else both[0] | both[1],
-        fetches=_song_values(song, syn, "fetches"),
+        fetches=_all_fetches(song, syn),
+    )
+
+
+def _all_fetches(song, syn):
+    """``fetches`` of the song facts with every synthetic value: a byte both bound holds
+    both's values."""
+    if song.fetches is None:
+        return None
+    out = dict(song.fetches)
+    for a, v in (syn.fetches or {}).items():
+        if a in out:
+            out[a] = tuple(sorted(set(out[a]) | set(v)))
+        elif not song.reads(a, True):
+            out[a] = tuple(v)
+    return dict(sorted(out.items()))
+
+
+def join(song, synthesized):
+    """The song facts with the synthetic ones (a :class:`Synthesized`), for the paths a lifter
+    takes (docs/synth.md#the-join): play stays proven by the song facts, whose records,
+    per-state facts and cells are kept; code, edges, loads and the stores a certified call
+    also makes are joined. A store only synthetic calls make (:func:`unproven`) is left out,
+    so that it makes no byte variable."""
+    syn = synthesized.facts
+    bad = unproven(song, synthesized)
+    every = frozenset().union(*bad.values())
+    both = kept_scratch(song, syn), kept_scratch(syn, song)
+    return dataclasses.replace(
+        song,
+        accesses=merge(song.accesses, _proven_stores(syn.accesses, bad)),
+        executed=song.executed | syn.executed,
+        edges=song.edges | syn.edges,
+        slots=(
+            None if song.slots is None else merge(song.slots, _proven_stores(syn.slots or {}, bad))
+        ),
+        bases=(
+            None if song.bases is None else merge(song.bases, _proven_stores(syn.bases or {}, bad))
+        ),
+        cells=_song_values(song, syn, "cells", every),
+        scratch=None if None in both else both[0] | both[1],
+        fetches=_song_values(song, syn, "fetches", every),
     )
 
 
@@ -989,7 +1072,7 @@ def synth(
     while True:
         rounds += 1
         with clock("frontier"):
-            joined = join(facts, _facts(pc, runs, synthetic))
+            joined = _all(facts, _facts(pc, runs, synthetic))
             executed, edges, fetches = joined.executed, joined.edges, joined.fetches
             args = proof_args(mems, joined, volatile, dom.stored, dom.fixed)
             if len(synthetic) != held_for:
@@ -1060,6 +1143,7 @@ def synth(
         rounds,
         facts,
         {k: round(v, 3) for k, v in clock.total.items()},
+        tuple((lo, hi) for lo, hi in volatile),
     )
 
 

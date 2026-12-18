@@ -442,7 +442,7 @@ def test_join_keeps_play_proven_by_the_song_and_adds_the_synthetic_paths():
     assert joined.accesses[(labels["arm"], True)] == frozenset({0xC000})
     assert joined.states == facts.states and joined.certificates == facts.certificates
     assert joined.cells == facts.cells
-    assert synth.join(facts, got.facts) == joined
+    assert synth.unproven(facts, got) == {}, "the arm's store is volatile"
 
 
 #: A dispatch through a ``JMP`` whose operand split tables patch at a song command; the
@@ -599,6 +599,62 @@ def test_arm_reading_a_constant_and_storing_a_byte_its_code_names_is_closed():
     assert got.provenance("accesses", ((labels["arm"], False), labels["lim"])) == "synthetic"
     assert got.provenance("accesses", ((labels["dec"], True), labels["cnt"])) == "synthetic"
     assert got.provenance("executed", labels["dec"]) == "synthetic"
+
+
+def test_a_store_only_a_synthetic_arm_makes_is_left_out_of_the_join():
+    """``cnt`` holds constant in every certified call; the arm's ``DEC`` stores it. The join
+    takes the arm's code, edges and loads, and its volatile store, but not the store to
+    ``cnt``, which :func:`synth.unproven` names: no byte is made variable by synthesis."""
+    img, labels = W.assemble(COUNTDOWN, 0x1000)
+    states = [bytes(img)]
+    facts = runfacts.certify(states, labels["play"], [W.IO])
+    got = synth.synth(states, labels["play"], [W.IO], facts, quiet=True)
+    cnt, dec = labels["cnt"], labels["dec"]
+    assert got.facts.accesses[(dec, True)] == frozenset({cnt})
+    assert synth.unproven(facts, got) == {dec: frozenset({cnt})}
+    joined = synth.join(facts, got)
+    assert (dec, True) not in joined.accesses and dec in joined.executed
+    assert joined.accesses[(labels["arm"], False)] == frozenset({labels["lim"]})
+    stores = {a for (_, store), addrs in joined.accesses.items() if store for a in addrs}
+    assert cnt not in stores and stores <= set(range(*W.IO))
+    assert joined.cells == facts.cells and cnt not in (joined.fetches or {})
+    assert all(key[0] != dec or not key[1] for key in joined.slots)
+    assert all(key[0] != dec or not key[1] for key in joined.bases)
+
+
+def test_a_join_keeps_a_synthetic_store_a_certified_call_also_makes():
+    """A synthetic store to a byte certified calls store is joined; its values stay the
+    song facts' own, and a fetch value no certified call stores is left out."""
+    song = F.Facts(
+        accesses={(0x1000, True): frozenset({0x2000}), (0x1003, False): frozenset({0x2000})},
+        executed=frozenset({0x1000, 0x1003}),
+        cells={0x2000: (1, 2)},
+        fetches={0x2000: (1,)},
+        slots={},
+        bases={},
+        scratch=frozenset(),
+    )
+    syn = F.Facts(
+        accesses={
+            (0x1010, True): frozenset({0x2000, 0x3000}),
+            (0x1013, False): frozenset({0x4000}),
+        },
+        executed=frozenset({0x1010, 0x1013}),
+        cells={0x2000: (7,), 0x3000: (5,), 0x4000: (9,)},
+        fetches={0x2000: (2, 7), 0x3000: (5,)},
+        slots={(0x1010, True, 0): frozenset({0x2000, 0x3000})},
+        bases={(0x1010, True, 0): frozenset({(0x2000, 0), (0x2FFF, 1)})},
+        scratch=frozenset(),
+    )
+    got = synth.Synthesized(syn, (), (), 0, song, {}, ((0xD400, 0xD800),))
+    assert synth.unproven(song, got) == {0x1010: frozenset({0x3000})}
+    joined = synth.join(song, got)
+    assert joined.accesses[(0x1010, True)] == frozenset({0x2000})
+    assert joined.accesses[(0x1013, False)] == frozenset({0x4000})
+    assert joined.slots == {(0x1010, True, 0): frozenset({0x2000})}
+    assert joined.bases == {(0x1010, True, 0): frozenset({(0x2000, 0)})}
+    assert joined.cells == {0x2000: (1, 2), 0x4000: (9,)}, "3000 is stored unproven"
+    assert joined.fetches == {0x2000: (1, 2)}, "7 is no value a certified call stores"
 
 
 def test_a_store_through_a_patched_operand_is_not_play_s_own():
