@@ -611,7 +611,7 @@ def test_no_store_only_a_synthetic_arm_makes_is_left_to_the_join():
     states = [bytes(img)]
     facts = runfacts.certify(states, labels["play"], [W.IO])
     got = synth.synth(states, labels["play"], [W.IO], facts, quiet=True)
-    assert synth.unproven(facts, got) == {}
+    assert not synth.unproven(facts, got)
     joined = synth.join(facts, got)
     assert labels["dec"] not in joined.executed
     assert joined.accesses == facts.accesses and joined.cells == facts.cells
