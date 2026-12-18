@@ -8,9 +8,8 @@
 //!
 //! An upstream unit is folded into a unit's state where its orbit is short beside the others
 //! it reads, or its period is no more than the combinations of values the links read of it. A unit that reads no other
-//! upstream unit is followed: between events it steps through situations that read none of
-//! them, each such stretch followed once and jumped over after, and its orbit is the first
-//! repeat of its state. A unit that reads another upstream unit is closed instead: each of
+//! upstream unit is followed: it steps from its start, each situation run once, and its
+//! orbit is the first repeat of its state. A unit that reads another upstream unit is closed instead: each of
 //! those links is keyed on the masked values its cell takes over the source unit's nodes,
 //! never on the source's phase, and the unit's situations are every one reachable from its
 //! start over those values.
@@ -499,10 +498,9 @@ pub struct Program<'a> {
 pub struct Followed {
     pub mu: u64,
     pub lam: u64,
-    /// Situations run, events stepped, and calls jumped over between them.
+    /// Situations run, and states a closed unit stepped.
     pub runs: u64,
     pub steps: u64,
-    pub jumped: u64,
     /// The upstream units folded into its state.
     pub folded: Vec<usize>,
     /// Whether it is closed over its links' values rather than followed (`mu`, `lam` 0).
@@ -955,14 +953,6 @@ fn state(node: u32, ph: u64) -> u64 {
     (ph << 32) | node as u64
 }
 
-/// The transitions of one unit's state as they are learned.
-enum Entry {
-    /// Its next node, reading no unfolded link.
-    Next(u32),
-    /// The unfolded links its runs read, and a version naming that list.
-    Reads(Vec<usize>, u32),
-}
-
 /// A followed unit: its state at any call.
 struct Done {
     f: Followed,
@@ -1225,9 +1215,8 @@ struct Tables<'d> {
     is_folded: Vec<bool>,
     fold: (u64, u64),
     nodes: Interned,
-    table: FxMap<u64, Entry>,
-    reads: FxMap<(u64, u32, Vec<u8>), u32>,
-    versions: u32,
+    /// Each state's next node, as learned.
+    table: FxMap<u64, u32>,
 }
 
 impl Tables<'_> {
@@ -1288,70 +1277,33 @@ impl Tables<'_> {
         (0..=255u8).filter(|&v| seen[v as usize]).collect()
     }
 
-    /// The state after `s` at call `t`, and whether its situation read an unfolded link;
-    /// the situation run where it is not yet known.
+    /// The state after `s` at call `t`, its situation run where it is not yet known; every
+    /// link it reads is folded.
     fn next(
         &mut self,
         runner: &mut Runner,
         f: &mut Followed,
         s: u64,
         t: u64,
-    ) -> Result<(u64, bool), Refusal> {
+    ) -> Result<u64, Refusal> {
         let units = runner.prog.units;
         let (node, fph) = (s as u32, s >> 32);
-        let here = self.nodes.get(node).to_vec();
         let after = state(0, phase(fph + 1, self.fold.0, self.fold.1));
-        let all = match self.table.get(&s) {
-            Some(Entry::Next(n)) => return Ok((after | *n as u64, false)),
-            Some(Entry::Reads(which, v)) => {
-                let all = self.link_values(units, &here, t);
-                let key: Vec<u8> = which.iter().map(|&k| all[k]).collect();
-                if let Some(&n) = self.reads.get(&(s, *v, key)) {
-                    return Ok((after | n as u64, true));
-                }
-                all
-            }
-            None => self.link_values(units, &here, t),
-        };
+        if let Some(&n) = self.table.get(&s) {
+            return Ok(after | n as u64);
+        }
+        let here = self.nodes.get(node).to_vec();
+        let all = self.link_values(units, &here, t);
         let (out, read, class) = runner.step(self.u, &here, &all, None)?;
-        runner.ran(class, (self.u, here, all.clone()), &out);
+        runner.ran(class, (self.u, here, all), &out);
         f.runs += 1;
+        if (0..read.len()).any(|k| read[k] && !self.is_folded[k]) {
+            let how = format!("unit {} reads a link that is not folded", self.u);
+            return Err(refuse("determinism", how));
+        }
         let n = self.nodes.id(&out);
-        let unfolded: Vec<usize> = (0..read.len())
-            .filter(|&k| read[k] && !self.is_folded[k])
-            .collect();
-        let (which, v) = match self.table.remove(&s) {
-            None if unfolded.is_empty() => {
-                self.table.insert(s, Entry::Next(n));
-                return Ok((after | n as u64, false));
-            }
-            None => {
-                self.versions += 1;
-                (unfolded, self.versions)
-            }
-            Some(Entry::Reads(mut which, v)) => {
-                if unfolded.iter().all(|k| which.contains(k)) {
-                    (which, v)
-                } else {
-                    which.extend(unfolded);
-                    which.sort_unstable();
-                    which.dedup();
-                    self.versions += 1;
-                    (which, self.versions)
-                }
-            }
-            Some(Entry::Next(_)) => {
-                let how = format!(
-                    "unit {} reads a link it did not in the same situation",
-                    self.u
-                );
-                return Err(refuse("determinism", how));
-            }
-        };
-        let key: Vec<u8> = which.iter().map(|&k| all[k]).collect();
-        self.reads.insert((s, v, key), n);
-        self.table.insert(s, Entry::Reads(which, v));
-        Ok((after | n as u64, true))
+        self.table.insert(s, n);
+        Ok(after | n as u64)
     }
 }
 
@@ -1414,8 +1366,6 @@ fn tables<'d>(
         fold,
         nodes: Interned::new(unit.width()),
         table: FxMap::default(),
-        reads: FxMap::default(),
-        versions: 0,
     }
 }
 
@@ -1581,125 +1531,38 @@ fn follow_unit(runner: &mut Runner, done: &[Done], u: usize) -> Result<Done, Ref
     if tab.is_folded.iter().any(|&b| !b) {
         return close(runner, tab, f, start);
     }
-    let (um, ul) = (0u64, 1u64);
-    let mut quiet: FxMap<u64, u64> = FxMap::default();
-    let mut jump: FxMap<u64, (u64, u64)> = FxMap::default();
-    let mut anchors: Vec<(u64, u64)> = Vec::new();
-    let mut seen: FxMap<(u64, u64), u64> = FxMap::default();
-    let too_long = || {
-        let how = format!("unit {u} does not repeat within {} calls", prog.chain);
-        Err(refuse("repeat", how))
-    };
-    let (mut t, mut s) = (0u64, state(tab.nodes.id(&start), 0));
+    let start = state(tab.nodes.id(&start), 0);
+    let mut path: Vec<u64> = Vec::new();
+    let mut on: FxMap<u64, usize> = FxMap::default();
+    let mut cur = start;
     loop {
-        anchors.push((t, s));
-        // Jump over the calls whose situations read no unfolded link.
-        let (d, e) = match jump.get(&s) {
-            Some(&j) => j,
-            None => {
-                let mut path: Vec<u64> = Vec::new();
-                let mut on: FxMap<u64, usize> = FxMap::default();
-                let mut cur = s;
-                let end = loop {
-                    if let Some(&j) = jump.get(&cur) {
-                        break Some(j);
-                    }
-                    if let Some(&i) = on.get(&cur) {
-                        // A cycle of states reading no unfolded link: the unit's orbit.
-                        f.jumped += path.len() as u64;
-                        for w in path.windows(2) {
-                            quiet.insert(w[0], w[1]);
-                        }
-                        quiet.insert(path[path.len() - 1], path[i]);
-                        f.mu = t + i as u64;
-                        f.lam = (path.len() - i) as u64;
-                        return Ok(Done {
-                            f,
-                            nodes: tab.nodes,
-                            anchors,
-                            quiet,
-                            last: Cell::new((u64::MAX, 0)),
-                            values: Vec::new(),
-                            proj: None,
-                            by_phase: OnceCell::new(),
-                        });
-                    }
-                    let tt = t + path.len() as u64;
-                    let (n, event) = tab.next(runner, &mut f, cur, tt)?;
-                    if event {
-                        break None;
-                    }
-                    on.insert(cur, path.len());
-                    path.push(cur);
-                    cur = n;
-                    if t + path.len() as u64 > prog.chain {
-                        return too_long();
-                    }
-                };
-                let (tail, e) = end.unwrap_or((0, cur));
-                let total = path.len() as u64 + tail;
-                for (i, w) in path.iter().enumerate() {
-                    jump.insert(*w, (total - i as u64, e));
-                    quiet.insert(*w, path.get(i + 1).copied().unwrap_or(cur));
-                }
-                (total, e)
+        if let Some(&i) = on.get(&cur) {
+            let mut quiet: FxMap<u64, u64> = FxMap::default();
+            for w in path.windows(2) {
+                quiet.insert(w[0], w[1]);
             }
-        };
-        if d > 0 {
-            f.jumped += d;
-            t += d;
-            s = e;
-            anchors.push((t, s));
-        }
-        let key = (
-            s,
-            if t >= um {
-                phase(t, um, ul)
-            } else {
-                u64::MAX - t
-            },
-        );
-        if let Some(&t0) = seen.get(&key) {
-            let lam = t - t0;
-            let mut got = Done {
-                f: Followed {
-                    mu: t,
-                    lam,
-                    ..Followed::default()
-                },
-                nodes: Interned::new(0),
-                anchors,
+            quiet.insert(path[path.len() - 1], path[i]);
+            f.mu = i as u64;
+            f.lam = (path.len() - i) as u64;
+            return Ok(Done {
+                f,
+                nodes: tab.nodes,
+                anchors: vec![(0, start)],
                 quiet,
                 last: Cell::new((u64::MAX, 0)),
                 values: Vec::new(),
                 proj: None,
                 by_phase: OnceCell::new(),
-            };
-            // The least preperiod: the first call whose state the period repeats.
-            let (mut lo, mut hi) = (um.min(t0), t0);
-            while lo < hi {
-                let mid = lo + (hi - lo) / 2;
-                if got.state_at(mid) == got.state_at(mid + lam) {
-                    hi = mid;
-                } else {
-                    lo = mid + 1;
-                }
-            }
-            f.mu = lo.max(um);
-            f.lam = lam;
-            got.last.set((u64::MAX, 0));
-            got.f = f;
-            got.nodes = tab.nodes;
-            return Ok(got);
+            });
         }
-        seen.insert(key, t);
-        f.steps += 1;
-        let (n, _) = tab.next(runner, &mut f, s, t)?;
-        s = n;
-        t += 1;
-        if t > prog.chain {
-            return too_long();
+        on.insert(cur, path.len());
+        path.push(cur);
+        if path.len() as u64 > prog.chain {
+            let how = format!("unit {u} does not repeat within {} calls", prog.chain);
+            return Err(refuse("repeat", how));
         }
+        let t = path.len() as u64 - 1;
+        cur = tab.next(runner, &mut f, cur, t)?;
     }
 }
 

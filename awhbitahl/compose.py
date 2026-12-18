@@ -54,7 +54,7 @@ class Composition:  # pylint: disable=too-many-instance-attributes
     Per unit, ``cells`` it owns (each under its mask) and ``orbits`` ``(mu, lam)`` from call
     ``lead``, ``(0, 0)`` for a unit closed over its links' values; ``preperiod`` and
     ``period`` of all of them together from call 0, ``period`` 0 where a unit is closed;
-    ``stats`` counts of situations (in all and per unit), events, jumped calls, nodes per unit
+    ``stats`` counts of situations (in all and per unit), closed units' steps, nodes per unit
     and rounds; per segment, ``stack`` ``(address, value)`` of the stack bytes its runs read
     before writing; ``folds`` per unit the upstream units folded into its state.
     """
@@ -541,7 +541,7 @@ def compose(
                 continue
             raise Refused(got["failed"], got["detail"])
         progress.set_postfix(units=len(groups), situations=len(got["situations"]))
-        chose = (units, [list(u[5]) for u in got["units"]])
+        chose = (units, [list(u[4]) for u in got["units"]])
         t0 = time.perf_counter()
         learned = _learned(core, run, units, got)
         clock["learn situations"] += time.perf_counter() - t0
@@ -558,11 +558,10 @@ def compose(
     stats = {
         "rounds": rounds,
         "situations": sum(u[2] for u in got["units"]),
-        "events": sum(u[3] for u in got["units"]),
-        "jumped": sum(u[4] for u in got["units"]),
-        "folded": [u[5] for u in got["units"]],
-        "closed": [u[6] for u in got["units"]],
-        "nodes": [u[7] for u in got["units"]],
+        "steps": sum(u[3] for u in got["units"]),
+        "folded": [u[4] for u in got["units"]],
+        "closed": [u[5] for u in got["units"]],
+        "nodes": [u[6] for u in got["units"]],
         "runs": [u[2] for u in got["units"]],
         "seconds": {k: round(v, 3) for k, v in clock.items()},
     }
@@ -571,7 +570,7 @@ def compose(
     laid = (groups, layout, units, masks)
     comp = _composition(run, lead, (lead_acc, lead_edges), laid, got, stats)
     comp.whole = tuple(sorted(whole))
-    comp.folds = tuple(tuple(u[5]) for u in got["units"])
+    comp.folds = tuple(tuple(u[4]) for u in got["units"])
     return comp
 
 

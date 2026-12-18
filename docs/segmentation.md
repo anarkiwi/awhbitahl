@@ -63,9 +63,8 @@ within `FOLD_FIRST` situations. Each run's accesses, edges and taint are checked
 class of run. The kept folds are recorded, and a composition replayed from its record takes
 them as given; a composition given folds that do not fit its units races instead.
 
-A unit whose links all come from folded units is followed. Between events it steps through
-situations that read no unfolded link, and each such stretch is followed once and jumped over
-after. Its orbit is the first repeat of its state; the least preperiod is found by bisection.
+A unit whose links all come from folded units is followed: it steps from its start, each
+situation run once, and its orbit is the first repeat of its state.
 
 A unit with any other link is closed. Such a link is keyed on the read-value classes of its
 cell: the values, under the link's mask, that the cell takes over the source unit's nodes (and
