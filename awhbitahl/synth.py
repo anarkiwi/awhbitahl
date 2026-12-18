@@ -90,7 +90,10 @@ class Side(NamedTuple):
 class Run(NamedTuple):
     """An accepted run taking ``side`` from the entry of call class ``call`` of start state
     ``source`` (a song state's label or ``("synthetic", k)``), registers ``regs`` ``(x, y,
-    p)``, ``changed`` ``((loc, mask, value), ...)``; ``state`` the image certified from."""
+    p)``, ``changed`` ``((loc, mask, value), ...)``; ``state`` the image certified from;
+    ``facts`` the :class:`~awhbitahl.facts.Facts` of its certified call, ``round`` the round
+    of synth's rounds that accepted it, and ``kinds`` the domain's kind
+    (:meth:`~awhbitahl.synthdomain.Domain.kind`) of each ``changed`` location then."""
 
     side: tuple
     source: object
@@ -98,6 +101,9 @@ class Run(NamedTuple):
     regs: tuple
     changed: tuple
     state: bytes
+    facts: object = None
+    round: int = 0
+    kinds: tuple = ()
 
 
 class Synthesized(NamedTuple):
@@ -1157,6 +1163,8 @@ def _rounds(ctx, facts, mems, sources, clock, quiet):  # pylint: disable=too-man
             if run is None:
                 done[key] = Side(*key, *search.ended(), dict(search.tried), dict(search.time))
                 continue
+            kinds = tuple(ctx.dom.kind(loc) for loc, _, _ in run.changed)
+            run = run._replace(facts=got, round=rounds, kinds=kinds)
             runs.append(run)
             synthetic.append(got)
             closings.append(Closing(key, search.need.path, run.changed))

@@ -13,7 +13,7 @@ facts = runfacts.certify([s.memory for s in states], play, volatile)
 got = synth.synth(states, play, volatile, facts, **cells.synth_bounds(layout))
 got.facts                      # facts.Facts: what the accepted calls give
 got.sides                      # Side(branch, target, outcome, why, tried, time) per frontier side
-got.runs                       # Run(side, source, call, regs, changed, state) per accepted run
+got.runs                       # Run(side, source, call, regs, changed, state, facts, round, kinds)
 got.time                       # seconds per phase (synth.PHASES)
 got.provenance("executed", pc) # "song", "synthetic" or None
 synth.report(got)              # JSON-ready counts, phases and sides
