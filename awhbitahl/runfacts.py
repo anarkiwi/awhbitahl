@@ -251,6 +251,7 @@ def _noted_calls(state, pc, n, stores, asked):
     ``early`` the bytes some call loads before storing them."""
     if not n:
         return {}, {}, set(), {}, {}, set()
+    K.played(n)
     ran, run = C.Calls(state, pc, max_cycles=MAX_CYCLES), {"max_cycles": MAX_CYCLES}
     got = F.valued(state, pc, n, asked[0], **run, ran=ran, stored=asked[1])
     slots, pairs, shut = F.slots(state, pc, n, stores, **run, ran=ran, pairs=got)

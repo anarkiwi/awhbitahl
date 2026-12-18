@@ -48,6 +48,23 @@ SANDWICH = 1 << 26
 
 Refused = S.Refused
 
+#: Counts of the costly steps certifications take, deterministic where seconds are not:
+#: ``compositions`` (the native ``compose_units`` run over every unit), ``played passes``
+#: (the calls run whole from the start state) and ``calls played`` by them.
+COUNTS = collections.Counter()
+
+
+def _units_composed(core, *args, **kw):
+    """``core.compose_units(*args, **kw)``, counted."""
+    COUNTS["compositions"] += 1
+    return core.compose_units(*args, **kw)
+
+
+def played(calls):
+    """Count a pass of ``calls`` calls run whole from the start state."""
+    COUNTS["played passes"] += 1
+    COUNTS["calls played"] += int(calls)
+
 
 @dataclass
 class Composition:  # pylint: disable=too-many-instance-attributes
@@ -402,6 +419,7 @@ def _probed_alike(state, comp, how, probes, probed):
         return True
     pc, acc, max_cycles = how
     rows = C.trajectory(state, pc, cells, comp.lead + probes[-1], acc=acc, max_cycles=max_cycles)
+    played(comp.lead + probes[-1])
     rows = rows & np.array([comp.masks[c] for c in cells], np.uint8)
     at, col = [comp.lead + t for t in probes], 0
     for cs, shut, got in zip(comp.cells, closed(comp), probed):
@@ -532,10 +550,12 @@ def compose(
         got = None
         if given is None and folds is not None and len(folds) == len(units):
             hint = [list(f) for f in folds]
-            got = core.compose_units(*run.args(units), CHAIN, list(probes), tables(), folds=hint)
+            got = _units_composed(core, *run.args(units), CHAIN, list(probes), tables(), folds=hint)
             got = None if "failed" in got else got
         if got is None:
-            got = core.compose_units(*run.args(units), CHAIN, list(probes), tables(), folds=given)
+            got = _units_composed(
+                core, *run.args(units), CHAIN, list(probes), tables(), folds=given
+            )
         clock["compose"] += time.perf_counter() - t0
         if "failed" in got:
             if got["failed"] == "store":
@@ -565,6 +585,7 @@ def compose(
         "closed": [u[5] for u in got["units"]],
         "nodes": [u[6] for u in got["units"]],
         "moduli": [list(u[7]) for u in got["units"]],
+        "spent": [u[8] for u in got["units"]],
         "runs": [u[2] for u in got["units"]],
         "seconds": {k: round(v, 3) for k, v in clock.items()},
     }
@@ -633,8 +654,8 @@ def check(state, comp, pc, *, acc=0, max_cycles=C.MAX_CYCLES, notes=None):
     run, lead_acc, lead_edges, m = _rerun(state, comp, pc, acc, max_cycles)
     core, units = _core(), [tuple(u) for u in comp.units]
     probes = _probes(comp)
-    got = core.compose_units(
-        *run.args(units), CHAIN, probes, tables(), every=True, folds=_folds(comp)
+    got = _units_composed(
+        core, *run.args(units), CHAIN, probes, tables(), every=True, folds=_folds(comp)
     )
     if "failed" in got:
         return got["failed"], got["detail"]
@@ -672,7 +693,7 @@ def noted(state, comp, pc, *, acc=0, max_cycles=C.MAX_CYCLES):
     ``state``) show beside its accesses (the native ``compose_units``' ``noted``)."""
     run, _, _, _ = _rerun(state, comp, pc, acc, max_cycles)
     units = [tuple(u) for u in comp.units]
-    got = _core().compose_units(*run.args(units), CHAIN, [], tables(), folds=_folds(comp))
+    got = _units_composed(_core(), *run.args(units), CHAIN, [], tables(), folds=_folds(comp))
     if "failed" in got:
         raise Refused(got["failed"], got["detail"])
     return got["noted"]
@@ -689,7 +710,7 @@ def situations(state, comp, pc, *, acc=0, max_cycles=C.MAX_CYCLES):
     situation run of each class as ``(unit, node, links)``."""
     run, _, _, _ = _rerun(state, comp, pc, acc, max_cycles)
     units = [tuple(u) for u in comp.units]
-    got = _core().compose_units(*run.args(units), CHAIN, [], folds=_folds(comp))
+    got = _units_composed(_core(), *run.args(units), CHAIN, [], folds=_folds(comp))
     if "failed" in got:
         raise Refused(got["failed"], got["detail"])
     return run.ram, run.entry, [(u, bytes(n), bytes(ls)) for u, n, ls in got["situations"]]

@@ -510,6 +510,8 @@ pub struct Followed {
     /// Per link of a closed unit, the modulus of its source's period its values are keyed on
     /// by the node's own phase: 0 where it is not.
     pub moduli: Vec<u64>,
+    /// Situations run for it by every closure tried, the kept one's `runs` among them.
+    pub spent: u64,
 }
 
 /// A situation run: the unit, its node, and the value of each of its links.
@@ -1480,16 +1482,17 @@ pub const FOLD_FIRST: u64 = 1 << 16;
 
 /// Of `choices` (sets of upstream units to fold into unit `u`'s state, the rest keyed on
 /// their links' values), the first to close when all are closed a state at a time together,
-/// with its closure and what its runs touched: folding a unit is exact where it costs no
-/// more than its links' values. The last choice, the exact orbit, is taken where it closes
-/// within [`FOLD_FIRST`] situations.
+/// with its closure, what its runs touched and the situations every choice ran: folding a
+/// unit is exact where it costs no more than its links' values. The last choice, the exact
+/// orbit, is taken where it closes within [`FOLD_FIRST`] situations, and not waited for where
+/// its fold alone has as many phases.
 fn race<'a, 'd>(
     runner: &Runner<'a>,
     done: &'d [Done],
     u: usize,
     start: &[u8],
     choices: &[Vec<(usize, (u64, u64))>],
-) -> Result<(usize, Closing<'d>, Runner<'a>), Refusal> {
+) -> Result<(usize, Closing<'d>, Runner<'a>, u64), Refusal> {
     let prog = runner.prog;
     let mut live: Vec<Option<(Closing, Runner)>> = choices
         .iter()
@@ -1500,8 +1503,17 @@ fn race<'a, 'd>(
         })
         .collect();
     let all = choices.len() - 1;
-    let mut won = None;
+    // Every phase of its fold is a state of its own, each run once: the exact orbit runs at
+    // least that many situations.
+    let floor = live[all]
+        .as_ref()
+        .map_or(0, |(c, _)| c.tab.fold.0 + c.tab.fold.1);
+    let mut won: Option<(usize, Closing, Runner)> = None;
     let mut last = None;
+    let mut lost = 0;
+    let spent = |live: &[Option<(Closing, Runner)>], lost: u64, c: &Closing| {
+        lost + c.f.runs + live.iter().flatten().map(|(c, _)| c.f.runs).sum::<u64>()
+    };
     loop {
         let mut any = false;
         // The choice that has run the fewest situations steps next; once another has closed,
@@ -1514,8 +1526,9 @@ fn race<'a, 'd>(
             .min();
         let next = next.filter(|&(runs, _)| won.is_none() || runs < FOLD_FIRST);
         if next.is_none() {
-            if let Some(got) = won {
-                return Ok(got);
+            if let Some((k, c, r)) = won {
+                let n = spent(&live, lost, &c);
+                return Ok((k, c, r, n));
             }
         }
         if let Some((_, k)) = next {
@@ -1525,16 +1538,22 @@ fn race<'a, 'd>(
             match c.advance(r) {
                 Ok(true) => {
                     let (c, r) = slot.take().expect("a live choice");
-                    let early = live[all]
-                        .as_ref()
-                        .is_some_and(|(c, _)| c.f.runs < FOLD_FIRST);
+                    let early = floor < FOLD_FIRST
+                        && live[all]
+                            .as_ref()
+                            .is_some_and(|(c, _)| c.f.runs < FOLD_FIRST);
                     if k == all || !early {
-                        return Ok((k, c, r));
+                        if let Some((_, w, _)) = &won {
+                            lost += w.f.runs;
+                        }
+                        let n = spent(&live, lost, &c);
+                        return Ok((k, c, r, n));
                     }
                     won = Some((k, c, r));
                 }
                 Ok(false) => {}
                 Err(e) => {
+                    lost += c.f.runs;
                     last = Some(e);
                     *slot = None;
                 }
@@ -1550,6 +1569,9 @@ fn race<'a, 'd>(
 /// Unit `u` followed or closed, with the values of each column of its nodes.
 fn follow(runner: &mut Runner, done: &[Done], u: usize) -> Result<Done, Refusal> {
     let mut got = follow_unit(runner, done, u)?;
+    if !got.f.closed {
+        got.f.spent += got.f.runs;
+    }
     got.f.nodes = got.nodes.count as u64;
     got.values = columns(&got.nodes);
     Ok(got)
@@ -1607,6 +1629,7 @@ fn follow_unit(runner: &mut Runner, done: &[Done], u: usize) -> Result<Done, Ref
         v
     };
     let mut chosen = sure.clone();
+    let mut raced = 0;
     if let Some(given) = prog.folds {
         let mine = given.get(u).cloned().unwrap_or_default();
         if let Some(w) = mine.iter().find(|w| !exact.iter().any(|(e, _)| e == *w)) {
@@ -1620,15 +1643,17 @@ fn follow_unit(runner: &mut Runner, done: &[Done], u: usize) -> Result<Done, Ref
             .collect();
     } else if !open.is_empty() {
         let choices: Vec<_> = (0..1usize << open.len()).map(folds).collect();
-        let (k, closing, ran) = race(runner, done, u, &start, &choices)?;
+        let (k, closing, ran, spent) = race(runner, done, u, &start, &choices)?;
         chosen = choices[k].clone();
+        raced = spent;
         if closing.tab.is_folded.iter().any(|&b| !b) {
-            return close_keyed(runner, done, u, &chosen, start, Some((closing, ran)));
+            return close_keyed(runner, done, u, &chosen, start, Some((closing, ran, spent)));
         }
     }
     let mut tab = tables(prog, done, u, &chosen);
     let mut f = Followed {
         folded: chosen.iter().map(|&(w, _)| w).collect(),
+        spent: raced,
         ..Followed::default()
     };
     if tab.is_folded.iter().any(|&b| !b) {
@@ -1680,20 +1705,22 @@ fn close_keyed<'a, 'd>(
     u: usize,
     chosen: &[(usize, (u64, u64))],
     start: Vec<u8>,
-    first: Option<(Closing<'d>, Runner<'a>)>,
+    first: Option<(Closing<'d>, Runner<'a>, u64)>,
 ) -> Result<Done, Refusal> {
     let prog = runner.prog;
-    let (closing, ran) = match first {
+    let (closing, ran, spent) = match first {
         Some(got) => got,
         None => {
             let mut r = runner.fresh();
             let tab = tables(prog, done, u, chosen);
             let mut c = Closing::new(tab, Followed::default(), start.clone());
             while !c.advance(&mut r)? {}
-            (c, r)
+            let n = c.f.runs;
+            (c, r, n)
         }
     };
     let mut got = closing.finish(prog);
+    let mut spent = spent;
     match congruence(prog, done, u, &got) {
         Some(cong) => {
             let mut tab = tables(prog, done, u, chosen);
@@ -1703,15 +1730,18 @@ fn close_keyed<'a, 'd>(
             tab.cong = Some(cong);
             got = close(runner, tab, Followed::default(), start)?;
             got.f.moduli = moduli;
+            spent += got.f.runs;
         }
         None => {
             if runner.absorb(ran).is_none() {
                 let tab = tables(prog, done, u, chosen);
                 got = close(runner, tab, Followed::default(), start)?;
+                spent += got.f.runs;
             }
         }
     }
     got.f.folded = chosen.iter().map(|&(w, _)| w).collect();
+    got.f.spent = spent;
     Ok(got)
 }
 

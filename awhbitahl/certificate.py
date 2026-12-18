@@ -1154,6 +1154,7 @@ def _prefix(state, cert):
     while True:
         args = (cert.pc, cert.acc, cert.max_cycles, calls)
         end, ran, acc, edges = C.machine(state).orbit(*args, cells=cells)
+        K.played(min(ran, calls))
         if end not in ("open", "closed"):
             return ("replay", "call %d ended as %r" % (ran - 1, end)), ran
         ran = min(ran, calls)
