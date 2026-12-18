@@ -989,15 +989,21 @@ def scratch(image, pc, cert, facts, volatile=(), *, max_cycles=MAX_CYCLES, calls
     for lo, hi in exclude(volatile):
         cand[lo:hi] = False
     early = np.zeros(0x10000, bool)
-    cen, n = classes(image, pc, int(cert.calls), max_cycles, calls)
-    _, acc, counts = C.machine(_flat(image)).class_accesses(cen, pc, 0, max_cycles, n)
+    first = loaded_first(image, pc, int(cert.calls), max_cycles=max_cycles, calls=calls)
+    early[first] = True
+    return np.flatnonzero(cand & ~early).tolist(), np.flatnonzero(cand & early).tolist()
+
+
+def loaded_first(image, pc, n, *, max_cycles=MAX_CYCLES, calls=None):
+    """The bytes, ascending, some one of `n` calls of entry `pc` from the flat `image` loads
+    before it stores them; each class's first call run once (`calls`, as :func:`classes`)."""
+    cen, k = classes(image, pc, n, max_cycles, calls)
+    _, acc, counts = C.machine(_flat(image)).class_accesses(cen, pc, 0, max_cycles, k)
     acc = acc.astype(np.int64)
     addr = acc & 0xFFFF
-    keep = cand[addr]
-    call = np.repeat(np.arange(len(counts), dtype=np.int64), counts.astype(np.int64))[keep]
-    _, first = np.unique(call << 16 | addr[keep], return_index=True)
-    early[addr[keep][first][(acc[keep][first] >> 16 & 1) == 0]] = True
-    return np.flatnonzero(cand & ~early).tolist(), np.flatnonzero(cand & early).tolist()
+    call = np.repeat(np.arange(len(counts), dtype=np.int64), counts.astype(np.int64))
+    _, first = np.unique(call << 16 | addr, return_index=True)
+    return np.unique(addr[first][(acc[first] >> 16 & 1) == 0]).tolist()
 
 
 def classes(image, pc, n, max_cycles=MAX_CYCLES, calls=None):

@@ -507,6 +507,9 @@ pub struct Followed {
     pub closed: bool,
     /// The distinct nodes it reaches.
     pub nodes: u64,
+    /// Per link of a closed unit, the modulus of its source's period its values are keyed on
+    /// by the node's own phase: 0 where it is not.
+    pub moduli: Vec<u64>,
 }
 
 /// A situation run: the unit, its node, and the value of each of its links.
@@ -968,6 +971,8 @@ struct Done {
     values: Vec<Vec<u8>>,
     /// For a closed unit, the columns that step alike whatever its links hold, followed.
     proj: Option<Proj>,
+    /// For a closed unit with `proj`, the nodes it reaches at each call up to its `mu + lam`.
+    phased: Vec<Vec<u32>>,
     /// For a followed unit, its node at each call up to `mu + lam`, once asked for by phase.
     by_phase: OnceCell<Vec<u32>>,
 }
@@ -980,6 +985,8 @@ struct Proj {
     lam: u64,
     /// Their values at each call up to `mu + lam`, `cols.len()` a call.
     seq: Vec<u8>,
+    /// The call up to `mu + lam` of each of their values with the folded phase.
+    index: FxMap<(Vec<u8>, u64), u64>,
 }
 
 /// Per column of `nodes`, the distinct values it holds over them, ascending.
@@ -1043,6 +1050,26 @@ impl Done {
                 });
                 self.nodes.get(at[phase(t, self.f.mu, self.f.lam) as usize])[col]
             }
+        }
+    }
+
+    /// `(mu, lam)` of the calls its nodes are a function of: its orbit, or for a closed unit
+    /// its own phase's.
+    fn cycle(&self) -> Option<(u64, u64)> {
+        if !self.f.closed {
+            return Some((self.f.mu, self.f.lam));
+        }
+        self.proj.as_ref().map(|p| (p.mu, p.lam))
+    }
+
+    /// The values column `col` of its nodes may hold at call `t`.
+    fn values_at(&self, t: u64, col: usize) -> Vec<u8> {
+        match &self.proj {
+            Some(p) if self.f.closed && !p.cols.contains(&col) => {
+                let at = &self.phased[phase(t, p.mu, p.lam) as usize];
+                at.iter().map(|&id| self.nodes.get(id)[col]).collect()
+            }
+            _ => vec![self.cell(t, col)],
         }
     }
 
@@ -1217,6 +1244,39 @@ struct Tables<'d> {
     nodes: Interned,
     /// Each state's next node, as learned.
     table: FxMap<u64, u32>,
+    /// Where its links are keyed on its own phase, how.
+    cong: Option<Cong>,
+}
+
+/// How a closed unit keys its links on its own phase: its [`Proj`] found by a first closure,
+/// per link the modulus `g` of its source's period (0: not keyed), and the values found.
+struct Cong {
+    cols: Vec<usize>,
+    index: FxMap<(Vec<u8>, u64), u64>,
+    mu: u64,
+    g: Vec<u64>,
+    cache: FxMap<(usize, u64), Vec<u8>>,
+}
+
+/// The [`Cong`] of unit `u` closed first as `first`: None where it has no own phase or no
+/// link from a unit with a period of its own.
+fn congruence(prog: &Program, done: &[Done], u: usize, first: &Done) -> Option<Cong> {
+    let p = first.proj.as_ref()?;
+    let g: Vec<u64> = prog.units[u]
+        .links
+        .iter()
+        .map(|l| match l.unit {
+            Some(w) => done[w].cycle().map_or(0, |(_, lw)| gcd(p.lam, lw)),
+            None => 0,
+        })
+        .collect();
+    g.iter().any(|&m| m != 0).then(|| Cong {
+        cols: p.cols.clone(),
+        index: p.index.clone(),
+        mu: p.mu,
+        g,
+        cache: FxMap::default(),
+    })
 }
 
 impl Tables<'_> {
@@ -1257,16 +1317,21 @@ impl Tables<'_> {
     /// The values link `k` may hold from node `node`, ascending: those its cell takes over
     /// the source unit's nodes (`node`'s own for its own cell) and those the units that may
     /// store it before the read leave, each under the link's mask.
-    fn link_set(&self, units: &[UnitSpec], k: usize, node: &[u8]) -> Vec<u8> {
+    fn link_set(&mut self, units: &[UnitSpec], k: usize, node: &[u8], ph: u64) -> Vec<u8> {
         let l = &units[self.u].links[k];
         let mut seen = [false; 256];
-        match l.unit {
-            Some(w) => {
+        match (l.unit, self.congruent(units, k, node, ph)) {
+            (_, Some(vs)) => {
+                for v in vs {
+                    seen[(v & l.mask) as usize] = true;
+                }
+            }
+            (Some(w), None) => {
                 for &v in &self.done[w].values[l.col] {
                     seen[(v & l.mask) as usize] = true;
                 }
             }
-            None => seen[(node[l.col] & l.mask) as usize] = true,
+            (None, None) => seen[(node[l.col] & l.mask) as usize] = true,
         }
         for &(w, e) in &l.over {
             let at = units[w].cells.len() + 2 * e;
@@ -1275,6 +1340,45 @@ impl Tables<'_> {
             }
         }
         (0..=255u8).filter(|&v| seen[v as usize]).collect()
+    }
+
+    /// The values link `k`'s source holds at the calls state `(node, ph)` may be met at, where
+    /// the link is keyed on the unit's own phase: at a phase `i` of its own `(mu, lam)`, call
+    /// `i` itself below `mu`, else every call congruent to `i` modulo the link's `g`.
+    fn congruent(&mut self, units: &[UnitSpec], k: usize, node: &[u8], ph: u64) -> Option<Vec<u8>> {
+        let l = &units[self.u].links[k];
+        let src = &self.done[l.unit?];
+        let c = self.cong.as_mut()?;
+        let g = c.g[k];
+        if g == 0 {
+            return None;
+        }
+        let (mw, lw) = src.cycle()?;
+        let key = (c.cols.iter().map(|&i| node[i]).collect::<Vec<u8>>(), ph);
+        let i = *c.index.get(&key)?;
+        let t0 = i + l.next as u64;
+        let class = |t0: u64| {
+            let first = mw + (t0 % g + g - mw % g) % g;
+            (first..mw + lw).step_by(g as usize)
+        };
+        if i < c.mu {
+            return Some(src.values_at(t0, l.col));
+        }
+        let mut out: Vec<u8> = Vec::new();
+        if t0 < mw {
+            out.extend(src.values_at(t0, l.col));
+        }
+        let got = c.cache.entry((k, t0 % g)).or_insert_with(|| {
+            let mut seen = [false; 256];
+            for t in class(t0) {
+                for v in src.values_at(t, l.col) {
+                    seen[v as usize] = true;
+                }
+            }
+            (0..=255u8).filter(|&v| seen[v as usize]).collect()
+        });
+        out.extend(got.iter().copied());
+        Some(out)
     }
 
     /// The state after `s` at call `t`, its situation run where it is not yet known; every
@@ -1366,6 +1470,7 @@ fn tables<'d>(
         fold,
         nodes: Interned::new(unit.width()),
         table: FxMap::default(),
+        cong: None,
     }
 }
 
@@ -1517,10 +1622,8 @@ fn follow_unit(runner: &mut Runner, done: &[Done], u: usize) -> Result<Done, Ref
         let choices: Vec<_> = (0..1usize << open.len()).map(folds).collect();
         let (k, closing, ran) = race(runner, done, u, &start, &choices)?;
         chosen = choices[k].clone();
-        if closing.tab.is_folded.iter().any(|&b| !b) && runner.absorb(ran).is_some() {
-            let mut got = closing.finish(prog);
-            got.f.folded = chosen.iter().map(|&(w, _)| w).collect();
-            return Ok(got);
+        if closing.tab.is_folded.iter().any(|&b| !b) {
+            return close_keyed(runner, done, u, &chosen, start, Some((closing, ran)));
         }
     }
     let mut tab = tables(prog, done, u, &chosen);
@@ -1529,7 +1632,7 @@ fn follow_unit(runner: &mut Runner, done: &[Done], u: usize) -> Result<Done, Ref
         ..Followed::default()
     };
     if tab.is_folded.iter().any(|&b| !b) {
-        return close(runner, tab, f, start);
+        return close_keyed(runner, done, u, &chosen, start, None);
     }
     let start = state(tab.nodes.id(&start), 0);
     let mut path: Vec<u64> = Vec::new();
@@ -1552,6 +1655,7 @@ fn follow_unit(runner: &mut Runner, done: &[Done], u: usize) -> Result<Done, Ref
                 last: Cell::new((u64::MAX, 0)),
                 values: Vec::new(),
                 proj: None,
+                phased: Vec::new(),
                 by_phase: OnceCell::new(),
             });
         }
@@ -1564,6 +1668,51 @@ fn follow_unit(runner: &mut Runner, done: &[Done], u: usize) -> Result<Done, Ref
         let t = path.len() as u64 - 1;
         cur = tab.next(runner, &mut f, cur, t)?;
     }
+}
+
+/// Unit `u` closed from node `start` with the upstream units `chosen` folded: closed once
+/// (`first` where it has been, on its own runner) to find its own phase, then again with each
+/// link from a unit with a period of its own keyed on the values its source holds in the
+/// node's phase class ([`Cong`]); only the closure kept tells its runs to `runner`.
+fn close_keyed<'a, 'd>(
+    runner: &mut Runner<'a>,
+    done: &'d [Done],
+    u: usize,
+    chosen: &[(usize, (u64, u64))],
+    start: Vec<u8>,
+    first: Option<(Closing<'d>, Runner<'a>)>,
+) -> Result<Done, Refusal> {
+    let prog = runner.prog;
+    let (closing, ran) = match first {
+        Some(got) => got,
+        None => {
+            let mut r = runner.fresh();
+            let tab = tables(prog, done, u, chosen);
+            let mut c = Closing::new(tab, Followed::default(), start.clone());
+            while !c.advance(&mut r)? {}
+            (c, r)
+        }
+    };
+    let mut got = closing.finish(prog);
+    match congruence(prog, done, u, &got) {
+        Some(cong) => {
+            let mut tab = tables(prog, done, u, chosen);
+            let moduli = (cong.g.iter().zip(&tab.is_folded))
+                .map(|(&g, &folded)| if folded { 0 } else { g })
+                .collect();
+            tab.cong = Some(cong);
+            got = close(runner, tab, Followed::default(), start)?;
+            got.f.moduli = moduli;
+        }
+        None => {
+            if runner.absorb(ran).is_none() {
+                let tab = tables(prog, done, u, chosen);
+                got = close(runner, tab, Followed::default(), start)?;
+            }
+        }
+    }
+    got.f.folded = chosen.iter().map(|&(w, _)| w).collect();
+    Ok(got)
 }
 
 /// Unit `tab.u` closed from node `start`: every state reachable with each unfolded link
@@ -1621,7 +1770,7 @@ impl<'d> Closing<'d> {
         let sets: Vec<Vec<u8>> = unfolded
             .iter()
             .map(|&k| {
-                let v = tab.link_set(units, k, &here);
+                let v = tab.link_set(units, k, &here, ph);
                 if v.is_empty() {
                     vec![0]
                 } else {
@@ -1683,6 +1832,24 @@ impl<'d> Closing<'d> {
         self.f.closed = true;
         let width = prog.units[self.tab.u].cells.len();
         let proj = project(&self.tab, &self.steps, self.start, width);
+        let phased = proj
+            .as_ref()
+            .map(|p| {
+                let mut at = vec![Vec::new(); (p.mu + p.lam) as usize];
+                for &s in &self.seen {
+                    let n = self.tab.nodes.get(s as u32);
+                    let key = (p.cols.iter().map(|&c| n[c]).collect::<Vec<u8>>(), s >> 32);
+                    if let Some(&i) = p.index.get(&key) {
+                        at[i as usize].push(s as u32);
+                    }
+                }
+                for ids in at.iter_mut() {
+                    ids.sort_unstable();
+                    ids.dedup();
+                }
+                at
+            })
+            .unwrap_or_default();
         Done {
             f: self.f,
             nodes: self.tab.nodes,
@@ -1691,6 +1858,7 @@ impl<'d> Closing<'d> {
             last: Cell::new((u64::MAX, 0)),
             values: Vec::new(),
             proj,
+            phased,
             by_phase: OnceCell::new(),
         }
     }
@@ -1743,6 +1911,7 @@ fn project(tab: &Tables, steps: &[(u64, u64)], start: u64, width: usize) -> Opti
                 mu: i,
                 lam: t - i,
                 seq,
+                index: at,
             });
         }
         at.insert((p.clone(), ph), t);
