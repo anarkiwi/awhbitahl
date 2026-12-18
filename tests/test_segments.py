@@ -540,3 +540,31 @@ def test_a_composition_is_checked_against_its_calls_run_whole(monkeypatch):
     stuck[PLAY] = 0x02
     jammed = dataclasses.replace(got, state=V.state_digest(bytes(stuck)))
     assert V.verify(bytes(stuck), jammed).failed == "replay"
+
+
+def test_cuts_whose_segments_read_each_other_s_needed_bits_are_held_to_a_fork_budget(
+    monkeypatch,
+):
+    ram, s = image(PEER)
+    pos = s["pos"]
+    needed = {pos: 0xFF, pos + 1: 0xFF}
+    cuts, free, _values, found = S.propose(ram, PLAY, 60, needed=needed)
+    assert cuts == (s["loop"],) and free and found.closed, "the forks are within the budget"
+    monkeypatch.setattr(S, "LINKED_FORKS", 1)
+    with pytest.raises(S.Refused, match="needed bits") as e:
+        S.propose(ram, PLAY, 60, needed=needed)
+    assert e.value.failed == "links"
+    ram, _ = image(VOICES)
+    cuts, free, _values, found = S.propose(ram, PLAY, 60, needed={pos: 0xFF, pos + 1: 0xFF})
+    assert cuts and not free and found.closed, "no segment reads another's state"
+
+
+def test_linked_names_the_first_needed_read_of_another_segment_s_store():
+    ram, s = image(PEER)
+    pos = s["pos"]
+    trace = S.cut(ram, PLAY, 22, (s["loop"],), lead=11)
+    parts = S.classify(trace, frozenset())
+    assert S.linked(trace, parts, {}) is None
+    assert S.linked(trace, parts, {pos: 0}) is None
+    why = S.linked(trace, parts, {pos: 0x01, pos + 1: 0x80})
+    assert "on needed bits 0b" in why and (C.location(pos) in why or C.location(pos + 1) in why)

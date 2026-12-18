@@ -166,6 +166,13 @@ Each state's record in `certificates` is a dict with `how` and the fields of its
 | `"closure"` | `calls` (the calls to the whole state's repeat), `ok` (true), `reads` (`[]`: a state loading an input is certified instead) |
 | `"flow"` | `calls` (the calls its `Flowed` took), `route` (`"fed"`, `"kept"`, `"fed-far"` or `"kept-far"`), `ok` (true), `reads` (`[]`) |
 
+A `"certificate"` record also says which form certified the state: `form` is
+`"certificate"`, `"segmented"` or `"composed"`. A composed one adds `situations` (per unit,
+`[situations run, nodes]`), `closed` (whether some unit is closed over its links' values
+rather than followed by its orbit; its `calls` is then the lead alone) and `folds` (per unit,
+the units whose orbits it folds into its state), which `synth` takes to rebuild the
+composition without racing its choices ([segmentation](segmentation.md#following-a-unit)).
+
 With `values`, every kind also holds `slots`, `pairs`, `slots_by`, `slots_open`, `cells`,
 `cells_by`, `cells_open`, `scratch` and `live`, as below.
 

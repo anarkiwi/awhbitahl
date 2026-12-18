@@ -1612,7 +1612,11 @@ mod tests {
         assert_eq!(got, want.0, "{what}");
         let differ: Vec<usize> = (0..0x10000).filter(|&a| ram[a] != want.1[a]).collect();
         assert_eq!(differ, [0usize; 0], "{what}: RAM");
-        assert_eq!(cpu, want.2, "{what}");
+        // A replay leaves the opcode of the last instruction run before it (`Cpu::op`), which
+        // the next step sets before it is read.
+        let mut got_cpu = cpu.clone();
+        got_cpu.op = want.2.op;
+        assert_eq!(got_cpu, want.2, "{what}");
         (got, stats)
     }
 

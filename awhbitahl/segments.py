@@ -700,9 +700,10 @@ def propose(
     double to ``limit``, their first half left whole; then fewer are left whole. Given
     ``afford``, the calls cut and made again until every state repeats are held to it, as
     :class:`Spent` takes it. No feed is of the ``(lo, hi)`` ranges ``inputs``. Given
-    ``needed`` (``{location: bits}`` the calls' learned taint needs), cuts are refused at
-    once, before any run is made again, where a segment reads another's state on a needed
-    bit (:func:`linked`); where every cut is so refused, so is the search.
+    ``needed`` (``{location: bits}`` the calls' learned taint needs), cuts where a segment
+    reads another's state on a needed bit (:func:`linked`) may make no more than
+    :data:`LINKED_FORKS` runs again a call, and are refused past it; where every cut is so
+    refused, so is the search.
 
     Raises:
         Refused: what the cuts chosen met, where none is found, or what ``afford`` raised;
@@ -711,11 +712,12 @@ def propose(
     kw = {"acc": acc, "max_cycles": max_cycles, "remap": remap}
     spent = Spent(afford)
 
-    def look(cuts, calls, lead, free, values):
+    def look(cuts, calls, lead, free, values, cap=0):
         if isinstance(calls, tuple):
             return _examined(state, pc, *calls, (values, volatile), kw)
         while True:
             forks = spent.left(calls)
+            forks = min(forks or cap, cap or forks)
             trace = cut(
                 state,
                 pc,
@@ -729,6 +731,8 @@ def propose(
                 **kw,
             )
             spent.calls += trace.forks
+            if cap and trace.forks >= cap:
+                raise Refused("links", "more than %d runs made again" % cap)
             if not forks or trace.forks < forks:
                 break
         _replayed(trace, calls, max_cycles)
@@ -751,7 +755,17 @@ def propose(
                 return e
             why = linked(trace, parts, needed)
             if why is not None:
-                tried[cuts] = (frozenset(), {}, Refused("links", why))
+                cap = LINKED_FORKS * calls
+
+                def capped(*args):
+                    try:
+                        return look(*args, cap=cap)
+                    except Refused as e:
+                        if e.failed != "links":
+                            raise
+                        raise Refused("links", "%s: %s" % (why, e.detail)) from e
+
+                tried[cuts] = _freed(capped, cuts, calls, calls // 2)
                 return tried[cuts][2]
         tried[cuts] = _freed(look, cuts, calls, calls // 2)
         return tried[cuts][2]
@@ -797,6 +811,10 @@ def linked(trace, parts, needed):
                 how = "%s reads %s, which segment %s stores, on needed bits %s"
                 return how % (_describe(trace, seg), C.location(loc), by, bin(needed[loc]))
     return None
+
+
+#: The runs a call may make again under cuts whose segments read each other's needed bits.
+LINKED_FORKS = 32
 
 
 class Spent:

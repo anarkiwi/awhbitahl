@@ -210,6 +210,10 @@ fn memo_orbits(
             || stopped(&mut polls),
         );
         assert_eq!(got, want, "{grain:?}");
+        // A replay leaves the opcode of the last instruction run before it (`Cpu::op`), which
+        // the next step sets before it is read.
+        let mut got_c = got_c.clone();
+        got_c.op = want_c.op;
         assert!(got_m == want_m && got_c == want_c, "{grain:?}");
         assert_eq!(stats.dropped, 0);
         assert!(stats.calls >= want.states as u64 - (want.end != End::Closed) as u64);

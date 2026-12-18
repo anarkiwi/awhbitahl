@@ -281,9 +281,11 @@ def from_dict(d):
     return (Segmented if "cuts" in d else Certificate).from_dict(d)
 
 
-def by_composition(state, pc, *, acc=0, max_cycles=C.MAX_CYCLES, exclude=(C.STACK,)):
+# pylint: disable-next=too-many-arguments
+def by_composition(state, pc, *, acc=0, max_cycles=C.MAX_CYCLES, exclude=(C.STACK,), folds=None):
     """The :class:`Composed` of the calls of ``pc`` from ``state``
-    (:func:`~awhbitahl.compose.compose`), ``exclude`` outside the stack page volatile.
+    (:func:`~awhbitahl.compose.compose`), ``exclude`` outside the stack page volatile,
+    ``folds`` (a :attr:`Composed.folds`) tried first.
 
     Raises:
         awhbitahl.compose.Refused: a run or the composition is refused.
@@ -295,6 +297,7 @@ def by_composition(state, pc, *, acc=0, max_cycles=C.MAX_CYCLES, exclude=(C.STAC
         acc=acc,
         max_cycles=max_cycles,
         volatile=tuple(range(lo, min(hi, 0x10000)) for lo, hi in volatile),
+        folds=folds,
     )
     return Composed(
         state=state_digest(state),
@@ -1123,8 +1126,9 @@ def verify(
 
 def _prefix(state, cert):
     """``(failed, detail)`` where the first :data:`~awhbitahl.compose.PREFIX` of composed
-    ``cert``'s calls (all of them where a unit is closed), run whole from ``state``, make an access or take an edge it does not
-    claim, or one does not return; None where they stay within it."""
+    ``cert``'s calls (all of them where a unit is closed), run whole from ``state``, make an
+    access or take an edge it does not claim, or one does not return; None where they stay
+    within it."""
     keys = _access_keys(cert.accesses)
     stores = np.union1d(keys[keys >> 16 & 1 == 1] & 0xFFFF, np.arange(C.STACK.start, C.STACK.stop))
     spans = [range(lo, min(hi, 0x10000)) for lo, hi in cert.volatile]

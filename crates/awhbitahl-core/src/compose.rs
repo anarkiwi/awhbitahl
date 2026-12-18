@@ -1139,16 +1139,7 @@ pub fn compose_every(
                 format!("unit {u} reads a unit not before it"),
             ));
         }
-        let t0 = std::time::Instant::now();
         let got = follow(&mut runner, &done, u)?;
-        eprintln!(
-            "DEBUG unit {u} {:?} runs {} steps {} nodes {} closed {}",
-            t0.elapsed(),
-            got.f.runs,
-            got.f.steps,
-            got.f.nodes,
-            got.f.closed
-        );
         done.push(got);
     }
     runner.handed()?;
@@ -1428,10 +1419,15 @@ fn tables<'d>(
     }
 }
 
+/// Situations the last of a race's choices (every open unit folded) may run before another
+/// choice that closed first is taken over it.
+pub const FOLD_FIRST: u64 = 1 << 16;
+
 /// Of `choices` (sets of upstream units to fold into unit `u`'s state, the rest keyed on
 /// their links' values), the first to close when all are closed a state at a time together,
 /// with its closure and what its runs touched: folding a unit is exact where it costs no
-/// more than its links' values.
+/// more than its links' values. The last choice, the exact orbit, is taken where it closes
+/// within [`FOLD_FIRST`] situations.
 fn race<'a, 'd>(
     runner: &Runner<'a>,
     done: &'d [Done],
@@ -1448,24 +1444,39 @@ fn race<'a, 'd>(
             Some((closing, runner.fresh()))
         })
         .collect();
+    let all = choices.len() - 1;
+    let mut won = None;
     let mut last = None;
     loop {
         let mut any = false;
-        // The choice that has run the fewest situations steps next.
+        // The choice that has run the fewest situations steps next; once another has closed,
+        // only the last, until it passes FOLD_FIRST.
         let next = live
             .iter()
             .enumerate()
+            .filter(|&(k, _)| won.is_none() || k == all)
             .filter_map(|(k, slot)| slot.as_ref().map(|(c, _)| (c.f.runs, k)))
             .min();
+        let next = next.filter(|&(runs, _)| won.is_none() || runs < FOLD_FIRST);
+        if next.is_none() {
+            if let Some(got) = won {
+                return Ok(got);
+            }
+        }
         if let Some((_, k)) = next {
             let slot = &mut live[k];
             let (c, r) = slot.as_mut().expect("a live choice");
             any = true;
             match c.advance(r) {
                 Ok(true) => {
-                    eprintln!("DEBUG race {k} of {} wins", choices.len());
                     let (c, r) = slot.take().expect("a live choice");
-                    return Ok((k, c, r));
+                    let early = live[all]
+                        .as_ref()
+                        .is_some_and(|(c, _)| c.f.runs < FOLD_FIRST);
+                    if k == all || !early {
+                        return Ok((k, c, r));
+                    }
+                    won = Some((k, c, r));
                 }
                 Ok(false) => {}
                 Err(e) => {

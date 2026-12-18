@@ -57,8 +57,11 @@ Exact upstream units of short orbit beside the others read, or whose period is n
 the combinations of masked values the links read of them, are folded into the unit's state.
 For each other exact upstream unit, folding it and keying its links on their values are both
 sound; every combination of these choices is closed a situation at a time together, the one
-that has run the fewest situations stepping next, and the first to close is kept. The kept
-folds are recorded, and a composition replayed from its record takes them as given.
+that has run the fewest situations stepping next, and the first to close is kept. Folding
+every one of them, the exact orbit, is kept over another that closed first where it closes
+within `FOLD_FIRST` situations. Each run's accesses, edges and taint are checked once per
+class of run. The kept folds are recorded, and a composition replayed from its record takes
+them as given; a composition given folds that do not fit its units races instead.
 
 A unit whose links all come from folded units is followed. Between events it steps through
 situations that read no unfolded link, and each such stretch is followed once and jumped over

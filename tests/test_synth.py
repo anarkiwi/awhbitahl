@@ -2,8 +2,12 @@
 side closed by a run that changes only the bits it needs, proven unreachable, needing an
 address no state reads, or reached only in a later frontier."""
 
+import dataclasses
+
 import progs as W
 import pytest
+import test_compose as TC
+import test_segments as G
 
 from awhbitahl import facts as F
 from awhbitahl import runfacts, synth, synthcopies, synthdomain
@@ -700,3 +704,25 @@ def test_mapped_locations_of_a_copy(mode, at, theirs, loc, want):
     at that index and through a pointer its pointer's; a byte of the chain's own code moves
     with the copy; any other byte and a register stay."""
     assert synthcopies.mapped(loc, {(mode, at): theirs}, range(0x1008, 0x1012), 0x20) == want
+
+
+def test_a_closed_composition_s_situations_come_from_its_units_and_close_alike():
+    """A record whose composition has a closed unit gives situations rebuilt from the units'
+    cells, not replayed calls; the side they meet closes as the calls' own do."""
+    src = TC.LONG.replace("    sta $b404\n", "    sta $b404\n    lda mode\n    beq next\n")
+    src = src.replace("skew !byte 0\n", "skew !byte 0\nmode !byte 0\n")
+    src = src.replace("    beq next\nnext", "    beq next\n    sta $b405\nnext")
+    ram, _ = G.T.image(src)
+    states, vol = [bytes(ram)], [(0xB000, 0xC000)]
+    facts = runfacts.certify(states, TC.PLAY, vol)
+    record = dict(facts.certificates[0], closed=True, folds=[[], [], []])
+    closed = dataclasses.replace(facts, certificates=(record,))
+    units = synth._source("s", states[0], TC.PLAY, record, vol)  # pylint: disable=protected-access
+    assert type(units).__name__ == "_Units" and len(units.entries) == 5
+    assert units.situation(0) == (units.entries[0], units.state_regs)
+    plain = synth.synth(states, TC.PLAY, vol, facts, quiet=True)
+    got = synth.synth(states, TC.PLAY, vol, closed, quiet=True)
+    assert [(s.branch, s.target, s.outcome, s.why) for s in got.sides] == [
+        (s.branch, s.target, s.outcome, s.why) for s in plain.sides
+    ]
+    assert [s.outcome for s in got.sides] == ["closed"]

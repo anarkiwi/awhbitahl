@@ -318,3 +318,94 @@ def test_a_composition_s_nodes_are_compared_with_the_calls_run_whole():
     assert K._probed_alike(
         ram, dataclasses.replace(comp, cells=((),) * len(comp.cells)), how, [0], []
     )
+
+
+#: Voice 1 steps a three-byte counter; voice 0 turns ``skew`` over where the counter's top
+#: byte is odd and puts out a byte where ``skew`` is set. Folding the counter's orbit into
+#: voice 0's state costs more than :data:`FOLD_FIRST` situations; its link takes two values.
+LONG = """
+    ldx #1
+loop cpx #1
+    bne v0
+    inc cnt
+    bne next
+    inc cnt+1
+    bne next
+    inc cnt+2
+    jmp next
+v0  lda cnt+2
+    and #1
+    beq next
+    lda skew
+    eor #1
+    sta skew
+    beq next
+    sta $b404
+next dex
+    bpl loop
+    rts
+cnt !byte 0, 0, 0
+skew !byte 0
+"""
+FOLD_FIRST = 1 << 16
+
+
+@pytest.fixture(scope="module")
+def long_composed():
+    ram, s = G.T.image(LONG)
+    return ram, s, K.compose(ram, PLAY, probes=(0, 1, 5))
+
+
+def test_a_unit_reading_a_long_orbit_on_few_values_is_closed_over_them(long_composed):
+    ram, s, got = long_composed
+    assert got.groups == ((0,), (1,), (2,)) and got.cells[1] == (
+        s["cnt"],
+        s["cnt"] + 1,
+        s["cnt"] + 2,
+    )
+    (link,) = got.links[2]
+    assert link[1] == s["cnt"] + 2 and link[2] == 1, "only the top byte's low bit is read"
+    assert got.orbits == ((0, 1), (0, 1 << 17), (0, 0)) and (got.preperiod, got.period) == (0, 0)
+    assert K.closed(got) == [False, False, True]
+    assert got.folds == ((), (), ()), "the counter is keyed on its link's two values"
+    assert got.stats["closed"] == [False, False, True]
+    assert got.stats["nodes"][2] == 2 and got.stats["runs"][2] <= 4
+    assert K.check(ram, got, PLAY) is None
+
+
+def test_folds_given_are_followed_and_a_hint_that_does_not_fit_is_raced(long_composed):
+    ram, _s, got = long_composed
+    again = K.compose(ram, PLAY, probes=(0, 1, 5), folds=got.folds)
+    assert (again.orbits, again.folds) == (got.orbits, got.folds)
+    wrong = K.compose(ram, PLAY, probes=(0, 1, 5), folds=((), (), (7,)))
+    assert (wrong.orbits, wrong.folds) == (got.orbits, got.folds)
+
+
+def test_a_cheap_exact_orbit_is_followed_rather_than_closed():
+    """Folding is taken where it closes within FOLD_FIRST situations: the joint orbit."""
+    ram, _s, got, probes = composed(FOLLOWS, 7, 11)
+    assert got.folds[2] == (1,) and not any(K.closed(got))
+    check(ram, got, probes)
+
+
+def test_a_closed_composition_certifies_its_situations_and_entries(long_composed):
+    ram, s, _got = long_composed
+    cert = V.by_composition(ram, PLAY)
+    assert cert.closed and cert.period == 0 and cert.folds == ((), (), ())
+    assert cert.situations[1] == (1 << 17, 1 << 17) and cert.situations[2][1] == 2
+    assert V.verify(ram, cert).ok
+    record = R._form(cert)  # pylint: disable=protected-access
+    assert record == {
+        "form": "composed",
+        "situations": list(cert.situations),
+        "closed": True,
+        "folds": [[], [], []],
+    }
+    comp = cert.composition()
+    mem, regs, sits = K.situations(ram, comp, PLAY)
+    assert len(regs) == 5 and {u for u, _, _ in sits} == {0, 1, 2}
+    mine = [(node, links) for u, node, links in sits if u == 2]
+    assert sorted(mine) == [(b"\x00", b"\x00"), (b"\x00", b"\x01"), (b"\x01", b"\x01")]
+    for node, links in mine:
+        entry = K.situation_entry(mem, comp.units[2], node, links)
+        assert (entry[s["skew"]], entry[s["cnt"] + 2] & 1) == (node[0], links[0])

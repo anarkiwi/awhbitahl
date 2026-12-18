@@ -25,7 +25,7 @@ __all__ = [
     "closed",
     "compose",
     "cut_of",
-    "entry",
+    "situation_entry",
     "needs",
     "noted",
     "regs16",
@@ -484,17 +484,22 @@ def _setup(state, pc, acc, max_cycles, volatile):
         for a in trace.stores[:, 1].tolist()
         if a < 0x10000 and not 0x100 <= a < 0x200 and a not in volatile_at
     }
-    entry = (m.a, m.x, m.y, m.sp, m.p)
+    held = (m.a, m.x, m.y, m.sp, m.p)
     vol = [(r.start, r.stop) for r in volatile]
-    run = _Run(bytes(m.memory), entry, pc, acc, max_cycles, cut, segs, writable, vol)
+    run = _Run(bytes(m.memory), held, pc, acc, max_cycles, cut, segs, writable, vol)
     return run, lead, lead_acc, lead_edges, trace, m
 
 
 # pylint: disable-next=too-many-locals,too-many-arguments
-def compose(state, pc, *, acc=0, max_cycles=C.MAX_CYCLES, volatile=(), probes=(), whole=()):
+# pylint: disable-next=too-many-arguments
+def compose(
+    state, pc, *, acc=0, max_cycles=C.MAX_CYCLES, volatile=(), probes=(), whole=(), folds=None
+):
     """The :class:`Composition` of the calls of ``pc`` from ``state`` (an MPU), the bytes of
     ``whole`` state wherever read, with each unit's cells at each call of ``probes`` (from the
-    first cut call) in ``stats["probed"]``; :class:`Refused` where a run or it is refused."""
+    first cut call) in ``stats["probed"]``; :class:`Refused` where a run or it is refused.
+    ``folds`` (a :attr:`Composition.folds`) is tried first in a round of as many units, in
+    place of racing the choices of what to fold."""
     clock = collections.Counter()
     t0 = time.perf_counter()
     run, lead, lead_acc, lead_edges, trace, m = _setup(state, pc, acc, max_cycles, volatile)
@@ -521,8 +526,14 @@ def compose(state, pc, *, acc=0, max_cycles=C.MAX_CYCLES, volatile=(), probes=()
         units = _units(groups, layout, masks)
         progress.set_postfix(units=len(groups), cells=sum(len(u[1]) for u in units))
         t0 = time.perf_counter()
-        folds = chose[1] if _nested(chose[0]) == _nested(units) else None
-        got = core.compose_units(*run.args(units), CHAIN, list(probes), tables(), folds=folds)
+        given = chose[1] if _nested(chose[0]) == _nested(units) else None
+        got = None
+        if given is None and folds is not None and len(folds) == len(units):
+            hint = [list(f) for f in folds]
+            got = core.compose_units(*run.args(units), CHAIN, list(probes), tables(), folds=hint)
+            got = None if "failed" in got else got
+        if got is None:
+            got = core.compose_units(*run.args(units), CHAIN, list(probes), tables(), folds=given)
         clock["compose"] += time.perf_counter() - t0
         if "failed" in got:
             if got["failed"] == "store":
@@ -605,8 +616,8 @@ def _rerun(state, comp, pc, acc, max_cycles):
     stack = comp.stack or [()] * len(comp.starts)
     segs = _segs(comp.starts, comp.regs, stack)
     writable = {a for lo, hi in comp.writable for a in range(lo, hi)}
-    entry = (m.a, m.x, m.y, m.sp, m.p)
-    run = _Run(bytes(m.memory), entry, pc, acc, max_cycles, comp.cuts[0], segs, writable, [])
+    held = (m.a, m.x, m.y, m.sp, m.p)
+    run = _Run(bytes(m.memory), held, pc, acc, max_cycles, comp.cuts[0], segs, writable, [])
     run.volatile = [tuple(v) for v in comp.volatile]
     return run, lead_acc, lead_edges, m
 
@@ -680,7 +691,7 @@ def situations(state, comp, pc, *, acc=0, max_cycles=C.MAX_CYCLES):
     return run.ram, run.entry, [(u, bytes(n), bytes(ls)) for u, n, ls in got["situations"]]
 
 
-def entry(ram, unit, node, links):
+def situation_entry(ram, unit, node, links):
     """The memory ``ram`` with the cells of ``unit`` (a native unit spec of a
     :class:`Composition`) holding ``node`` and its link cells ``links``, each under its mask:
     the entry of a whole call that meets the situation."""

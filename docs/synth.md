@@ -59,6 +59,12 @@ each class's entry held by the census and restored, never replayed to). One nati
   value root is the same location (a load root's last address read), last stored in the call
   by the same instruction, or not stored and holding the same bits of `need`'s mask.
 - A state accepted in an earlier round is a source of one situation: its one call.
+- A start state whose record is `closed` (a composition with a unit closed over its links'
+  values, [segmentation](segmentation.md#following-a-unit)) has no certified calls to
+  replay. Its situations come from the composition instead, rebuilt with the record's
+  `folds`: the memory after the lead with one unit's cells holding a node and its link
+  cells holding the values that situation read (`compose.situations` and `compose.situation_entry`),
+  one per distinct entry, each run as a whole call.
 
 ## Candidates
 

@@ -859,6 +859,13 @@ again left under it (`cut(forks=)`), and run again under the larger one. Where s
 close first, the repeat has been looked for in about as many calls as they took. Where the
 repeat is not found within the limit, `propose` runs on without a budget.
 
+`certify` also gives `propose` the bits the learned taint needs of each feed location
+(`needed`). A cut where a segment reads, on a needed bit, a location another segment stores
+(`segments.linked`) leaves the segments' runs on each other's values: each such cut may make
+no more than `LINKED_FORKS` runs again per call, and is refused (`Refused("links")`) past
+them, so that state the segments share widely is left to [composition](segmentation.md),
+which keys such reads on their values. Where every cut is refused so, so is `propose`.
+
 `python tools/break_check.py tools/breaks/segments.toml` breaks each of these checks, and the
 bookkeeping of `cut_calls` under them, on purpose, one at a time, and checks that the tests
 then fail. `tools/cover_compare.py STATE --pc ADDR --orbit CALLS` certifies a state both ways

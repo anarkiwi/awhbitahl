@@ -249,21 +249,22 @@ class _Source:
         return bytes(mem)[:0x10000], regs
 
 
-class _Units(_Source):  # pylint: disable=super-init-not-called
+class _Units(_Source):
     """A start state certified by a composition with a closed unit, as situations taken from
     its units: each class's first situation run, its entry the memory after the lead with the
     unit's cells and links holding the situation's values. Its calls are not replayed."""
 
-    def __init__(self, label, mem, pc, volatile):
+    # pylint: disable-next=super-init-not-called,too-many-arguments,too-many-positional-arguments
+    def __init__(self, label, mem, pc, volatile, folds=None):
         self.label, self.pc = label, pc
-        comp = R.composed(mem, pc, volatile).composition()
+        comp = R.composed(mem, pc, volatile, folds).composition()
         ram, entry, sits = K.situations(mem, comp, pc, max_cycles=MAX_CYCLES)
         units = [tuple(u) for u in comp.units]
         regs = (entry[1], entry[2], entry[4])
         self.entries, logs, ran = [], [], []
         seen = set()
         for u, node, links in tqdm(sits, desc="situations", unit="situation", leave=False):
-            got = K.entry(ram, units[u], node, links)
+            got = K.situation_entry(ram, units[u], node, links)
             if got in seen:
                 continue
             seen.add(got)
@@ -328,7 +329,7 @@ def _source(label, mem, pc, record, volatile):
     """The situations of a start state from its certificate ``record``: taken from the units
     where a closed unit certified it, else from its certified calls."""
     if record.get("closed"):
-        return _Units(label, mem, pc, volatile)
+        return _Units(label, mem, pc, volatile, record.get("folds"))
     return _Source(label, mem, pc, record["calls"])
 
 

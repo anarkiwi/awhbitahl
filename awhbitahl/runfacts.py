@@ -90,20 +90,25 @@ def certify(states, pc, volatile, limit=LIMIT):
     )
 
 
-def composed(state, pc, volatile):
+def composed(state, pc, volatile, folds=None):
     """The :class:`~awhbitahl.certificate.Composed` of entry ``pc`` from ``state`` as
-    :func:`certify` takes the composed route, ``volatile`` as it takes them."""
-    return V.by_composition(state, pc, max_cycles=MAX_CYCLES, exclude=_exclude(volatile))
+    :func:`certify` takes the composed route, ``volatile`` as it takes them, the ``folds``
+    of its record tried first."""
+    return V.by_composition(
+        state, pc, max_cycles=MAX_CYCLES, exclude=_exclude(volatile), folds=folds
+    )
 
 
 def _form(cert):
     """What a certificate record says of the form that certified it: ``form``, and for a
-    composed one ``situations``, per unit ``(situations, nodes)``, and ``closed``, whether
+    composed one ``situations``, per unit ``(situations, nodes)``, ``closed``, whether
     some unit is closed over its links' values (synth then takes its situations from the
-    units, ``docs/synth.md``)."""
+    units, ``docs/synth.md``), and ``folds``, per unit the units folded into its state."""
     form = type(cert).__name__.lower()
     if isinstance(cert, V.Composed):
-        return {"form": form, "situations": list(cert.situations), "closed": cert.closed}
+        folds = [list(f) for f in cert.folds]
+        got = {"situations": list(cert.situations), "closed": cert.closed, "folds": folds}
+        return {"form": form, **got}
     return {"form": form}
 
 

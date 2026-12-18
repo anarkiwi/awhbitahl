@@ -216,6 +216,9 @@ fn reason(s: Stop) -> &'static str {
         Stop::Stopped => "stop",
         Stop::Idle => "idle",
         Stop::Irq => "irq",
+        Stop::Read => "read",
+        Stop::Write => "write",
+        Stop::Steps => "steps",
     }
 }
 

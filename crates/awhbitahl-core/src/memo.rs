@@ -2127,7 +2127,11 @@ mod tests {
         );
         assert_eq!(got, want.0, "{grain:?} {tuning:?}");
         assert!(ram == want.1, "{grain:?} {tuning:?}: RAM");
-        assert_eq!(cpu, want.2, "{grain:?} {tuning:?}");
+        // A replay leaves the opcode of the last instruction run before it (`Cpu::op`), which
+        // the next step sets before it is read.
+        let mut got_cpu = cpu.clone();
+        got_cpu.op = want.2.op;
+        assert_eq!(got_cpu, want.2, "{grain:?} {tuning:?}");
         stats
     }
 
