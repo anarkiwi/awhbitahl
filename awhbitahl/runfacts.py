@@ -8,8 +8,8 @@ from tqdm import tqdm
 
 from awhbitahl import certificate as V
 from awhbitahl import components as C
-from awhbitahl import cost
 from awhbitahl import compose as K
+from awhbitahl import cost
 from awhbitahl import facts as F
 from awhbitahl.facts import LIMIT, MAX_CYCLES, TAINT, Facts, merge
 from awhbitahl.native import Valued as NativeValued

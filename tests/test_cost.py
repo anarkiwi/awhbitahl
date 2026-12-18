@@ -8,8 +8,7 @@ import pytest
 import test_compose as TC
 
 from awhbitahl import certificate as V
-from awhbitahl import cost, costreport
-from awhbitahl import native
+from awhbitahl import cost, costreport, native
 from awhbitahl import runfacts as R
 
 #: A two-voice counter whose state repeats within a few calls.

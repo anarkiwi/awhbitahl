@@ -15,8 +15,8 @@ import numpy as np
 from tqdm import tqdm
 
 from awhbitahl import components as C
-from awhbitahl import cost
 from awhbitahl import compose as K
+from awhbitahl import cost
 from awhbitahl import driven as D
 from awhbitahl import inputs as I
 from awhbitahl import memo

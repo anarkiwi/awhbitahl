@@ -10,6 +10,8 @@ from jennings.devices.mpu6502 import Cancel as _JenningsCancel
 from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
 
+from awhbitahl import cost
+
 # pylint: disable-next=import-error,no-name-in-module
 from awhbitahl._native import (
     BASE,
@@ -18,7 +20,6 @@ from awhbitahl._native import (
     MAX_SEGMENTS,
     REG,
 )
-from awhbitahl import cost
 from awhbitahl._native import Cancel as _Cancel
 from awhbitahl._native import (
     Census,
