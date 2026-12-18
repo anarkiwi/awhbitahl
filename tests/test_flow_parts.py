@@ -1,4 +1,5 @@
-"""The parts of awhbitahl.memo.flow that need no native core."""
+"""The parts of the flow of the calls (awhbitahl.memo, awhbitahl.kept) that need no native
+core."""
 
 import types
 
@@ -35,7 +36,6 @@ def test_the_whole_state_is_memory_outside_volatile_and_the_carried_registers():
     cells = memo.state_cells(keep=[range(0x10, 0x20)], volatile=[range(0x18, 0x1C)])
     assert cells[:12] == [*range(0x10, 0x18), *range(0x1C, 0x20)]
     assert cells[12:] == [REG + r for r in memo.STATE_REGS]
-    assert memo._spans([range(2, 5)]) == [(2, 5)]
 
 
 def comps_of(deps, sites):

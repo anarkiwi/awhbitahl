@@ -344,8 +344,8 @@ class Flowed:
 def flowed(
     image, pc, volatile=(), *, learn=None, max_cycles=MAX_CYCLES, inputs=(), far=0, beyond=0
 ):
-    """:class:`Flowed` of entry `pc` called with ``A = 0`` from the flat `image` by
-    :func:`awhbitahl.memo.flow`'s fed or kept route over `learn` calls (None: :data:`QUICK`),
+    """:class:`Flowed` of entry `pc` called with ``A = 0`` from the flat `image` by the fed or
+    kept route of the flow of the calls (docs/memo.md) over `learn` calls (None: :data:`QUICK`),
     `volatile` and `inputs` volatile, and with `far` by its ``fed-far`` or ``kept-far`` route
     within `far` calls; a kept route may run `beyond` situations beyond its calls (None:
     ``kept.RUNS``). None where no route completes, a call loads a volatile address or does

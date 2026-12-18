@@ -43,15 +43,15 @@ STORES = [
 ]
 
 
-def test_feed_is_own_held_shared_free_or_driven_by_who_stores_it():
-    parts = S.classify(trace(FEED, STORES), free=[(1, 0x30)], driven=[(0x31,)])
+def test_feed_is_own_held_shared_or_free_by_who_stores_it():
+    parts = S.classify(trace(FEED, STORES), free=[(1, 0x30)])
     assert parts.own == (frozenset({0x20}), frozenset())
     assert parts.held == ({0x21: 5}, {})
-    assert parts.free == (frozenset(), frozenset({0x30, 0x31}))
-    assert parts.shared == (frozenset({0x22}), frozenset({0x23}))
+    assert parts.free == (frozenset(), frozenset({0x30}))
+    assert parts.shared == (frozenset({0x22}), frozenset({0x23, 0x31}))
     assert parts.deps == (frozenset({1}), frozenset({0}))
     assert parts.groups == (frozenset({0, 1}),) * 2
-    assert parts.cells == ((0x20, 0x22, 0x23),) * 2
+    assert parts.cells == ((0x20, 0x22, 0x23, 0x31),) * 2
     assert S._reach(({1}, {2}, set())) == (frozenset({0, 1, 2}), frozenset({1, 2}), frozenset({2}))
 
 
@@ -85,19 +85,18 @@ def test_a_trace_is_replayed_only_as_its_calls_were_cut(kw, failed):
     S._replayed(trace(), 10, 1000)
 
 
-def test_free_locations_and_groups_are_borne_out_by_their_runs():
+def test_free_locations_are_borne_out_by_their_runs():
     parts = S.classify(trace(FEED, STORES))
     S._loose(trace(values={0x30: (0, 1)}), parts, {0x30: (0, 1, 2)})
     cases = [
-        (trace(values={0x30: (0, 3)}), {0x30: (0, 1)}, ((), ()), "values"),
-        (trace(tuples=({(1, 2), (3, 4)},)), {}, (((0x31, 0x32),), (((1, 2),),)), "values"),
-        (trace(differs=((1, 0x30, 0x22),)), {}, ((), ()), "autonomy"),
-        (trace(again=(np.array([7], np.int64), np.zeros(0, np.int64))), {}, ((), ()), "accesses"),
-        (trace(again=(np.zeros(0, np.int64), np.array([7], np.int64))), {}, ((), ()), "edges"),
+        (trace(values={0x30: (0, 3)}), {0x30: (0, 1)}, "values"),
+        (trace(differs=((1, 0x30, 0x22),)), {}, "autonomy"),
+        (trace(again=(np.array([7], np.int64), np.zeros(0, np.int64))), {}, "accesses"),
+        (trace(again=(np.zeros(0, np.int64), np.array([7], np.int64))), {}, "edges"),
     ]
-    for t, values, driven, failed in cases:
+    for t, values, failed in cases:
         with pytest.raises(S.Refused) as e:
-            S._loose(t, parts, values, driven)
+            S._loose(t, parts, values)
         assert e.value.failed == failed
     S._loose(trace(differs=((1, 0x30, 0x99),)), parts, {})
 

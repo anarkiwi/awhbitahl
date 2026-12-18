@@ -1006,31 +1006,9 @@ def test_calls_repeat_where_their_cells_do():
         jam.run(5)
 
 
-def test_forked_calls_are_the_calls_run_anew():
+def test_cover_calls_take_on_calls_given_that_record_their_cells():
     ram, s = image(LATE)
     cells = [s["m"], s["k"]]
-    calls = C.Calls(ram, PLAY, cells).run(600)
-    cen = calls.census
-    k = cen.first(cen.class_of(200))
-    again = next(n for n in range(k, 600) if cen.first(cen.class_of(n)) != n)
-    with pytest.raises(ValueError):
-        calls.fork(again, None)
-    for at in (k, calls.calls):
-        fork = calls.fork(at, None).run(700)
-        fresh = C.Calls(ram, PLAY, cells).run(700)
-        assert fork.rows().tolist() == fresh.rows().tolist()
-        for name in ("edges", "accesses", "written", "exits"):
-            got, want = fork.seen(name, 700), fresh.seen(name, 700)
-            assert got[0].tolist() == want[0].tolist() and got[1].tolist() == want[1].tolist()
-    table = np.full(0x10000, -1, np.int32)
-    table[s["tab"] + 2] = -2
-    pc = next(a for a in range(PLAY, s["m"]) if ram[a] == 0xBD)
-    remap = Remap({pc: table})
-    fork = calls.fork(k, remap).run(700)
-    fresh = C.Calls(ram, PLAY, cells, remap=remap).run(700)
-    assert fork.rows().tolist() == fresh.rows().tolist()
-    assert fork.census.classes == fresh.census.classes
-    assert _data(fork, 700) == _data(fresh, 700)
     comps = C.learn(ram, PLAY, 300)
     ran = C.Calls(ram, PLAY, comps.persistent)
     assert C.cover_calls(ram, PLAY, comps, 600, ran=ran) == C.cover_calls(ram, PLAY, comps, 600)

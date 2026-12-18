@@ -396,21 +396,6 @@ class Calls:
         dtype = np.uint64 if name in ("edges", "accesses") else np.uint16
         return np.frombuffer(items, dtype)[:n], at[:n]
 
-    def fork(self, calls, remap):
-        """These calls' first ``calls``, run on under ``remap``: ``calls`` ends them or is a
-        class's first (:meth:`~awhbitahl.native.Census.prefix`), and the calls before
-        it access no location ``remap`` redirects otherwise than these calls' remap does."""
-        cen = self.census.prefix(calls)
-        if cen is None:
-            raise ValueError("call %d is no class's first" % calls)
-        out = Calls(self.state, self.pc, self.cells, **{**self.kw, "remap": remap})
-        out.census = cen
-        if calls < self.calls:
-            out.machine.restore(self.census, self.census.class_of(calls))
-        else:
-            out.machine, out.failed = machine(self.machine), self.failed
-        return out
-
 
 def _rows(cen, cells):
     """The census' rows of its ``cells`` as uint8 ``[calls, len(cells)]``, by column."""
