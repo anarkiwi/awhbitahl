@@ -10,6 +10,8 @@ from jennings.devices.mpu6502 import Cancel as _JenningsCancel
 from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
 
+from awhbitahl import cost
+
 # pylint: disable-next=import-error,no-name-in-module
 from awhbitahl._native import (
     BASE,
@@ -159,6 +161,7 @@ class MPU:
         end, states, acc_log, edges = self._core.orbit(
             pc, acc, max_cycles, limit, keep, volatile, remap, cells, mach
         )
+        cost.ran(self, "orbit", min(states, limit))
         return end, states, memoryview(acc_log).cast("Q"), memoryview(edges).cast("Q")
 
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments
@@ -170,6 +173,7 @@ class MPU:
 
         cells = list(cells)
         stop, rows = self._core.trajectory(pc, acc, max_cycles, calls, cells or [0], remap)
+        cost.ran(self, "trajectory", calls)
         return stop, np.frombuffer(rows, np.uint8).reshape(-1, len(cells) or 1)[:, : len(cells)]
 
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments
@@ -177,6 +181,7 @@ class MPU:
         """``(stop, addr, value, operand, held)``: each fetch by ``calls`` calls of ``pc`` (as
         ``run_to_rts``, whatever ends them) of a cell of ``mask`` as an opcode or operand
         byte, as ``awhbitahl.facts.fetches`` gives them (``Core.fetch_calls``)."""
+        cost.ran(self, "fetch_calls", calls)
         return self._core.fetch_calls(pc, acc, max_cycles, calls, mask, held, length, addressing)
 
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments
@@ -186,6 +191,7 @@ class MPU:
         ``awhbitahl.facts.slots`` takes them (``Core.slot_calls``); with ``pairs_only``
         no slot keys; with a :class:`Census`, the first call of each of its first ``calls``
         classes, restored, from this core's memory as the census started from it."""
+        cost.ran(self, "slot_calls", calls)
         return self._core.slot_calls(
             pc, acc, max_cycles, calls, code, *tables, pairs_only=pairs_only, census=census
         )
@@ -195,6 +201,7 @@ class MPU:
         """Run ``calls`` calls of ``pc`` with ``acc`` (as ``run_to_rts``) seen at once by a
         :class:`Valued`'s fetches and pairs and, where given, added to a :class:`Census` that
         has run as many (``Core.value_calls``); ``"sp"`` unless the last ended otherwise."""
+        cost.ran(self, "value_calls", calls)
         return self._core.value_calls(valued, pc, acc, max_cycles, calls, census)
 
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments
@@ -203,6 +210,7 @@ class MPU:
         their writes store to a byte of a :class:`Stored` added to it and, where given, each
         added to a :class:`Census` that has run as many (``Core.stored_calls``); ``"sp"``
         unless the last ended otherwise."""
+        cost.ran(self, "stored_calls", calls)
         return self._core.stored_calls(stored, pc, acc, max_cycles, calls, census)
 
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments
@@ -220,12 +228,14 @@ class MPU:
         """Add ``calls`` calls of ``pc`` with ``acc`` (as ``run_to_rts``) to a
         :class:`Learner`; ``"sp"`` unless the last call ended otherwise. With a :class:`Census`
         of them from this core's state at the learner's first call, each class's first runs."""
+        cost.ran(self, "learn", calls)
         return self._core.learn(learner, pc, acc, max_cycles, calls, remap, census)
 
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments
     def census(self, census, pc, acc, max_cycles, calls, remap=None):
         """Add ``calls`` calls of ``pc`` with ``acc`` (as ``run_to_rts``) to a
         :class:`Census`; ``"sp"`` unless the last call ended otherwise."""
+        cost.ran(self, "census", calls)
         return self._core.census(census, pc, acc, max_cycles, calls, remap)
 
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments
@@ -241,3 +251,4 @@ class MPU:
         """Set the registers and memory to the state the first call of class ``cls`` of a
         :class:`Census` run from this core's memory started from."""
         self._core.restore(census, cls)
+        cost.restored(self)
