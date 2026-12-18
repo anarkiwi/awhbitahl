@@ -118,17 +118,21 @@ SYNTH = F.Facts(
 )
 
 
+def _synthesized(facts):
+    return synth.Synthesized(facts, (), (), 0, SONG, {})
+
+
 def test_join_keeps_the_song_proof_and_cells():
-    got = synth.join(SONG, SYNTH)
+    got = synth.join(SONG, _synthesized(SYNTH))
     assert got.proven == {0x1000: "certificate"}
     assert got.certificates == SONG.certificates and got.states == SONG.states
     assert got.state_slots == SONG.state_slots and got.assumed == SONG.assumed
     assert got.executed == SONG.executed | {0x1009}
     assert got.edges == SONG.edges | {(0x1003, 0x1009)}
-    assert got.accesses[(0x1009, True)] == frozenset({0x40, 0x41})
-    assert got.slots[(0x1009, True, 0)] == frozenset({0x40, 0x41})
-    assert got.cells == {0x22: (0, 1), 0x41: (9,)}
-    assert got.fetches == {0x1007: (0x10, 0x12), 0x100A: (1,)}
+    assert synth.unproven(SONG, _synthesized(SYNTH)) == {0x1009: frozenset({0x40, 0x41})}
+    assert (0x1009, True) not in got.accesses and (0x1009, True, 0) not in got.slots
+    assert got.cells == {0x22: (0, 1)}
+    assert got.fetches == {0x1007: (0x10,), 0x100A: (1,)}
     assert got.scratch == frozenset({0x22, 0x40})
 
 

@@ -896,15 +896,22 @@ def _volatile_bytes(ranges):
 def unproven(song, synthesized):
     """``{pc: addresses}`` a synthetic call stores that no certified call of the song facts
     stores and that are not volatile: stores the certified runs never make, which the join
-    leaves out (docs/synth.md#the-join)."""
-    syn = synthesized.facts
-    held = _stored(song) | _volatile_bytes(synthesized.volatile)
+    leaves out (docs/synth.md#the-join); ``synthesized`` a :class:`Synthesized` or its
+    ``facts``, which name no volatile memory."""
+    syn = _synthetic(synthesized)
+    volatile = synthesized.volatile if isinstance(synthesized, Synthesized) else ()
+    held = _stored(song) | _volatile_bytes(volatile)
     out = {}
     for (pc, store), addrs in syn.accesses.items():
         left = addrs - held
         if store and left:
             out[pc] = frozenset(left)
     return dict(sorted(out.items()))
+
+
+def _synthetic(synthesized):
+    """The synthetic facts of a :class:`Synthesized` or of the facts themselves."""
+    return synthesized.facts if isinstance(synthesized, Synthesized) else synthesized
 
 
 def _proven_stores(sets, unproven_at):
@@ -945,12 +952,12 @@ def _all_fetches(song, syn):
 
 
 def join(song, synthesized):
-    """The song facts with the synthetic ones (a :class:`Synthesized`), for the paths a lifter
-    takes (docs/synth.md#the-join): play stays proven by the song facts, whose records,
+    """The song facts with the synthetic ones (a :class:`Synthesized` or its ``facts``), for
+    the paths a lifter takes (docs/synth.md#the-join): play stays proven by the song facts, whose records,
     per-state facts and cells are kept; code, edges, loads and the stores a certified call
     also makes are joined. A store only synthetic calls make (:func:`unproven`) is left out,
     so that it makes no byte variable."""
-    syn = synthesized.facts
+    syn = _synthetic(synthesized)
     bad = unproven(song, synthesized)
     every = frozenset().union(*bad.values())
     return _joined(song, syn, bad, _song_values(song, syn, "fetches", every))
