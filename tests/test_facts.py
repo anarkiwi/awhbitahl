@@ -659,6 +659,11 @@ def test_the_whole_state_repeat_proves_what_the_certificate_does(name):
         assert rec["how"] == "closure" and rec["ok"] and rec["reads"] == []
         assert rec["calls"] >= 1 and "feed" not in rec and other["how"] == "certificate"
         assert rec["cells_by"] == rec["slots_by"] == "closure"
+        assert (rec["exact"]["by"], rec["exact"]["checked"]["prefix_calls"]) == (
+            "determinism",
+            rec["calls"],
+        )
+        assert other["exact"]["by"] == "prefix replay" and other["exact"]["claim"] == "exact"
     closed = F.closure(states[0], play, VOLATILE)
     assert closed.accesses == shut.states[0] and set(closed.edges) <= shut.edges
 

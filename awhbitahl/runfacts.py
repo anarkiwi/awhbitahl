@@ -66,6 +66,7 @@ def certify(states, pc, volatile, limit=LIMIT):
         record.update(_form(cert))
         record.update(got[state].record(), assumed=list(verdict.assumed))
         record["cost"] = spent.record()
+        record["exact"] = _exact(cert, verdict, got[state])
         certs[state] = record
         own[state] = (mine, cert.edges)
     executed = {pc} | {a for a, _ in edges} | {b for _, b in edges}
@@ -144,6 +145,15 @@ def _certified(state, pc, volatile, limit):
     if verdict.assumed:
         raise Unproven(f"entry ${pc:04X} leans on excluded locations {verdict.assumed}")
     return cert, verdict
+
+
+def _exact(cert, verdict, values):
+    """A record's ``exact`` (:func:`~awhbitahl.facts.exact_of`): of a closed composition,
+    with ``values_calls``, the calls its sandwich's value half played."""
+    got = F.exact_of(cert, verdict.sandwich)
+    if got["by"] == "sandwich":
+        got["checked"]["values_calls"] = int(values.sandwich[1])
+    return got
 
 
 def _given(bound, state, joined):
