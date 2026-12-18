@@ -55,19 +55,27 @@ def certify(states, pc, volatile, limit=LIMIT):
             if not store and vol[list(at)].any():
                 raise Unproven(f"entry ${pc:04X} loads a volatile address at ${q:04X}")
             mine[(q, store)] = mine.get((q, store), frozenset()) | frozenset(at)
-        own[state] = mine
         edges.update(cert.edges)
         got[state] = valued(
             state, pc, cert, mine, volatile, limit, verdict.sandwich, verdict.noted or None
         )
-        record = {"calls": cert.calls, "feed": len(cert.feed), "ok": verdict.ok, **_form(cert)}
-        certs[state] = {**record, "assumed": list(verdict.assumed), **got[state].record()}
+        record = {"entry": pc, "calls": cert.calls, "feed": len(cert.feed), "ok": verdict.ok}
+        record.update(_form(cert))
+        record.update(got[state].record(), assumed=list(verdict.assumed))
+        certs[state] = record
+        own[state] = (mine, cert.edges)
     executed = {pc} | {a for a, _ in edges} | {b for _, b in edges}
+    each = [got[s] for s in states]
+    cells, fetches = (_joined_values(each, states, k) for k in ("cells", "fetches"))
+    for s in set(states):
+        v, joined = got[s], {"cells": cells, "fetches": fetches}
+        given = {k: _given(getattr(v, k), s, j) for k, j in joined.items()}
+        certs[s] = {**certs[s], "own": _own(own[s][1], v, given)}
+        own[s] = own[s][0]
     per = tuple(own[s] for s in states)
     acc = {}
     for mine in per:
         acc = merge(acc, mine)
-    each = [got[s] for s in states]
     shut = set().union(*(v.open for v in each))
     at = tuple(_kept(v.slots, shut) for v in each)
     pairs = tuple(_kept(v.pairs, shut) for v in each)
@@ -86,9 +94,9 @@ def certify(states, pc, volatile, limit=LIMIT):
         bases=joined[1],
         state_slots=at,
         state_bases=pairs,
-        cells=_joined_values(each, states, "cells"),
+        cells=cells,
         scratch=_scratch(each, per),
-        fetches=_joined_values(each, states, "fetches"),
+        fetches=fetches,
     )
 
 
@@ -130,6 +138,27 @@ def _certified(state, pc, volatile, limit):
     if verdict.assumed:
         raise Unproven(f"entry ${pc:04X} leans on excluded locations {verdict.assumed}")
     return cert, verdict
+
+
+def _given(bound, state, joined):
+    """``{addr: values}`` a start state gives the joined ``{addr: values}``: those it
+    binds (``bound``), and of a byte it does not, the value it holds there."""
+    return {a: tuple(bound.get(a, (state[a],))) for a in joined}
+
+
+def _own(edges, values, given):
+    """What a state's record keeps of the facts the join over the states takes from it: its
+    ``edges`` ``[[pc, next], ...]``; ``cells`` and ``fetches`` ``{addr: [values]}`` it gives
+    the joined ones (:func:`_given`), and those it leaves open; ``dead`` and ``live``
+    (:class:`Valued`); each ascending."""
+    return {
+        "edges": sorted([int(a), int(b)] for a, b in edges),
+        **{k: {int(a): sorted(map(int, v)) for a, v in got.items()} for k, got in given.items()},
+        "cells_open": sorted(map(int, values.cells_open)),
+        "fetches_open": sorted(map(int, values.fetches_open)),
+        "dead": sorted(map(int, values.dead)),
+        "live": sorted(map(int, values.live)),
+    }
 
 
 def _scratch(each, per):

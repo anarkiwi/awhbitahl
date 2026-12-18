@@ -173,6 +173,14 @@ rather than followed by its orbit; its `calls` is then the lead alone) and `fold
 the units whose orbits it folds into its state), which `synth` takes to rebuild the
 composition without racing its choices ([segmentation](segmentation.md#following-a-unit)).
 
+A `runfacts.certify` record also holds `entry`, the entry certified, and `own`, what the join
+over the states takes from this one: `edges` (`[[pc, next], ...]`), `cells` and `fetches`
+(`{addr: [values]}` it gives the joined values, the byte it holds where it binds none),
+`cells_open`, `fetches_open`, `dead` and `live`, each ascending. Its accesses, slots and pairs
+are already per state (`states`, `state_slots`, `state_bases`); a union's records follow its
+states in order, record `k` of state `k % len(states)`. [Fact sources](factsources.md) reads
+them.
+
 With `values`, every kind also holds `slots`, `pairs`, `slots_by`, `slots_open`, `cells`,
 `cells_by`, `cells_open`, `scratch` and `live`, as below.
 

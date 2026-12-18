@@ -36,6 +36,7 @@ facts = runfacts.certify([s.memory for s in starts], play, volatile)  # accesses
 | `awhbitahl.synthcopies` | copies of a closed side's chain at other addresses and the locations its changes map to there ([docs/synth.md](docs/synth.md#copies)) |
 | `awhbitahl.components`, `certificate`, `segments`, `driven`, `inputs`, `counters` | autonomous components by data and control taint, their cover calls, certificates verified by replay ([docs/coverage.md](docs/coverage.md#components-and-cover-calls)) |
 | `awhbitahl.compose` | calls cut into segments grouped into units by the state they read: their orbits composed, or a unit closed over its links' read values ([docs/segmentation.md](docs/segmentation.md)) |
+| `awhbitahl.factsources` | which start states and synthetic runs give each fact, what one origin alone gives, and why synth may vary a byte; `tools/facts_where.py` ([docs/factsources.md](docs/factsources.md)) |
 | `awhbitahl.facts` | the one certified facts type `Facts` and its song-set `union`: accesses, edges, self-modified values, scratch bytes and access slots as plain data ([docs/facts.md](docs/facts.md)) |
 | `awhbitahl.native` | the MPU wrapper and the native drivers on a copy of a jennings core's state ([docs/native.md](docs/native.md)) |
 | `awhbitahl.coverage` | 6502 code coverage: coverage maps, coverage.py reports on sidecar-backed sources (ELF sources here, listings from [jennings-handler](https://github.com/anarkiwi/jennings-handler)), the `--cov6502` pytest plugin ([docs/coverage.md](docs/coverage.md)) |
