@@ -12,10 +12,9 @@ import pickle
 import sys
 from collections import defaultdict
 
-from .facts import Facts
+from .facts import KINDS, Facts, _keyed, elements
 from .synth import Synthesized, join, unproven
 
-KINDS = ("executed", "edge", "access", "slot", "base", "cell", "fetch", "scratch")
 _NAMES = {
     "executed": ("pc",),
     "edge": ("pc", "to"),
@@ -32,25 +31,6 @@ _CLAIMS = ("exact", "sampled", "upper-bound")
 
 class Unsourced(ValueError):
     """Facts whose records do not say what each state gives."""
-
-
-def _keyed(placed, wide):
-    """Element keys ``(pc, store, i, *item)`` of ``{(pc, store, i): frozenset}``."""
-    return {(*k, *(x if wide else (x,))) for k, got in (placed or {}).items() for x in got}
-
-
-def elements(facts):
-    """``{kind: set of element keys}`` of :class:`~awhbitahl.facts.Facts` ``facts``."""
-    return {
-        "executed": {(pc,) for pc in facts.executed},
-        "edge": set(facts.edges),
-        "access": {(pc, s, a) for (pc, s), at in facts.accesses.items() for a in at},
-        "slot": _keyed(facts.slots, False),
-        "base": _keyed(facts.bases, True),
-        "cell": {(a, v) for a, vs in (facts.cells or {}).items() for v in vs},
-        "fetch": {(a, v) for a, vs in (facts.fetches or {}).items() for v in vs},
-        "scratch": {(a,) for a in facts.scratch or ()},
-    }
 
 
 def element(kind, key):

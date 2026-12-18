@@ -182,6 +182,42 @@ def _entries(a, b):
     return {r: tuple(sorted(set(a.get(r, ())) | set(b.get(r, ())))) for r in a.keys() | b.keys()}
 
 
+#: The kinds of element a :class:`Facts` holds (docs/factsources.md).
+KINDS = ("executed", "edge", "access", "slot", "base", "cell", "fetch", "scratch")
+
+
+def _keyed(placed, wide):
+    """Element keys ``(pc, store, i, *item)`` of ``{(pc, store, i): frozenset}``."""
+    return {(*k, *(x if wide else (x,))) for k, got in (placed or {}).items() for x in got}
+
+
+def elements(facts):
+    """``{kind: set of element keys}`` of :class:`~awhbitahl.facts.Facts` ``facts``."""
+    return {
+        "executed": {(pc,) for pc in facts.executed},
+        "edge": set(facts.edges),
+        "access": {(pc, s, a) for (pc, s), at in facts.accesses.items() for a in at},
+        "slot": _keyed(facts.slots, False),
+        "base": _keyed(facts.bases, True),
+        "cell": {(a, v) for a, vs in (facts.cells or {}).items() for v in vs},
+        "fetch": {(a, v) for a, vs in (facts.fetches or {}).items() for v in vs},
+        "scratch": {(a,) for a in facts.scratch or ()},
+    }
+
+
+def diff(a, b):
+    """``{kind: {"added": [...], "removed": [...]}}``: the element keys (:func:`elements`)
+    :class:`Facts` ``b`` holds and ``a`` does not, and those ``a`` holds and ``b`` does not,
+    ascending, for each kind either holds one of."""
+    x, y = elements(a), elements(b)
+    out = {}
+    for kind in KINDS:
+        added, removed = sorted(y[kind] - x[kind]), sorted(x[kind] - y[kind])
+        if added or removed:
+            out[kind] = {"added": added, "removed": removed}
+    return out
+
+
 def union(a, b):
     """:class:`Facts` ``a`` and ``b`` together, as the facts of the song set they come from
     (docs/facts.md#one-facts-type): ``proven`` updated by ``b``, values by :func:`value_sets`,
