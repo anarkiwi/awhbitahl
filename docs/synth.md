@@ -35,7 +35,13 @@ itself stores and reads.
 | stored | bytes play stores, outside the stack page and the volatile ranges, patched operand bytes among them; and the other bytes of an object play stores into that are not song data | `cloudchaymber.frontier.stored_bits`; an object's other bytes the union of its stored bytes' values too |
 | init-only | bytes init writes, or the states disagree on, that play never stores and does not execute | the values the states hold |
 | song data | bytes play reads, never stores, never executes and init leaves alone | any |
-| fixed | everything else: code, and init-only bytes every state holds alike | none |
+| fixed | everything else: code, init-only bytes every state holds alike, and bytes only a synthetic run's store names | none |
+
+A byte play's own code stores is play state, not song data, even where only a synthetic run
+reaches that store: no certified call stores it, so it holds the states' value. `synth` finds
+these bytes as a fixed point. It synthesizes, takes every song-data byte a store of an
+accepted run names, takes it out of song data (`domain(..., played=)`), and synthesizes again
+until no new byte is found. The set only grows, so this ends.
 
 The unreachability proof and `stored_bits` take as `fixed` only the init-only bytes every state
 holds alike: `fixed` claims a byte invariant. An init-only byte the states disagree on is

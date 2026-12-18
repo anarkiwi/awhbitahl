@@ -1055,8 +1055,7 @@ def synth(
     dispatch tables*)."""
     clock = _Clock()
     mems = [memory(s) for s in states]
-    with clock("frontier"):
-        image, dom = mems[0], domain(states, facts, volatile, pc, objects, dispatch, tables)
+    image = mems[0]
     with clock("situations"):
         sources = [
             _source(getattr(s, "label", i), m, pc, c, volatile)
@@ -1068,7 +1067,39 @@ def synth(
             bases.setdefault(q, set()).update(pairs)
     for q, (base, entries) in dispatched(dispatch)[1].items():
         bases.setdefault(q, set()).update((base, i) for i in entries)
-    ctx = _Context(image, pc, tuple(volatile), dom, {}, dom.variable(), bases)
+    played, rounds = frozenset(), 0
+    while True:
+        with clock("frontier"):
+            dom = domain(states, facts, volatile, pc, objects, dispatch, tables, played)
+        done, runs, synthetic, more = _rounds(
+            _Context(image, pc, tuple(volatile), dom, {}, dom.variable(), bases),
+            facts,
+            mems,
+            list(sources),
+            clock,
+            quiet,
+        )
+        rounds += more
+        stores = accesses_of(_facts(pc, runs, synthetic), True).values()
+        song = frozenset(a for addrs in stores for a in addrs if dom.song[a]) - played
+        if not song:
+            break
+        played |= song
+    return Synthesized(
+        _facts(pc, runs, synthetic),
+        tuple(done[k] for k in sorted(done)),
+        tuple(runs),
+        rounds,
+        facts,
+        {k: round(v, 3) for k, v in clock.total.items()},
+        tuple((lo, hi) for lo, hi in volatile),
+    )
+
+
+def _rounds(ctx, facts, mems, sources, clock, quiet):  # pylint: disable=too-many-locals
+    """Synth's rounds over the domain ``ctx.dom`` to a fixpoint: ``(done, runs, synthetic,
+    rounds)``, each side's :class:`Side`, the accepted runs, their facts and the rounds."""
+    image, pc, volatile, dom = mems[0], ctx.pc, ctx.volatile, ctx.dom
     done, runs, synthetic, taints, searches, rounds = {}, [], [], {}, {}, 0
     closings = []
     held, held_for = dom.held, 0
@@ -1139,15 +1170,7 @@ def synth(
                     )
         if not added:
             break
-    return Synthesized(
-        _facts(pc, runs, synthetic),
-        tuple(done[k] for k in sorted(done)),
-        tuple(runs),
-        rounds,
-        facts,
-        {k: round(v, 3) for k, v in clock.total.items()},
-        tuple((lo, hi) for lo, hi in volatile),
-    )
+    return done, runs, synthetic, rounds
 
 
 def report(got):

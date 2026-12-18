@@ -151,7 +151,7 @@ def dispatched(dispatch):
 
 
 def domain(
-    states, facts, volatile, pc, objects=(), dispatch=(), tables=()
+    states, facts, volatile, pc, objects=(), dispatch=(), tables=(), played=()
 ):  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     """The :class:`Domain` of the song set ``states`` (start states, the first the image)
     whose certified facts of entry ``pc`` are ``facts``; ``objects`` the memory objects
@@ -159,7 +159,8 @@ def domain(
     bytes play never stores variable over the values of those it does; ``dispatch``
     darc-cyty's dispatch tables; ``tables`` ``[(pc, addresses)]`` each load's table bytes,
     those of them that are song data loads there may read (docs/synth.md, *Objects and
-    dispatch tables*)."""
+    dispatch tables*); ``played`` bytes some run of play stores, certified or not, which are
+    not song data: where no certified call stores one, it holds the states' values."""
     mems = [memory(s) for s in states]
     loaded, written, code = footprint(facts, mems[0])
     vol = masks.mask(volatile)
@@ -172,6 +173,7 @@ def domain(
         by_init.update(getattr(s, "stored", None) or ())
     song = loaded & ~written & ~code & keep
     song[sorted(by_init)] = False
+    song[sorted(played)] = False
     mates = {a: m for a, m in _mates(written, keep, objects).items() if not song[a]}
     stored = frozenset(np.flatnonzero(written & keep).tolist()) | frozenset(mates)
     init_only = [a for a in sorted(by_init) if keep[a] and a not in stored and not code[a]]

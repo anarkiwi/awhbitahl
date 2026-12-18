@@ -572,8 +572,8 @@ def test_a_table_s_bytes_play_stores_or_runs_are_not_its_song_data():
     assert plain.reach[synthdomain.base_key(bytes(img), lab["rd"])] == {lab["tab"] + 1}
 
 
-#: A countdown no song runs: its byte is song data whose bit 7 every song sets, the arm
-#: compares it with a constant byte no song reads and counts it down by its own store.
+#: A countdown no song runs: every song sets its byte's bit 7, and only the arm's own store,
+#: which no certified call makes, writes it.
 COUNTDOWN = """
 play:   LDA cnt
 br:     BMI out
@@ -587,39 +587,34 @@ lim:    .byte $03
 """
 
 
-def test_arm_reading_a_constant_and_storing_a_byte_its_code_names_is_closed():
-    """The arm reads a byte no song reads, constant across the song set, and stores the
-    song-data byte its ``DEC`` names: the run is accepted, its compare and store synthetic,
-    and the arm's own branch reached from it."""
+def test_a_byte_only_an_arm_s_own_store_writes_is_not_song_data():
+    """``cnt`` is loaded and never stored by a certified call, but the arm's ``DEC`` names
+    it: it is play's own state, not song data, so it holds its states' ``$FF`` and the arm
+    behind its bit 7 stays open with no run."""
     got, labels = synthesized(COUNTDOWN)
     s = side(got, labels["br"], labels["arm"])
-    assert s.outcome == "closed"
-    run = next(r for r in got.runs if r.side == (labels["br"], labels["arm"]))
-    assert [a for a, _, _ in run.changed] == [labels["cnt"]]
-    assert got.provenance("accesses", ((labels["arm"], False), labels["lim"])) == "synthetic"
-    assert got.provenance("accesses", ((labels["dec"], True), labels["cnt"])) == "synthetic"
-    assert got.provenance("executed", labels["dec"]) == "synthetic"
+    assert s.outcome == "open"
+    assert got.runs == ()
+    img, _ = W.assemble(COUNTDOWN, 0x1000)
+    facts = runfacts.certify([bytes(img)], labels["play"], [W.IO])
+    dom = synthdomain.domain([bytes(img)], facts, [W.IO], labels["play"])
+    assert dom.kind(labels["cnt"]) == "song data"
+    played = synthdomain.domain([bytes(img)], facts, [W.IO], labels["play"], played=[labels["cnt"]])
+    assert played.kind(labels["cnt"]) == "fixed"
+    assert played.kind(labels["lim"]) == dom.kind(labels["lim"])
 
 
-def test_a_store_only_a_synthetic_arm_makes_is_left_out_of_the_join():
-    """``cnt`` holds constant in every certified call; the arm's ``DEC`` stores it. The join
-    takes the arm's code, edges and loads, and its volatile store, but not the store to
-    ``cnt``, which :func:`synth.unproven` names: no byte is made variable by synthesis."""
+def test_no_store_only_a_synthetic_arm_makes_is_left_to_the_join():
+    """With ``cnt`` not song data no run reaches the ``DEC``: synthesis names no unproven
+    store, and the join is the certified facts' own."""
     img, labels = W.assemble(COUNTDOWN, 0x1000)
     states = [bytes(img)]
     facts = runfacts.certify(states, labels["play"], [W.IO])
     got = synth.synth(states, labels["play"], [W.IO], facts, quiet=True)
-    cnt, dec = labels["cnt"], labels["dec"]
-    assert got.facts.accesses[(dec, True)] == frozenset({cnt})
-    assert synth.unproven(facts, got) == {dec: frozenset({cnt})}
+    assert synth.unproven(facts, got) == {}
     joined = synth.join(facts, got)
-    assert (dec, True) not in joined.accesses and dec in joined.executed
-    assert joined.accesses[(labels["arm"], False)] == frozenset({labels["lim"]})
-    stores = {a for (_, store), addrs in joined.accesses.items() if store for a in addrs}
-    assert cnt not in stores and stores <= set(range(*W.IO))
-    assert joined.cells == facts.cells and cnt not in (joined.fetches or {})
-    assert all(key[0] != dec or not key[1] for key in joined.slots)
-    assert all(key[0] != dec or not key[1] for key in joined.bases)
+    assert labels["dec"] not in joined.executed
+    assert joined.accesses == facts.accesses and joined.cells == facts.cells
 
 
 def test_a_join_keeps_a_synthetic_store_a_certified_call_also_makes():
