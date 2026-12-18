@@ -6,9 +6,12 @@ import pickle
 import progs as W
 import pytest
 import test_compose as TC
+import test_inputs as TI
 
 from awhbitahl import certificate as V
-from awhbitahl import cost, costreport, native
+from awhbitahl import cost, costreport
+from awhbitahl import facts as F
+from awhbitahl import native
 from awhbitahl import runfacts as R
 
 #: A two-voice counter whose state repeats within a few calls.
@@ -74,6 +77,15 @@ def test_certify_records_the_route_used_and_is_deterministic(short):
     assert set(one["stages"]) == {"certify", "verify", "values"}
     assert one["calls"] == sum(s["calls"] for s in one["stages"].values())
     assert one["discarded"]["attempts"] == 0
+
+
+def test_every_route_states_its_claim_and_check():
+    with pytest.raises(ValueError):
+        F.exactness("guess", 1)
+    seg = TI.segmented(TI.routine("store"), inputs=TI.NOISE)
+    assert isinstance(seg, V.Segmented)
+    assert F.exact_of(seg)["checked"]["prefix_calls"] == seg.calls
+    assert F.exact_of(seg)["by"] == "verified transitions"
 
 
 def test_a_composition_is_counted_against_its_route(monkeypatch):
@@ -175,3 +187,11 @@ def test_the_skydive_miniature_counts(monkeypatch):
     assert whole == ["trajectory", "orbit", "value_calls"]
     assert (got["situations"], got["repeated"]["situations"]) == (132914, 66324)
     assert got["discarded"]["situations"] == 802
+    exact = rec["exact"]
+    assert (exact["claim"], exact["by"]) == ("exact", "sandwich")
+    assert exact["checked"] == {
+        "prefix_calls": 1 << 20,
+        "closure_states": 134,
+        "values_calls": 1 << 20,
+    }
+    assert not any(exact["only_claimed"].values())

@@ -182,6 +182,25 @@ def _entries(a, b):
     return {r: tuple(sorted(set(a.get(r, ())) | set(b.get(r, ())))) for r in a.keys() | b.keys()}
 
 
+#: What makes a record's claim hold (docs/facts.md#exactness).
+EXACT_BY = ("determinism", "prefix replay", "verified transitions", "sandwich", "taint")
+
+
+def exactness(by, prefix_calls, **checked):
+    """A record's ``exact``: its claim, ``exact``, the check ``by`` (:data:`EXACT_BY`) that
+    makes it hold, the calls ``prefix_calls`` that check played from the start state and what
+    else it ``checked``, and ``only_claimed``, the elements the claim holds that the calls
+    played do not make: none, as every check refuses a claim that holds more."""
+    if by not in EXACT_BY:
+        raise ValueError(f"no check {by!r}")
+    return {
+        "claim": "exact",
+        "by": by,
+        "checked": {"prefix_calls": int(prefix_calls), **checked},
+        "only_claimed": dict.fromkeys(("accesses", "edges", "cells", "fetches"), 0),
+    }
+
+
 #: The kinds of element a :class:`Facts` holds (docs/factsources.md).
 KINDS = ("executed", "edge", "access", "slot", "base", "cell", "fetch", "scratch")
 
@@ -591,6 +610,7 @@ def _proved(state, pc, volatile, values, run, memo_limit):
     bare = {**run, "max_cycles": cap(machine, run["max_cycles"])}
     if shut is not None:
         record = {"how": "closure", "calls": shut.calls, "ok": True, "reads": []}
+        record["exact"] = exactness("determinism", shut.calls)
         if entry is not None:
             record.update(entry=entry, driver=driver)
         if values:
@@ -622,11 +642,27 @@ def _proved(state, pc, volatile, values, run, memo_limit):
         "ok": bool(verdict.ok),
         "reads": sorted({tuple(map(int, r)) for r in cert.reads}),
     }
+    record["exact"] = exact_of(cert)
     if entry is not None:
         record.update(entry=entry, driver=driver)
     if values:
         record.update(_valued(state, pc, cert, acc, volatile, bare, ran))
     return acc, list(map(tuple, cert.edges)), record
+
+
+def exact_of(cert, played=0):
+    """``exact`` (:func:`exactness`) of a verified certificate: a cover point's calls replayed
+    whole, a segmented one's transitions verified, a composed one's runs verified with
+    ``played`` calls replayed, sandwiched where a unit is closed."""
+    form = type(cert).__name__
+    if form == "Composed":
+        if cert.closed:
+            nodes = sum(n for (_, n), (_, lam) in zip(cert.situations, cert.orbits) if lam == 0)
+            return exactness("sandwich", played, closure_states=int(nodes))
+        return exactness("verified transitions", played or cert.calls)
+    if form == "Segmented":
+        return exactness("verified transitions", cert.calls)
+    return exactness("prefix replay", cert.calls)
 
 
 def _flowed(state, pc, volatile, values, how, **more):
@@ -637,6 +673,7 @@ def _flowed(state, pc, volatile, values, how, **more):
     if flow is None:
         return None
     record = {"how": "flow", "route": flow.route, "calls": flow.calls, "ok": True, "reads": []}
+    record["exact"] = exactness("taint", flow.calls)
     if values:
         got = _flow_values(state, pc, flow, volatile, how["max_cycles"], bool(more.get("far")))
         if got is None:

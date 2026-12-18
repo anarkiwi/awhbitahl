@@ -181,6 +181,31 @@ are already per state (`states`, `state_slots`, `state_bases`); a union's record
 states in order, record `k` of state `k % len(states)`. [Fact sources](factsources.md) reads
 them. `cost` holds the counts of the work its certification did ([cost records](cost.md)).
 
+### Exactness
+
+Every record, of every route, holds `exact`: the claim its facts make and the check that
+makes it hold (`facts.exactness`):
+
+```json
+{"claim": "exact", "by": "sandwich",
+ "checked": {"prefix_calls": 1048576, "closure_states": 134, "values_calls": 1048576},
+ "only_claimed": {"accesses": 0, "edges": 0, "cells": 0, "fetches": 0}}
+```
+
+| route | `by` | `checked` |
+|---|---|---|
+| `closure` | `determinism`: every call to the whole state's repeat played | `prefix_calls`, the calls to the repeat |
+| `flow` | `taint`: the flow's taint argument (above); nothing replays it | `prefix_calls`, the calls the flow took |
+| `certificate`, form `certificate` | `prefix replay`: the certified calls replayed whole, their accesses and edges equal to the claim's | `prefix_calls`, the certified calls |
+| form `segmented` | `verified transitions`: each segment's runs examined | `prefix_calls`, the certified calls |
+| form `composed`, followed | `verified transitions`: every situation run again and checked, the first calls replayed whole | `prefix_calls`, the calls replayed |
+| form `composed`, closed | `sandwich`: the closure's facts equal to those of the calls played ([segmentation](segmentation.md#the-sandwich)) | `prefix_calls` and `values_calls`, the calls the sandwich's two halves played; `closure_states`, the nodes of the closed units |
+
+The claim is `exact` on every record: each check refuses a certificate whose facts it does not
+prove (`runfacts.Unproven`), so no record claims an upper bound, and `only_claimed`, the
+elements the claim holds that the calls played do not make, is none. [Fact
+sources](factsources.md) gives each element its origins' claims.
+
 With `values`, every kind also holds `slots`, `pairs`, `slots_by`, `slots_open`, `cells`,
 `cells_by`, `cells_open`, `scratch` and `live`, as below.
 

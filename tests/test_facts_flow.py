@@ -86,6 +86,7 @@ def test_the_flow_proves_what_the_certificate_proves(monkeypatch, quick, route, 
     assert got.proven == {syms["play"]: "flow"} and want.proven == {syms["play"]: "certificate"}
     rec = got.certificates[0]
     assert (rec["how"], rec["route"], rec["calls"], rec["ok"]) == ("flow", route, calls, True)
+    assert (rec["exact"]["by"], rec["exact"]["checked"]["prefix_calls"]) == ("taint", calls)
     assert rec["slots_by"] == "flow" and not rec["slots_open"] and not rec["cells_open"]
     for name in SAME:
         assert getattr(got, name) == getattr(want, name), name
