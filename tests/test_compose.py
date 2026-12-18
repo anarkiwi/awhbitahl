@@ -1,6 +1,7 @@
 """awhbitahl.compose: calls cut into segments, followed as units of the state they read."""
 
 import dataclasses
+import functools
 import json
 import pickle
 import sys
@@ -176,8 +177,9 @@ def test_calls_no_pc_cuts_alike_are_refused():
 
 
 def facts(ram, monkeypatch, composed_first):
-    monkeypatch.setattr(V, "COMPOSED_FIRST", composed_first)
-    return R.certify([bytes(ram)], PLAY, ())
+    with monkeypatch.context() as m:
+        m.setattr(V, "certify", functools.partial(V.certify, composed_first=composed_first))
+        return R.certify([bytes(ram)], PLAY, ())
 
 
 def superset(mine, theirs):
@@ -210,9 +212,7 @@ def test_the_composed_route_claims_what_the_joint_route_certifies(src, a, b, mon
     ram, _ = G.image(src, a, b)
     joint = facts(ram, monkeypatch, False)
     mine = facts(ram, monkeypatch, True)
-    monkeypatch.setattr(V, "COMPOSED_FIRST", True)
-    cert = V.certify(ram, PLAY, 1 << 20)
-    monkeypatch.setattr(V, "COMPOSED_FIRST", False)
+    cert = V.certify(ram, PLAY, 1 << 20, composed_first=True)
     plain = V.certify(ram, PLAY, 1 << 20)
     assert isinstance(cert, V.Composed) and not isinstance(plain, V.Composed)
     assert (cert.preperiod, cert.period) == (plain.preperiod, plain.period)
@@ -222,10 +222,9 @@ def test_the_composed_route_claims_what_the_joint_route_certifies(src, a, b, mon
     assert not superset(mine, joint), "the same facts"
 
 
-def test_a_composed_certificate_not_what_the_calls_do_fails_where_it_breaks(monkeypatch):
+def test_a_composed_certificate_not_what_the_calls_do_fails_where_it_breaks():
     ram, s = G.image(FOLLOWS, 7, 11)
-    monkeypatch.setattr(V, "COMPOSED_FIRST", True)
-    cert = V.certify(ram, PLAY, 1 << 20)
+    cert = V.certify(ram, PLAY, 1 << 20, composed_first=True)
     orbits = (cert.orbits[0], (0, 7), *cert.orbits[2:])
     assert V.verify(ram, dataclasses.replace(cert, orbits=orbits)).failed == "orbit"
     masks = tuple((c, 0xFF) for c, _ in cert.masks)

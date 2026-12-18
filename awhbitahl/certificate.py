@@ -43,8 +43,6 @@ __all__ = [
     "closure",
 ]
 
-#: Whether :func:`certify` composes units first, for tests holding that route to the others.
-COMPOSED_FIRST = False
 #: Registers a call hands the next that the taint gives no entry taint: SP and B.
 CARRIED = (REG + 3, REG + 12)
 #: Every register a call hands the next (A is set at each call): X, Y, SP and the flags.
@@ -642,6 +640,7 @@ def certify(
     inputs=(),
     machine=None,
     segments=True,
+    composed_first=False,
 ):
     """The :class:`Certificate` of the cover point of ``pc`` called from ``state``, as
     :func:`~awhbitahl.components.cover` finds it. Where the feed locations do not
@@ -663,6 +662,8 @@ def certify(
         machine: a :class:`~jennings.machine.Machine`, whose answered addresses are then
             inputs and whose cap is the cycle limit (``docs/devices.md``).
         segments: False to raise :class:`Segmenting` where segments would be searched.
+        composed_first: whether to try :func:`by_composition`'s route before the others,
+            which tests use to hold it to them.
 
     Raises:
         RuntimeError: a call does not return or the feed locations do not settle, or with a
@@ -674,7 +675,7 @@ def certify(
     if machine is not None:
         max_cycles, inputs = machine.cap(max_cycles), (*_spans(inputs), *machine.answered())
     run = (acc, max_cycles, remap, remap_id, exclude, learn)
-    cert = _certify(state, pc, limit, run, driven, (inputs, segments))
+    cert = _certify(state, pc, limit, run, driven, (inputs, segments, composed_first))
     if machine is not None and not isinstance(cert, Open):
         if machine.writes_controls(_access_keys(cert.accesses)):
             raise RuntimeError("a store certified reaches a device's control address")
@@ -684,13 +685,14 @@ def certify(
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
 def _certify(state, pc, limit, run, driven, given):
     """:func:`certify` without a machine; ``run`` its ``acc``, ``max_cycles``, ``remap``,
-    ``remap_id``, ``exclude`` and ``learn``, ``given`` its ``inputs`` and ``segments``."""
+    ``remap_id``, ``exclude`` and ``learn``, ``given`` its ``inputs``, ``segments`` and
+    ``composed_first``."""
     acc, max_cycles, remap, remap_id, exclude, learn = run
-    inputs, segments = given
+    inputs, segments, composed_first = given
     remap_id, spans, inputs = _remap_id(remap, remap_id), _spans(exclude), _spans(inputs)
     kw = {"acc": acc, "max_cycles": max_cycles, "remap": remap}
     how = {"remap_id": remap_id, "spans": spans, "learn": learn, "inputs": inputs}
-    how["segments"] = segments
+    how["segments"], how["composed_first"] = segments, composed_first
     cert, comps = _joint(state, pc, limit, {**how, **kw})
     calls = limit if isinstance(cert, Open) else cert.calls - 1
     if not driven or calls < _DRIVEN:
@@ -714,15 +716,15 @@ def _certify(state, pc, limit, run, driven, given):
 
 def _joint(state, pc, limit, how):
     """``(certificate, comps)``: what :func:`certify` finds without driven groups, and the
-    components it learned; ``how`` its ``remap_id``, ``spans``, ``learn``, ``inputs`` and run
-    keywords."""
+    components it learned; ``how`` its ``remap_id``, ``spans``, ``learn``, ``inputs``,
+    ``segments``, ``composed_first`` and run keywords."""
     remap_id, spans, learn = how["remap_id"], how["spans"], how["learn"]
     kw = {k: how[k] for k in ("acc", "max_cycles", "remap")}
     exclude = tuple(range(lo, hi) for lo, hi in spans)
     learned = min(learn, limit)
     comps = C.learn(state, pc, learned, exclude=exclude, **kw)
     ran = C.Calls(state, pc, comps.persistent, **kw)
-    if COMPOSED_FIRST:
+    if how.get("composed_first", False):
         got = _composed(state, pc, how)
         if isinstance(got, Composed):
             return got, comps

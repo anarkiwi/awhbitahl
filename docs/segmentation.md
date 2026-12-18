@@ -8,7 +8,8 @@ parts may read each other's state, and their orbits are composed along what they
 
 `certificate.certify` takes this route where neither a cover point nor segments certify; the
 result is a `Composed` certificate, and `runfacts.certify` proves its run facts from the same
-runs. `certificate.COMPOSED_FIRST` takes it first, which tests use to hold it to the others.
+runs. `certificate.certify(..., composed_first=True)` takes it first, which tests use to hold it to
+the others.
 
 ## Segments and units
 

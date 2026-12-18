@@ -3,10 +3,12 @@
     python tools/compose_compare.py INPUT.pkl [--states 0,3] [--no-joint] [--json OUT]
 
 Each input pickles ``{"states", "play", "volatile"}``; per state, orbits, accesses, edges and
-each run-fact field of the composed route (``certificate.COMPOSED_FIRST``) beside the others'.
+each run-fact field of the composed route (``certificate.certify``'s ``composed_first``) beside
+the others'.
 """
 
 import argparse
+import functools
 import json
 import pickle
 import sys
@@ -22,7 +24,8 @@ FIELDS = ("accesses", "slots", "bases", "cells", "fetches")
 
 def certified(state, play, volatile, composed):
     """``(certificate, facts, seconds)`` of ``state`` by the composed route or the others."""
-    V.COMPOSED_FIRST = composed
+    plain = V.certify
+    V.certify = functools.partial(plain, composed_first=composed)
     try:
         t = time.perf_counter()
         exclude = R._exclude(volatile)  # pylint: disable=protected-access
@@ -31,7 +34,7 @@ def certified(state, play, volatile, composed):
         facts = R.certify([state], play, volatile) if not isinstance(cert, V.Open) else None
         return cert, facts, took
     finally:
-        V.COMPOSED_FIRST = False
+        V.certify = plain
 
 
 def compared(mine, theirs):
