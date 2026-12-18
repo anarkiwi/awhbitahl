@@ -36,8 +36,8 @@ ASSUMED = (
 CLOSURE = F.MEMO_LIMIT
 
 
-class Unproven(RuntimeError):
-    """A run fact asked for that no check proves."""
+#: A run fact asked for that no check proves: the one :mod:`awhbitahl.facts` raises.
+Unproven = F.Unproven
 
 
 def _exclude(volatile):
@@ -89,13 +89,14 @@ def certify(states, pc, volatile, limit=LIMIT):
 def _proved(state, pc, volatile, limit):
     """``(accesses, edges, valued, record)`` of one state as :func:`certify` proves it: by
     its :func:`~awhbitahl.facts.closure` within :data:`CLOSURE` calls where that closes, else
-    by its certificate."""
-    shut = F.closure(state, pc, _spans(volatile), limit=min(limit, CLOSURE), max_cycles=MAX_CYCLES)
+    by its :func:`~awhbitahl.facts.certificate`, which raises :class:`Unproven`."""
+    spans = tuple((lo, min(hi, 0x10000)) for lo, hi in volatile)
+    shut = F.closure(state, pc, spans, limit=min(limit, CLOSURE), max_cycles=MAX_CYCLES)
     if shut is not None:
         got = closed_valued(state, pc, shut, volatile)
         record = {"calls": shut.calls, "feed": 0, "ok": True, "form": "closure", "assumed": []}
         return shut.accesses, shut.edges, got, record
-    cert, verdict = _certified(state, pc, volatile, limit)
+    cert, verdict = F.certificate(state, pc, spans, TAINT, limit=limit)
     vol, mine = masks.mask(volatile), {}
     for (q, kind), at in cert.accesses.items():
         store = kind == C.STORE
@@ -152,24 +153,6 @@ def _form(cert):
         got = {"situations": list(cert.situations), "closed": cert.closed, "folds": folds}
         return {"form": form, **got}
     return {"form": form}
-
-
-def _certified(state, pc, volatile, limit):
-    """``(certificate, verdict)`` of entry ``pc`` from ``state``, an image of
-    the whole address space, verified;
-    :class:`Unproven` where it has none or its verdict is not clean."""
-    try:
-        cert = V.certify(state, pc, limit, max_cycles=MAX_CYCLES, exclude=_exclude(volatile))
-    except RuntimeError as e:
-        raise Unproven(f"entry ${pc:04X} is not certified: {e}") from e
-    if isinstance(cert, V.Open):
-        raise Unproven(f"entry ${pc:04X} has no cover point within {limit} calls: {cert}")
-    verdict = V.verify(state, cert, taint=TAINT)
-    if not verdict.ok:
-        raise Unproven(f"entry ${pc:04X}: {verdict.failed}: {verdict.detail}")
-    if verdict.assumed:
-        raise Unproven(f"entry ${pc:04X} leans on excluded locations {verdict.assumed}")
-    return cert, verdict
 
 
 def _scratch(each, per):

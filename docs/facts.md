@@ -227,7 +227,9 @@ of two routes:
    0 (the proof has no feed: the whole state repeats).
 2. Where the closure stays open, a call loads a volatile address or does not return: its
    `certificate`, verified, and the values its certified calls give (`valued`), as below.
-   The record's `form` is `"certificate"`, `"segmented"` or `"composed"`.
+   The record's `form` is `"certificate"`, `"segmented"` or `"composed"`. The lookup is
+   `facts.certificate` (`taint=TAINT`, no inputs), and `runfacts.Unproven` is the `Unproven`
+   it raises.
 
 `proven` is `"certificate"` whichever route proves a state; each record's `form` names its
 route. Both routes give the same accesses and edges: each is every access and edge of every call. The

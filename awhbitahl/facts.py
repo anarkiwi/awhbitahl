@@ -268,7 +268,7 @@ def certificate(
     except RuntimeError as e:
         raise Unproven(f"play at ${pc:04X} is not certified: {e}") from e
     if isinstance(cert, V.Open):
-        raise Unproven(f"play at ${pc:04X} has no cover point within {limit} calls")
+        raise Unproven(f"play at ${pc:04X} has no cover point within {limit} calls: {cert}")
     kw = {} if taint is None else {"taint": taint}
     if taint == "classes" and calls is not None:
         cen = census(calls, int(cert.calls))[0]
@@ -277,7 +277,7 @@ def certificate(
     if verdict.dependent:
         raise Dependent(pc, verdict.dependent)
     if not verdict.ok:
-        raise Unproven(f"play at ${pc:04X}: {verdict.failed}")
+        raise Unproven(f"play at ${pc:04X}: {verdict.failed}: {verdict.detail}")
     if verdict.assumed:
         held = " ".join(C.location(a) for a in verdict.assumed)
         raise Unproven(f"play at ${pc:04X} assumes {held} hold what flat RAM holds")

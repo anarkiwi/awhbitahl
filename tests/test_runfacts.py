@@ -279,3 +279,12 @@ def test_a_certificate_of_either_form_gives_the_closures_facts(composed_first, f
     cert = runfacts.certify([bytes(ram)], G.PLAY, ())
     assert cert.certificates[0]["form"] == form
     alike(shut, cert)
+
+
+def test_a_state_no_route_proves_raises_the_one_unproven():
+    """A table in a volatile range is loaded: the closure stays open, the certificate takes
+    the range to hold no state, and the refusal is the one :mod:`awhbitahl.facts` raises."""
+    img, labels = W.assemble(VALUED, 0x1000)
+    assert runfacts.Unproven is F.Unproven
+    with pytest.raises(F.Unproven, match="play at \\$1000"):
+        runfacts.certify([bytes(img)], labels["play"], [(labels["tab"], labels["tab"] + 5)])
