@@ -115,10 +115,13 @@ The candidate's call is run once and checked in this order:
 2. It returns within `facts.MAX_CYCLES`.
 3. It loads no volatile address.
 4. It loads only where the song set does, a byte of an object play stores into, a byte it
-   stored itself earlier in the call, or a constant byte the candidate leaves alone: one
-   play never stores, outside the stack page and the volatile ranges and the objects play
-   stores into, that every state holds alike (`Domain.constant`; code and fixed init-only
-   bytes among them). Any other load is checked against the song set's: an indexed or
+   stored itself earlier in the call, or, by a load whose operand names it (`zp` or `abs`),
+   a constant byte the candidate leaves alone: one play never stores, outside the stack
+   page and the volatile ranges and the objects play stores into, that every state holds
+   alike (`Domain.constant`; code and fixed init-only bytes among them). An indexed or
+   indirect load computes its address, so a constant byte is not free to it: a pointer or
+   index no song takes could otherwise read anywhere the image is unchanged. Any other load
+   is checked against the song set's: an indexed or
    indirect load against the song set's loads that share its mode and base operand, a
    dispatch table's load against its entries too, and a table's load against the song data
    of its table's extent too; any other load at an instruction the songs execute against
@@ -131,7 +134,10 @@ The candidate's call is run once and checked in this order:
    stays refused.
 
 Only then is the call certified (`runfacts.certify_call`): run again from the stored state and
-seen alike, event for event. A refused candidate is never certified.
+seen alike, event for event. A refused candidate is never certified. A certified call whose
+`(zp),Y` load reads through a pointer that no song load through the same zero-page operand
+reads through is refused too: its bytes may each be ones the song set reads, through another
+pointer, but the pointer is not the song set's.
 
 ## Copies
 

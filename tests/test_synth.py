@@ -519,12 +519,13 @@ def test_a_dispatch_table_s_unseen_handler_is_reached_by_its_index():
 @pytest.mark.parametrize("objects,dispatch", [(True, False), (False, True)])
 def test_a_dispatch_needs_its_table_and_the_counters_object(objects, dispatch):
     """Without the dispatch table no side leads to the handler; without the counters'
-    object the handler's indexed store of the byte no song stores is refused."""
+    object the handler's indexed ``INC`` of the byte no song reads or stores is refused at
+    its load: a constant byte is free only to a load whose operand names it."""
     got, lab = dispatched(objects, dispatch)
     assert not got.runs
     if dispatch:
         s = side(got, lab["go"], lab["hd2"])
-        assert s.outcome == "open" and "stores outside play's stores and objects" in s.why
+        assert s.outcome == "unread" and s.why == f"needs ${lab['cnt'] + 1:04X}"
     else:
         assert all(s.branch != lab["go"] for s in got.sides)
 
@@ -777,3 +778,73 @@ def test_a_closed_composition_s_situations_come_from_its_units_and_close_alike()
         (s.branch, s.target, s.outcome, s.why) for s in plain.sides
     ]
     assert [s.outcome for s in got.sides] == ["closed"]
+
+
+#: A pointer play builds from a song-data byte: the arm no song takes needs that byte 1,
+#: which points ``($02),Y`` two bytes into the table, a constant byte no song reads.
+POINTER = """
+play:   LDA sel
+        ASL
+        CLC
+        ADC #lo(tab)
+        STA $02
+        LDA #hi(tab)
+        ADC #$00
+        STA $03
+        LDY #$00
+ld:     LDA ($02),Y
+        STA $C000
+        LDA sel
+        CMP #$01
+br:     BNE keep
+arm:    STA $C001
+keep:   RTS
+sel:    .byte 0
+tab:    .byte 1,2,3,4
+"""
+
+
+def test_an_indirect_load_through_a_pointer_no_song_builds_is_refused():
+    """The arm needs ``sel`` 1, which points ``($02),Y`` at ``tab + 2``: a constant byte, but
+    one no song reads through it, so the run is refused and the side needs it; no synthetic
+    base leaves the song set's."""
+    got, labels = synthesized(POINTER)
+    s = side(got, labels["br"], labels["arm"])
+    assert s.outcome == "unread" and s.why == f"needs ${labels['tab'] + 2:04X}"
+    assert not got.runs
+
+
+#: The song reads ``tab`` and ``tab + 2`` through ``($02),Y`` from the pointer ``tab``; the
+#: arm needs ``sel`` other than 0, and its pointer ``tab + sel``: at ``sel`` 2 it reads at
+#: ``Y = 0`` only a byte the song reads.
+SHIFTED = """
+play:   LDA sel
+        CLC
+        ADC #lo(tab)
+        STA $02
+        LDA #hi(tab)
+        ADC #$00
+        STA $03
+        LDY #$00
+        LDA ($02),Y
+        STA $C000
+        LDA sel
+br:     BNE arm
+        LDY #$02
+        LDA ($02),Y
+        STA $C001
+        RTS
+arm:    STA $C002
+        RTS
+sel:    .byte 0
+tab:    .byte 1,2,3,4
+"""
+
+
+def test_a_pointer_no_song_reads_through_is_refused_where_its_bytes_are_read():
+    """Every byte the run loads is one the song set loads through ``($02),Y``, but through
+    the pointer ``tab``: the run's pointer ``tab + 2`` is refused all the same."""
+    got, labels = synthesized(SHIFTED)
+    s = side(got, labels["br"], labels["arm"])
+    assert s.outcome == "open" and "reads through a pointer no song reads through" in s.why
+    assert not got.runs
