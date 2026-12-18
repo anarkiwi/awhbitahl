@@ -409,3 +409,79 @@ def test_a_closed_composition_certifies_its_situations_and_entries(long_composed
     for node, links in mine:
         entry = K.situation_entry(mem, comp.units[2], node, links)
         assert (entry[s["skew"]], entry[s["cnt"] + 2] & 1) == (node[0], links[0])
+
+
+#: Voice 1 steps a three-byte counter; voice 0 turns ``tog`` over every call and turns
+#: ``seen`` over where ``tog``'s low bit and the counter's differ, which no call meets: voice 1
+#: steps the counter first, so after voice 0's turn the two bits are equal. Voice 0's exact
+#: nodes ``(tog, seen)`` are ``(0, 0)`` and ``(1, 0)``.
+PHASED = """
+    ldx #1
+loop cpx #1
+    bne v0
+    inc cnt
+    bne next
+    inc cnt+1
+    bne next
+    inc cnt+2
+    jmp next
+v0  lda cnt+2
+    and #1
+    beq +
+    sta $b404
++   lda seen
+    beq +
+    sta $b405
++   lda tog
+    eor #1
+    sta tog
+    eor cnt
+    and #1
+    tay
+    lda seen
+    cpy #0
+    beq +
+    eor #1
++   sta seen
+next dex
+    bpl loop
+    rts
+cnt !byte 0, 0, 0
+tog !byte 0
+seen !byte 0
+"""
+PHASED_NODES = {b"\x00\x00", b"\x01\x00"}
+
+
+@pytest.fixture(scope="module")
+def phased():
+    """``(ram, composition)`` of :data:`PHASED` with voice 0 closed over its links."""
+    ram, _s = G.T.image(PHASED)
+    got = K.compose(ram, PLAY, probes=(0,), folds=((), (), ()), volatile=(range(*IO),))
+    return ram, got
+
+
+def _closed_nodes(got, u):
+    n, b = len(got.cells[u]), got.stats["probed"][u]
+    return {b[k : k + n] for k in range(0, len(b), n)}
+
+
+def test_a_closed_unit_reaches_every_node_a_call_meets(phased):
+    ram, got = phased
+    assert K.closed(got) == [False, False, True] and got.folds == ((), (), ())
+    _, lam = got.orbits[1]
+    rows = direct(ram, got, got.lead + 2 * lam)
+    cols = sum(len(cs) for cs in got.cells[:2])
+    met = {bytes(r[cols:]) for r in rows[got.lead :]}
+    assert met == PHASED_NODES
+    assert _closed_nodes(got, 2) >= met
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="a closed unit keys each link on the values its cell takes over the source unit's "
+    "nodes, not on the source's phase: it reaches (node, value) pairs no call meets",
+)
+def test_a_closed_unit_reaches_only_the_nodes_some_call_meets(phased):
+    _ram, got = phased
+    assert _closed_nodes(got, 2) == PHASED_NODES
