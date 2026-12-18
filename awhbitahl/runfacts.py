@@ -32,6 +32,10 @@ ASSUMED = (
 )
 
 
+#: The calls the whole state's repeat is looked for within before a state is certified.
+CLOSURE = F.MEMO_LIMIT
+
+
 class Unproven(RuntimeError):
     """A run fact asked for that no check proves."""
 
@@ -43,23 +47,15 @@ def _exclude(volatile):
 
 def certify(states, pc, volatile, limit=LIMIT):
     """The :class:`~awhbitahl.facts.Facts` of entry ``pc`` called with ``A = 0`` from each of
-    ``states`` (images of the whole address space), each certified and verified, with the
-    values its certified calls give (:func:`valued`)."""
-    vol, states = masks.mask(volatile), [bytes(s) for s in states]
+    ``states`` (images of the whole address space): each proven by the whole state's repeat
+    within :data:`CLOSURE` calls (:func:`closed_valued`), else certified and verified, with
+    the values its certified calls give (:func:`valued`)."""
+    states = [bytes(s) for s in states]
     edges, certs, own, got = set(), {}, {}, {}
     for state in tqdm(sorted(set(states)), desc="certify", unit="state"):
-        cert, verdict = _certified(state, pc, volatile, limit)
-        mine = {}
-        for (q, kind), at in cert.accesses.items():
-            store = kind == C.STORE
-            if not store and vol[list(at)].any():
-                raise Unproven(f"entry ${pc:04X} loads a volatile address at ${q:04X}")
-            mine[(q, store)] = mine.get((q, store), frozenset()) | frozenset(at)
-        own[state] = mine
-        edges.update(cert.edges)
-        got[state] = valued(state, pc, cert, mine, volatile, limit)
-        record = {"calls": cert.calls, "feed": len(cert.feed), "ok": verdict.ok, **_form(cert)}
-        certs[state] = {**record, "assumed": list(verdict.assumed), **got[state].record()}
+        own[state], more, got[state], record = _proved(state, pc, volatile, limit)
+        edges.update(more)
+        certs[state] = {**record, **got[state].record()}
     executed = {pc} | {a for a, _ in edges} | {b for _, b in edges}
     per = tuple(own[s] for s in states)
     acc = {}
@@ -88,6 +84,52 @@ def certify(states, pc, volatile, limit=LIMIT):
         scratch=_scratch(each, per),
         fetches=_joined_values(each, states, "fetches"),
     )
+
+
+def _proved(state, pc, volatile, limit):
+    """``(accesses, edges, valued, record)`` of one state as :func:`certify` proves it: by
+    its :func:`~awhbitahl.facts.closure` within :data:`CLOSURE` calls where that closes, else
+    by its certificate."""
+    shut = F.closure(state, pc, _spans(volatile), limit=min(limit, CLOSURE), max_cycles=MAX_CYCLES)
+    if shut is not None:
+        got = closed_valued(state, pc, shut, volatile)
+        record = {"calls": shut.calls, "feed": 0, "ok": True, "form": "closure", "assumed": []}
+        return shut.accesses, shut.edges, got, record
+    cert, verdict = _certified(state, pc, volatile, limit)
+    vol, mine = masks.mask(volatile), {}
+    for (q, kind), at in cert.accesses.items():
+        store = kind == C.STORE
+        if not store and vol[list(at)].any():
+            raise Unproven(f"entry ${pc:04X} loads a volatile address at ${q:04X}")
+        mine[(q, store)] = mine.get((q, store), frozenset()) | frozenset(at)
+    got = valued(state, pc, cert, mine, volatile, limit)
+    record = {"calls": cert.calls, "feed": len(cert.feed), "ok": verdict.ok, **_form(cert)}
+    return mine, cert.edges, got, {**record, "assumed": list(verdict.assumed)}
+
+
+def closed_valued(state, pc, shut, volatile):
+    """The :class:`Valued` of the calls to the whole state's repeat ``shut``
+    (:class:`~awhbitahl.facts.Closed`) of entry ``pc`` from ``state``: every later call is
+    one of them again, so one pass over them holds every slot, pair, fetch and stored value
+    there will be, and none is open but an instruction no fixed count places."""
+    mine = F.Facts(shut.accesses, frozenset({pc} | {q for e in shut.edges for q in e}))
+    loaded, stores, code = F.footprint(mine, state)
+    data = stores & (~code | loaded)
+    for lo, hi in F.exclude(_spans(volatile)):
+        data[lo:hi] = False
+    ran = C.Calls(bytes(state)[:0x10000], pc, max_cycles=MAX_CYCLES)
+    run = {"max_cycles": MAX_CYCLES, "ran": ran}
+    seen = F.valued(state, pc, shut.calls, code & stores, **run, stored=data)
+    fetched = F._cells(seen, state, code & stores, ())[0]  # pylint: disable=protected-access
+    cells = F._stored_of(seen.stored())  # pylint: disable=protected-access
+    at, pairs, bad = F.slots(state, pc, shut.calls, stores, **run, pairs=seen)
+    left = F.differ(at, mine.accesses, bad) | set(bad)
+    at, pairs = ({q: v for q, v in d.items() if q[0] not in left} for d in (at, pairs))
+    dead, live = F.scratch(
+        state, pc, shut, mine, _spans(volatile), max_cycles=MAX_CYCLES, calls=ran
+    )
+    fetched = {a: tuple(v) for a, v in fetched.items()}
+    return Valued((at, pairs, left), (cells, ()), (fetched, set()), dead, live)
 
 
 def composed(state, pc, volatile, folds=None):

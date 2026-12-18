@@ -186,7 +186,8 @@ its inclusive `[lo, hi]` runs.
 ## One facts type
 
 `Facts` is the one certified facts type: `certify` gives it, and so do
-`runfacts.certify` (each start state certified and verified, with `fetches`),
+`runfacts.certify` (each start state proven by its closure or certified and verified, with
+`fetches`; [below](#runfactscertify)),
 `runfacts.certify_call` (one call, `how` `call`) and `synth` (`Synthesized.facts`). A value
 field a proof does not give is None. `trace.Facts` holds observed facts, for diagnostics only.
 
@@ -210,6 +211,29 @@ entries proven apart.
 - A field None on either side is None.
 
 Synthetic facts join the song facts by `synth.join`, not `union` ([synth.md](synth.md#the-join)).
+
+## runfacts.certify
+
+`runfacts.certify(states, pc, volatile, limit=LIMIT)` proves each distinct state by the first
+of two routes:
+
+1. Its [closure](#closure) within `min(limit, runfacts.CLOSURE)` calls (`CLOSURE` is
+   `MEMO_LIMIT`). Every later call is one of the closure's calls again, so one pass over them
+   (`closed_valued`) holds every value there will be: each access's slot and pair, every
+   value fetched at each executed byte a store may write, every value each stored data byte
+   holds (the stack page, `volatile` and bytes only run aside), and the scratch bytes.
+   Nothing is open but an instruction no fixed count places and a data byte that holds every
+   value. The record's `form` is `"closure"`, its `calls` the calls to the repeat, its `feed`
+   0 (the proof has no feed: the whole state repeats).
+2. Where the closure stays open, a call loads a volatile address or does not return: its
+   `certificate`, verified, and the values its certified calls give (`valued`), as below.
+   The record's `form` is `"certificate"`, `"segmented"` or `"composed"`.
+
+`proven` is `"certificate"` whichever route proves a state; each record's `form` names its
+route. Both routes give the same accesses and edges: each is every access and edge of every call. The
+value facts of a closure are those of every call, so they are within the certificate's: a
+data byte outside a certificate's feed is open there and bound by a closure, and no value
+is widened under a unit's mask.
 
 ## Cells
 
