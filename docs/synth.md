@@ -134,10 +134,7 @@ The candidate's call is run once and checked in this order:
    stays refused.
 
 Only then is the call certified (`runfacts.certify_call`): run again from the stored state and
-seen alike, event for event. A refused candidate is never certified. A certified call whose
-`(zp),Y` load reads through a pointer that no song load through the same zero-page operand
-reads through is refused too: its bytes may each be ones the song set reads, through another
-pointer, but the pointer is not the song set's.
+seen alike, event for event. A refused candidate is never certified.
 
 ## Copies
 

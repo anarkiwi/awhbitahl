@@ -814,37 +814,100 @@ def test_an_indirect_load_through_a_pointer_no_song_builds_is_refused():
     assert not got.runs
 
 
-#: The song reads ``tab`` and ``tab + 2`` through ``($02),Y`` from the pointer ``tab``; the
-#: arm needs ``sel`` other than 0, and its pointer ``tab + sel``: at ``sel`` 2 it reads at
-#: ``Y = 0`` only a byte the song reads.
-SHIFTED = """
-play:   LDA sel
-        CLC
-        ADC #lo(tab)
-        STA $02
+#: Three copies of a voice, each with its own pointer into ``tab``: the song reads its two
+#: bytes through it; the arm, behind a flag every song leaves 0, steps the pointer on by one
+#: and reads at ``Y = 0`` through a pointer value no song uses, a byte the songs read through
+#: that zero-page byte.
+COPIES3 = (
+    "play:"
+    + "".join(f"""
+v{k}:     LDA #lo(tab)+{2 * k}
+        STA $1{2 * k}
         LDA #hi(tab)
-        ADC #$00
-        STA $03
+        STA $1{2 * k + 1}
         LDY #$00
-        LDA ($02),Y
+        LDA ($1{2 * k}),Y
+        STA $C00{k}
+        INY
+        LDA ($1{2 * k}),Y
+        STA $C00{k}
+        LDA f{k}
+b{k}:     BEQ s{k}
+a{k}:     INC $1{2 * k}
+        LDY #$00
+        LDA ($1{2 * k}),Y
+        STA $C00{k}
+s{k}:""" for k in range(3))
+    + """
+        RTS
+f0:     .byte 0
+f1:     .byte 0
+f2:     .byte 0
+tab:    .byte 1,2,3,4,5,6
+"""
+)
+
+
+def test_copies_of_a_shape_close_alike():
+    """Each copy's arm reads through a pointer no song uses, but only bytes the songs read
+    through that copy's zero-page pointer: every copy's side closes, each by its own flag."""
+    got, labels = synthesized(COPIES3)
+    sides = [side(got, labels[f"b{k}"], labels[f"a{k}"]) for k in range(3)]
+    assert [s.outcome for s in sides] == ["closed"] * 3
+    changed = {r.side[0]: [(a, m) for a, m, _ in r.changed] for r in got.runs}
+    masks = {m for k in range(3) for _, m in changed[labels[f"b{k}"]]}
+    assert len(masks) == 1
+    assert [changed[labels[f"b{k}"]] for k in range(3)] == [
+        [(labels[f"f{k}"], *masks)] for k in range(3)
+    ]
+
+
+#: Three copies of a self-modifying count: init stores ``A`` to ``f2``; copy 0 runs in every
+#: song, copy 1 in none, copy 2 where init leaves ``f2`` other than 0.
+SELF_COUNT = """
+init:   STA f2
+        RTS
+play:
+v0:     LDA f0
+b0:     BEQ o0
+i0:     INC o0+1
+o0:     LDA #$00
         STA $C000
-        LDA sel
-br:     BNE arm
-        LDY #$02
-        LDA ($02),Y
+v1:     LDA f1
+b1:     BEQ o1
+i1:     INC o1+1
+o1:     LDA #$00
         STA $C001
+v2:     LDA f2
+b2:     BEQ o2
+i2:     INC o2+1
+o2:     LDA #$00
+        STA $C002
         RTS
-arm:    STA $C002
-        RTS
-sel:    .byte 0
-tab:    .byte 1,2,3,4
+f0:     .byte 1
+f1:     .byte 0
+f2:     .byte 0
 """
 
 
-def test_a_pointer_no_song_reads_through_is_refused_where_its_bytes_are_read():
-    """Every byte the run loads is one the song set loads through ``($02),Y``, but through
-    the pointer ``tab``: the run's pointer ``tab + 2`` is refused all the same."""
-    got, labels = synthesized(SHIFTED)
-    s = side(got, labels["br"], labels["arm"])
-    assert s.outcome == "open" and "reads through a pointer no song reads through" in s.why
-    assert not got.runs
+def test_a_self_modifying_count_closes_alike_in_every_copy():
+    """With every flag song data, each copy's side closes, copy 2's carried from copy 1's."""
+    got, labels = synthesized(SELF_COUNT)
+    assert side(got, labels["b0"], labels["o0"]).outcome == "closed"
+    for k in (1, 2):
+        assert side(got, labels[f"b{k}"], labels[f"i{k}"]).outcome == "closed"
+    assert "carried from" in side(got, labels["b2"], labels["i2"]).why
+
+
+def test_a_self_modifying_count_in_three_copies():
+    """Init storing ``f2`` 0: copy 0's skip closes by ``f0``, copy 1's count by ``f1``, and
+    copy 2's count is unreachable; copy 1's ``INC`` of its operand is the one store only
+    synthesis makes."""
+    img, labels = W.assemble(SELF_COUNT, 0x1000)
+    states = [State("song", bytes(img), (), (labels["f2"],))]
+    facts = runfacts.certify([bytes(img)], labels["play"], [W.IO])
+    got = synth.synth(states, labels["play"], [W.IO], facts, quiet=True)
+    assert side(got, labels["b0"], labels["o0"]).outcome == "closed"
+    assert side(got, labels["b1"], labels["i1"]).outcome == "closed"
+    assert side(got, labels["b2"], labels["i2"]).outcome == "unreachable"
+    assert synth.unproven(facts, got) == {labels["i1"]: frozenset({labels["o1"] + 1})}

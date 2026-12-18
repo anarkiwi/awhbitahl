@@ -71,7 +71,6 @@ _NAMED = np.array([OPCODES[o][1] in _DIRECT if o in OPCODES else False for o in 
 #: The phases :func:`synth` times.
 PHASES = ("need", "situations", "candidates", "runs", "certification", "frontier")
 _READS = "reads outside the song set"
-_POINTS = "reads through a pointer no song reads through"
 _MISSES = "does not take the side"
 _STORES = "stores outside play's stores and objects"
 
@@ -345,30 +344,6 @@ class _Context(NamedTuple):
     entry_regs: dict
     variable: list
     bases: dict
-    pointers: dict
-
-
-def _pointers(image, bases):
-    """``{base key: pointers}``: the pointers the song set's ``(zp),Y`` loads (``bases``
-    ``{pc: {(base, index)}}``) read through, by base operand."""
-    out = {}
-    for q, pairs in bases.items():
-        if OPCODES[image[q]][1] == "indy":
-            out.setdefault(base_key(image, q), set()).update(b for b, _ in pairs)
-    return out
-
-
-def _new_pointer(image, pointers, facts):
-    """The first ``(pc, pointer)`` of a ``(zp),Y`` load of ``facts`` through a pointer no
-    song load through its base operand reads through, else None."""
-    for (q, store, _), pairs in sorted(facts.bases.items()):
-        if store or OPCODES[image[q]][1] != "indy":
-            continue
-        known = pointers.get(base_key(image, q), set())
-        for b, _ in sorted(pairs):
-            if b not in known:
-                return q, b
-    return None
 
 
 def _apply(mem, regs, changes):
@@ -640,9 +615,6 @@ class _Search:
             except R.Unproven as e:
                 self.refuse(f"not certified ({str(e).split(':', maxsplit=1)[0]})")
                 return None
-        if _new_pointer(self.ctx.image, self.ctx.pointers, facts) is not None:
-            self.refuse(_POINTS)
-            return None
         return mem, regs, facts
 
     def _checked(self, pcs, log, returned, changes):
@@ -1100,13 +1072,12 @@ def synth(
             bases.setdefault(q, set()).update(pairs)
     for q, (base, entries) in dispatched(dispatch)[1].items():
         bases.setdefault(q, set()).update((base, i) for i in entries)
-    pointers = _pointers(image, bases)
     played, rounds = frozenset(), 0
     while True:
         with clock("frontier"):
             dom = domain(states, facts, volatile, pc, objects, dispatch, tables, played)
         done, runs, synthetic, more = _rounds(
-            _Context(image, pc, tuple(volatile), dom, {}, dom.variable(), bases, pointers),
+            _Context(image, pc, tuple(volatile), dom, {}, dom.variable(), bases),
             facts,
             mems,
             list(sources),
