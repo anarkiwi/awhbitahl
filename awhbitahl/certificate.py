@@ -15,6 +15,7 @@ import numpy as np
 from tqdm import tqdm
 
 from awhbitahl import components as C
+from awhbitahl import cost
 from awhbitahl import compose as K
 from awhbitahl import driven as D
 from awhbitahl import inputs as I
@@ -733,20 +734,26 @@ def _joint(state, pc, limit, how):
     if COMPOSED_FIRST:
         got = _composed(state, pc, how)
         if isinstance(got, Composed):
-            return got, comps
+            return cost.used(got), comps
 
     def segmented(afford=None):
         if not how.get("segments", True):
             raise Segmenting("the feed locations have no cover point within the calls probed")
-        try:
-            more = {"exclude": spans, "learn": learn, "afford": afford, "inputs": how["inputs"]}
-            more["needed"] = {c: comps.masks.get(c, 0xFF) for c in comps.feed}
-            return by_segments(state, pc, limit, remap_id=remap_id, **more, **kw)
-        except S.Refused as e:
-            return None if e.failed == "budget" else "%s: %s" % (e.failed, e.detail)
+        with cost.attempt("segments") as mine:
+            try:
+                more = {"exclude": spans, "learn": learn, "afford": afford}
+                more.update(inputs=how["inputs"])
+                more["needed"] = {c: comps.masks.get(c, 0xFF) for c in comps.feed}
+                got = by_segments(state, pc, limit, remap_id=remap_id, **more, **kw)
+            except S.Refused as e:
+                mine["outcome"] = f"refused: {e.failed}"
+                return None if e.failed == "budget" else "%s: %s" % (e.failed, e.detail)
+            if isinstance(got, tuple):
+                cost.gave(mine, got[0])
+            return got
 
     def ended(cert):
-        return cert, comps
+        return cost.used(cert), comps
 
     bound, repeats = min(limit, _PROBE * learned), [False]
 
@@ -773,25 +780,27 @@ def _joint(state, pc, limit, how):
         cut = segmented(afford)
         if isinstance(cut, tuple) and S.never_repeats(cut[1], comps.feed, limit):
             return ended(cut[0])
-    calls, comps, ran = C.cover(
-        state,
-        pc,
-        limit,
-        exclude=exclude,
-        first=learn,
-        start=lambda cells: ran if tuple(cells) == ran.cells else None,
-        comps=comps,
-        **kw,
-    )
-    if calls is None:
-        cut = cut or segmented()
-        if isinstance(cut, str):
-            got = _composed(state, pc, how)
-            if isinstance(got, Composed):
-                return ended(got)
-            return ended(replace(_open(comps, ran), segments="%s; %s" % (cut, got)))
-        return ended(cut[0])
-    return ended(_covered(state, pc, how, ran, comps, calls))
+    with cost.attempt("cover point") as mine:
+        calls, comps, ran = C.cover(
+            state,
+            pc,
+            limit,
+            exclude=exclude,
+            first=learn,
+            start=lambda cells: ran if tuple(cells) == ran.cells else None,
+            comps=comps,
+            **kw,
+        )
+        if calls is not None:
+            return ended(cost.gave(mine, _covered(state, pc, how, ran, comps, calls)))
+        mine["outcome"] = "refused: no cover point"
+    cut = cut or segmented()
+    if isinstance(cut, str):
+        got = _composed(state, pc, how)
+        if isinstance(got, Composed):
+            return ended(got)
+        return ended(replace(_open(comps, ran), segments="%s; %s" % (cut, got)))
+    return ended(cut[0])
 
 
 def _composed(state, pc, how):
@@ -800,10 +809,12 @@ def _composed(state, pc, how):
     if how["remap"] is not None or how["inputs"]:
         return "composed: none under a remap or with inputs"
     run = {"acc": how["acc"], "max_cycles": how["max_cycles"], "exclude": how["spans"]}
-    try:
-        return by_composition(state, pc, **run)
-    except K.Refused as e:
-        return "composed: %s: %s" % (e.failed, e.detail)
+    with cost.attempt("composition") as mine:
+        try:
+            return cost.gave(mine, by_composition(state, pc, **run))
+        except K.Refused as e:
+            mine["outcome"] = f"refused: {e.failed}"
+            return "composed: %s: %s" % (e.failed, e.detail)
 
 
 def _covered(state, pc, how, ran, comps, calls):  # pylint: disable=too-many-arguments
@@ -1154,7 +1165,6 @@ def _prefix(state, cert):
     while True:
         args = (cert.pc, cert.acc, cert.max_cycles, calls)
         end, ran, acc, edges = C.machine(state).orbit(*args, cells=cells)
-        K.played(min(ran, calls))
         if end not in ("open", "closed"):
             return ("replay", "call %d ended as %r" % (ran - 1, end)), ran
         ran = min(ran, calls)

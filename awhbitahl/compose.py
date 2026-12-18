@@ -15,6 +15,7 @@ from cloudchaymber.flow.graph import control_dependence
 from tqdm import tqdm
 
 from awhbitahl import components as C
+from awhbitahl import cost
 from awhbitahl import segments as S
 from awhbitahl.native import BASE, REG
 
@@ -48,22 +49,13 @@ SANDWICH = 1 << 26
 
 Refused = S.Refused
 
-#: Counts of the costly steps certifications take, deterministic where seconds are not:
-#: ``compositions`` (the native ``compose_units`` run over every unit), ``played passes``
-#: (the calls run whole from the start state) and ``calls played`` by them.
-COUNTS = collections.Counter()
-
 
 def _units_composed(core, *args, **kw):
-    """``core.compose_units(*args, **kw)``, counted."""
-    COUNTS["compositions"] += 1
-    return core.compose_units(*args, **kw)
-
-
-def played(calls):
-    """Count a pass of ``calls`` calls run whole from the start state."""
-    COUNTS["played passes"] += 1
-    COUNTS["calls played"] += int(calls)
+    """``core.compose_units(*args, **kw)``, counted (:func:`~awhbitahl.cost.composed`)."""
+    got = core.compose_units(*args, **kw)
+    units = got.get("units", ())
+    cost.composed(sum(u[8] for u in units), sum(u[2] for u in units))
+    return got
 
 
 @dataclass
@@ -419,7 +411,6 @@ def _probed_alike(state, comp, how, probes, probed):
         return True
     pc, acc, max_cycles = how
     rows = C.trajectory(state, pc, cells, comp.lead + probes[-1], acc=acc, max_cycles=max_cycles)
-    played(comp.lead + probes[-1])
     rows = rows & np.array([comp.masks[c] for c in cells], np.uint8)
     at, col = [comp.lead + t for t in probes], 0
     for cs, shut, got in zip(comp.cells, closed(comp), probed):

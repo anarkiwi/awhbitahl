@@ -8,6 +8,7 @@ from tqdm import tqdm
 
 from awhbitahl import certificate as V
 from awhbitahl import components as C
+from awhbitahl import cost
 from awhbitahl import compose as K
 from awhbitahl import facts as F
 from awhbitahl.facts import LIMIT, MAX_CYCLES, TAINT, Facts, merge
@@ -48,7 +49,8 @@ def certify(states, pc, volatile, limit=LIMIT):
     vol, states = masks.mask(volatile), [bytes(s) for s in states]
     edges, certs, own, got = set(), {}, {}, {}
     for state in tqdm(sorted(set(states)), desc="certify", unit="state"):
-        cert, verdict = _certified(state, pc, volatile, limit)
+        with cost.recording() as spent:
+            cert, verdict = _certified(state, pc, volatile, limit)
         mine = {}
         for (q, kind), at in cert.accesses.items():
             store = kind == C.STORE
@@ -56,12 +58,14 @@ def certify(states, pc, volatile, limit=LIMIT):
                 raise Unproven(f"entry ${pc:04X} loads a volatile address at ${q:04X}")
             mine[(q, store)] = mine.get((q, store), frozenset()) | frozenset(at)
         edges.update(cert.edges)
-        got[state] = valued(
-            state, pc, cert, mine, volatile, limit, verdict.sandwich, verdict.noted or None
-        )
+        with cost.recording(spent), cost.stage("values"):
+            got[state] = valued(
+                state, pc, cert, mine, volatile, limit, verdict.sandwich, verdict.noted or None
+            )
         record = {"entry": pc, "calls": cert.calls, "feed": len(cert.feed), "ok": verdict.ok}
         record.update(_form(cert))
         record.update(got[state].record(), assumed=list(verdict.assumed))
+        record["cost"] = spent.record()
         certs[state] = record
         own[state] = (mine, cert.edges)
     executed = {pc} | {a for a, _ in edges} | {b for _, b in edges}
@@ -127,12 +131,14 @@ def _certified(state, pc, volatile, limit):
     the whole address space, verified;
     :class:`Unproven` where it has none or its verdict is not clean."""
     try:
-        cert = V.certify(state, pc, limit, max_cycles=MAX_CYCLES, exclude=_exclude(volatile))
+        with cost.stage("certify"):
+            cert = V.certify(state, pc, limit, max_cycles=MAX_CYCLES, exclude=_exclude(volatile))
     except RuntimeError as e:
         raise Unproven(f"entry ${pc:04X} is not certified: {e}") from e
     if isinstance(cert, V.Open):
         raise Unproven(f"entry ${pc:04X} has no cover point within {limit} calls: {cert}")
-    verdict = V.verify(state, cert, taint=TAINT)
+    with cost.stage("verify"):
+        verdict = V.verify(state, cert, taint=TAINT)
     if not verdict.ok:
         raise Unproven(f"entry ${pc:04X}: {verdict.failed}: {verdict.detail}")
     if verdict.assumed:
@@ -280,7 +286,6 @@ def _noted_calls(state, pc, n, stores, asked):
     ``early`` the bytes some call loads before storing them."""
     if not n:
         return {}, {}, set(), {}, {}, set()
-    K.played(n)
     ran, run = C.Calls(state, pc, max_cycles=MAX_CYCLES), {"max_cycles": MAX_CYCLES}
     got = F.valued(state, pc, n, asked[0], **run, ran=ran, stored=asked[1])
     slots, pairs, shut = F.slots(state, pc, n, stores, **run, ran=ran, pairs=got)

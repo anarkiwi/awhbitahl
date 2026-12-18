@@ -179,7 +179,7 @@ over the states takes from this one: `edges` (`[[pc, next], ...]`), `cells` and 
 `cells_open`, `fetches_open`, `dead` and `live`, each ascending. Its accesses, slots and pairs
 are already per state (`states`, `state_slots`, `state_bases`); a union's records follow its
 states in order, record `k` of state `k % len(states)`. [Fact sources](factsources.md) reads
-them.
+them. `cost` holds the counts of the work its certification did ([cost records](cost.md)).
 
 With `values`, every kind also holds `slots`, `pairs`, `slots_by`, `slots_open`, `cells`,
 `cells_by`, `cells_open`, `scratch` and `live`, as below.
