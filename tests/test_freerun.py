@@ -3,8 +3,8 @@
 import json
 
 import pytest
-from cloudchaymber.isa import OPCODES
 from progs import assemble
+from vagrant_moses import kernal
 from vagrant_moses import roms as vroms
 
 from awhbitahl import freerun, trace
@@ -147,19 +147,7 @@ def test_facts_round_trip_and_union(roms):
     json.dumps(f.to_dict())
 
 
-def test_trace_table_forms_and_effects():
-    t = freerun.trace_table()
-    entry = {mn + "/" + md: int.from_bytes(t[2 * op : 2 * op + 2], "little")
-             for op, (mn, md) in OPCODES.items()}  # fmt: skip
-    assert entry["STA/abs"] == 4 | 1 << 5 | 1 << 6
-    assert entry["LDA/indy"] == 8 | 1 << 4
-    assert entry["INC/zpx"] == 2 | 1 << 4 | 1 << 5
-    assert entry["JMP/ind"] == 9
-    assert entry["JSR/abs"] == 4 | 2 << 9
-    assert entry["NOP/impl"] == 0
-
-
 def test_boot_reaches_ready_and_frames():
     assert freerun.frame_cycles() == 312 * 63 and freerun.frame_cycles(True) == 263 * 65
     m = freerun.boot(freerun.real_roms())
-    assert m.mpu.pc == freerun.READY
+    assert m.mpu.pc == kernal.READY

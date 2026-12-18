@@ -13,6 +13,7 @@ __all__ = [
     "CASES",
     "CHAIN",
     "Case",
+    "EOR",
     "HANG",
     "PUSHES",
     "READ_WRITE",
@@ -89,6 +90,43 @@ o_io:   .byte 0
 
 #: An init that never returns.
 HANG = "init:   JMP init\n"
+
+#: ``EOR`` of a load with a constant either way round and with another load; of two
+#: constants; an ``EOR`` result added to, then a copy of one.
+EOR = """
+init:   LDA src
+        EOR #$0F
+        STA o_lc
+        LDA #$F0
+        EOR src
+        STA o_cl
+        LDA src
+        EOR key
+        STA o_ll
+        LDA #3
+        EOR #5
+        STA o_cc
+        LDA src
+        EOR #1
+        CLC
+        ADC #1
+        STA o_add
+        LDA o_lc
+        STA o_copy
+        ASL src
+        ADC src
+        STA o_carry
+        RTS
+src:    .byte $3C
+key:    .byte $81
+o_lc:   .byte 0
+o_cl:   .byte 0
+o_ll:   .byte 0
+o_cc:   .byte 0
+o_add:  .byte 0
+o_copy: .byte 0
+o_carry: .byte 0
+"""
 
 #: An init that returns only with ``A`` below 2.
 BELOW2 = "init:   CMP #$02\nhang:   BCS hang\n        STA $FB\n        RTS\n"

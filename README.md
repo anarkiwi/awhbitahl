@@ -27,8 +27,8 @@ facts = runfacts.certify([s.memory for s in starts], play, volatile)  # accesses
 | Module | What |
 |---|---|
 | `awhbitahl.trace` | observed facts of a host-driven program: starts, edges, stored values, stack heights, page-1 accesses and effective addresses ([docs/trace.md](docs/trace.md)) |
-| `awhbitahl.freerun` | observed facts of a program, a snapshot or a tune running free on vagrant-moses' C64 with ROMs and interrupts: also fetched opcodes, per-site data addresses and interrupt entries ([docs/trace.md](docs/trace.md#free-running)) |
-| `awhbitahl.provenance` | init's runs per value of `A`: the start states they leave, their I/O to replay, the addresses they store, and each written byte's provenance ([docs/provenance.md](docs/provenance.md)) |
+| `awhbitahl.freerun` | observed facts of a program, a snapshot (with its VSF chip state) or a tune running free on vagrant-moses' C64 with ROMs and interrupts: also fetched opcodes, per-site data addresses and interrupt entries with their beam positions; the machine's state and beam at cut points, a run's stages, value search and who writes a range ([docs/trace.md](docs/trace.md#free-running)) |
+| `awhbitahl.provenance` | init's runs per value of `A`: the start states they leave, their I/O to replay, the addresses they store, and each written byte's provenance, to a return, a pc or the first written instruction ([docs/provenance.md](docs/provenance.md)) |
 | `awhbitahl.orbit`, `awhbitahl.memo` | an entry's calls to the first repeated state, natively and without emulating what was seen ([docs/memo.md](docs/memo.md)) |
 | `awhbitahl.runfacts` | the run facts (`facts.Facts`) of a routine from each start state, each proven by a verified certificate |
 | `awhbitahl.synth` | synthetic facts: the frontier sides the song set leaves unrun, each closed by a certified run from a state with only its needed bits changed, proven unreachable by the code alone, needing an unread byte, or open ([docs/synth.md](docs/synth.md)) |

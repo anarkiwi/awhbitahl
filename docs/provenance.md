@@ -93,7 +93,28 @@ address. A tag is one of:
 | `("L", key)` | the byte loaded at `key` |
 | `("W", keys, 0, n)` | the low byte of addition chain `n` on a word loaded at one of `keys` |
 | `("W", key, 1, n)` | the high byte of chain `n` on the word at `key` |
+| `("E", source, key)` | an `EOR` of the load tagged `source` with a constant (`key` its value) or with another load (`key` its tag, `source` the one in `A`) |
 | `X` (`"X"`) | anything else: other arithmetic, decimal mode, a volatile read |
 
 A read through a pointer whose two bytes are a word's, or a chain on it, is keyed by that
 word and the offset from the value it held.
+
+An `EOR` of two constants is a constant. Arithmetic on an `EOR` result, and an addition whose
+carry no addition chain set, are `X`. A copy keeps the tag, so a decrypted byte copied on still
+names its encrypted source and its key, and a byte a decrunch unpacked names its packed byte.
+
+## Stops
+
+`call(pc, a=0, max_steps=10_000_000, until=None)` stops at init's return. With `until` a pc,
+it stops first before the next instruction at that pc. With `until=provenance.STAGE`, it stops
+first before an instruction whose opcode the run wrote: the run of written bytes around it is
+then taken, and only a byte written again, or one outside that run, stops it later. `stopped`
+is the pc it stopped at (None at the return). `go(until=None, max_steps=10_000_000)` steps on
+from the registers as they are, past the instruction it stopped before, and raises
+`RuntimeError` when nothing stops it within `max_steps`.
+
+```python
+r = provenance.Run(image, volatile).call(entry, until=provenance.STAGE)  # the unpacked code
+r.go(provenance.STAGE)                                                   # the decrypted code
+r.tags[r.stopped]                                                        # ("E", ("L", key), 0x5A)
+```
