@@ -62,7 +62,7 @@ class Trace:
         forks: the runs made again with other values of free locations.
         starts: the PC each segment starts at.
         runs: the runs of each segment: one per cut call, and those made again.
-        cycles: the most cycles a run of each segment took.
+        cycles: per segment, the most cycles of any of its runs.
         entry: uint8 per location: its value at the entry of call ``lead``.
         feed: int64 ``[n, 3]``: a segment, a location some run of it read before writing,
             and the value every such read found (-1 where they differ).
@@ -690,6 +690,7 @@ def propose(
     learn=C.CHUNK,
     afford=None,
     inputs=(),
+    needed=None,
 ):
     """``(cuts, free, values, found)``: cuts and free locations under which every segment's
     state repeats within ``limit`` calls of ``pc`` from ``state``, with their closed
@@ -698,10 +699,14 @@ def propose(
     The cuts are chosen among :func:`candidates` of the later half of ``learn`` calls, which
     double to ``limit``, their first half left whole; then fewer are left whole. Given
     ``afford``, the calls cut and made again until every state repeats are held to it, as
-    :class:`Spent` takes it. No feed is of the ``(lo, hi)`` ranges ``inputs``.
+    :class:`Spent` takes it. No feed is of the ``(lo, hi)`` ranges ``inputs``. Given
+    ``needed`` (``{location: bits}`` the calls' learned taint needs), cuts are refused at
+    once, before any run is made again, where a segment reads another's state on a needed
+    bit (:func:`linked`); where every cut is so refused, so is the search.
 
     Raises:
-        Refused: what the cuts chosen met, where none is found, or what ``afford`` raised.
+        Refused: what the cuts chosen met, where none is found, or what ``afford`` raised;
+            ``"links"`` as above.
     """
     kw = {"acc": acc, "max_cycles": max_cycles, "remap": remap}
     spent = Spent(afford)
@@ -738,11 +743,25 @@ def propose(
     _replayed(whole, calls, max_cycles)
 
     def first(cuts):
+        if needed is not None:
+            try:
+                trace, parts = look(cuts, calls, calls // 2, frozenset(), {})
+            except Refused as e:
+                tried[cuts] = (frozenset(), {}, e)
+                return e
+            why = linked(trace, parts, needed)
+            if why is not None:
+                tried[cuts] = (frozenset(), {}, Refused("links", why))
+                return tried[cuts][2]
         tried[cuts] = _freed(look, cuts, calls, calls // 2)
         return tried[cuts][2]
 
     cuts, found = _choose(first, candidates(whole, state))
     free, values = tried[cuts][:2]
+    links = [r for r in (t[2] for t in tried.values()) if isinstance(r, Refused)]
+    links = [r for r in links if r.failed == "links"]
+    if not cuts and links:
+        raise links[0]
     with tqdm(
         total=limit, initial=calls, desc="segments", unit="call", disable=limit <= C.CHUNK
     ) as progress:
@@ -765,6 +784,19 @@ def propose(
             break
         free, values, found = fewer
     return cuts, tuple(sorted(free)), values, found
+
+
+def linked(trace, parts, needed):
+    """Why the segments of ``trace`` (with its :class:`Parts`) are not autonomous by the taint
+    the calls learned: the first location a segment reads that another segment stores,
+    carrying bits of ``needed`` (``{location: bits}``); None where none does."""
+    for seg, shared in enumerate(parts.shared):
+        for loc in sorted(shared):
+            if needed.get(loc, 0):
+                by = sorted(parts.deps[seg])
+                how = "%s reads %s, which segment %s stores, on needed bits %s"
+                return how % (_describe(trace, seg), C.location(loc), by, bin(needed[loc]))
+    return None
 
 
 class Spent:

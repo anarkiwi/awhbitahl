@@ -203,7 +203,11 @@ class Composed(_Claim):  # pylint: disable=too-many-instance-attributes
         groups, cells, links, units: per unit its segments, the cells it owns, the cells it
             reads of others, and the native spec of all three with its exports.
         writable: ``(lo, hi)`` ranges of the memory some run may store to.
-        orbits: per unit ``(mu, lam)`` of its cells from call ``lead``.
+        orbits: per unit ``(mu, lam)`` of its cells from call ``lead``, ``(0, 0)`` for a unit
+            closed over its links' values; ``period`` is then 0.
+        situations: per unit ``(situations, nodes)``: the situations run and the distinct
+            nodes reached.
+        folds: per unit the upstream units folded into its state.
     """
 
     state: str
@@ -231,11 +235,19 @@ class Composed(_Claim):  # pylint: disable=too-many-instance-attributes
     inputs: tuple = ()
     reads: tuple = field(default=(), repr=False)
     stack: tuple = ()
+    situations: tuple = ()
+    folds: tuple = ()
 
     @property
     def calls(self):
-        """The calls claimed to make every access and take every edge."""
+        """The calls claimed to make every access and take every edge; the leading calls
+        alone where a unit is closed."""
         return self.preperiod + self.period
+
+    @property
+    def closed(self):
+        """Whether some unit is closed over its links' values rather than followed."""
+        return self.period == 0
 
     def composition(self):
         """The :class:`~awhbitahl.compose.Composition` this claims."""
@@ -257,6 +269,7 @@ class Composed(_Claim):  # pylint: disable=too-many-instance-attributes
             units=self.units,
             volatile=self.volatile,
             stack=self.stack,
+            folds=self.folds,
         )
 
 
@@ -307,6 +320,8 @@ def by_composition(state, pc, *, acc=0, max_cycles=C.MAX_CYCLES, exclude=(C.STAC
         masks=tuple(sorted(got.masks.items())),
         accesses=_accesses(got.accesses.astype(np.int64)),
         edges=_edges(got.edges.astype(np.int64)),
+        situations=tuple(zip(got.stats["runs"], got.stats["nodes"])),
+        folds=got.folds,
     )
 
 
@@ -531,11 +546,12 @@ def by_segments(
     learn=C.CHUNK,
     afford=None,
     inputs=(),
+    needed=None,
 ):
     """``(certificate, found)``: the :class:`Segmented` of the cuts
     :func:`~awhbitahl.segments.propose` finds for ``pc`` called from ``state``, and
-    their :class:`~awhbitahl.segments.Found`; ``afford`` as ``propose`` takes it, the
-    rest as :func:`certify` takes them.
+    their :class:`~awhbitahl.segments.Found`; ``afford`` and ``needed`` as ``propose``
+    takes them, the rest as :func:`certify` takes them.
 
     Raises:
         awhbitahl.segments.Refused: no cuts are found within ``limit`` calls.
@@ -551,6 +567,7 @@ def by_segments(
         remap=remap,
         afford=afford,
         inputs=inputs,
+        needed=needed,
         **kw,
     )
     got = (cuts, free, values, (), (), found)
@@ -712,6 +729,7 @@ def _joint(state, pc, limit, how):
             raise Segmenting("the feed locations have no cover point within the calls probed")
         try:
             more = {"exclude": spans, "learn": learn, "afford": afford, "inputs": how["inputs"]}
+            more["needed"] = {c: comps.masks.get(c, 0xFF) for c in comps.feed}
             return by_segments(state, pc, limit, remap_id=remap_id, **more, **kw)
         except S.Refused as e:
             return None if e.failed == "budget" else "%s: %s" % (e.failed, e.detail)
@@ -1105,13 +1123,14 @@ def verify(
 
 def _prefix(state, cert):
     """``(failed, detail)`` where the first :data:`~awhbitahl.compose.PREFIX` of composed
-    ``cert``'s calls, run whole from ``state``, make an access or take an edge it does not
+    ``cert``'s calls (all of them where a unit is closed), run whole from ``state``, make an access or take an edge it does not
     claim, or one does not return; None where they stay within it."""
     keys = _access_keys(cert.accesses)
     stores = np.union1d(keys[keys >> 16 & 1 == 1] & 0xFFFF, np.arange(C.STACK.start, C.STACK.stop))
     spans = [range(lo, min(hi, 0x10000)) for lo, hi in cert.volatile]
     cells = memo.state_cells(keep=[range(int(a), int(a) + 1) for a in stores], volatile=spans)
-    args = (cert.pc, cert.acc, cert.max_cycles, min(cert.calls, K.PREFIX))
+    calls = K.PREFIX if cert.closed else min(cert.calls, K.PREFIX)
+    args = (cert.pc, cert.acc, cert.max_cycles, calls)
     end, calls, acc, edges = C.machine(state).orbit(*args, cells=cells)
     if end not in ("open", "closed"):
         return "replay", "call %d ended as %r" % (calls - 1, end)

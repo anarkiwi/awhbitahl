@@ -15,6 +15,7 @@ from jennings.memory import NativeMemory
 from tqdm import tqdm
 
 from awhbitahl import components as C
+from awhbitahl import compose as K
 from awhbitahl import runfacts as R
 from awhbitahl.facts import MAX_CYCLES, Facts, kept_scratch, merge
 from awhbitahl.native import REG, Learner, mpu_of
@@ -244,6 +245,51 @@ class _Source:
         return bytes(mem)[:0x10000], regs
 
 
+class _Units(_Source):  # pylint: disable=super-init-not-called
+    """A start state certified by a composition with a closed unit, as situations taken from
+    its units: each class's first situation run, its entry the memory after the lead with the
+    unit's cells and links holding the situation's values. Its calls are not replayed."""
+
+    def __init__(self, label, mem, pc, volatile):
+        self.label, self.pc = label, pc
+        comp = R.composed(mem, pc, volatile).composition()
+        ram, entry, sits = K.situations(mem, comp, pc, max_cycles=MAX_CYCLES)
+        units = [tuple(u) for u in comp.units]
+        regs = (entry[1], entry[2], entry[4])
+        self.entries, logs, ran = [], [], []
+        seen = set()
+        for u, node, links in tqdm(sits, desc="situations", unit="situation", leave=False):
+            got = K.entry(ram, units[u], node, links)
+            if got in seen:
+                continue
+            seen.add(got)
+            pcs, log, _ = _run(got, regs, pc)
+            self.entries.append(got)
+            logs.append(log)
+            ran.append(pcs)
+        self.state_regs = regs
+        self.regs = {
+            loc: {regs["xyp".index(r)] if bit is None else regs["xyp".index(r)] >> bit & 1}
+            for loc, (r, bit) in REGISTERS.items()
+        }
+        counts = [log.size for log in logs]
+        self.log = np.concatenate(logs) if logs else np.zeros(0, np.int64)
+        self.pcs, self.store, self.addr = _fields(self.log)
+        self.starts, self.ends, self.owner = _paged(self.log, len(logs), counts)
+        sizes = [r.size for r in ran]
+        self.traced = (
+            np.concatenate(ran) if ran else np.zeros(0, np.int64),
+            np.repeat(np.arange(len(ran), dtype=np.int64), sizes),
+        )
+        self.peeked = {}
+
+    def _entry(self, cls):
+        return self.entries[cls], self.state_regs
+
+    def situation(self, cls):
+        return self.entries[cls], self.state_regs
+
+
 class _Call:
     """An accepted synthetic state as a source: its one certified call."""
 
@@ -272,6 +318,14 @@ class _Call:
 
     def situation(self, cls):  # pylint: disable=unused-argument
         return self.mem, self.state_regs
+
+
+def _source(label, mem, pc, record, volatile):
+    """The situations of a start state from its certificate ``record``: taken from the units
+    where a closed unit certified it, else from its certified calls."""
+    if record.get("closed"):
+        return _Units(label, mem, pc, volatile)
+    return _Source(label, mem, pc, record["calls"])
 
 
 class _Context(NamedTuple):
@@ -831,7 +885,7 @@ def synth(
         image, dom = mems[0], domain(states, facts, volatile, pc, objects, dispatch, tables)
     with clock("situations"):
         sources = [
-            _Source(getattr(s, "label", i), m, pc, c["calls"])
+            _source(getattr(s, "label", i), m, pc, c, volatile)
             for i, (s, m, c) in enumerate(zip(states, mems, facts.certificates))
         ]
     bases = {}

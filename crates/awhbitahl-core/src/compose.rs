@@ -6,13 +6,16 @@
 //! links). Each distinct situation is run once, as the code of the unit's segments alone on a
 //! template of the memory; every later call that meets it is a lookup.
 //!
-//! A unit is followed through the phases of the units it reads. Upstream units of short orbit
-//! are folded into its state; the reads of the others are events. Between events the unit
-//! steps through situations that read none of them, and each such stretch is followed once
-//! and jumped over after. Its orbit is the first repeat of its state at an event, with the
-//! phase of the unfolded upstream units.
+//! An upstream unit is folded into a unit's state where its orbit is short beside the others
+//! it reads, or its period is no more than the combinations of values the links read of it. A unit that reads no other
+//! upstream unit is followed: between events it steps through situations that read none of
+//! them, each such stretch followed once and jumped over after, and its orbit is the first
+//! repeat of its state. A unit that reads another upstream unit is closed instead: each of
+//! those links is keyed on the masked values its cell takes over the source unit's nodes,
+//! never on the source's phase, and the unit's situations are every one reachable from its
+//! start over those values.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::hash::Hasher;
 
 use crate::facts::{Opcodes, Placed, Slots};
@@ -487,6 +490,8 @@ pub struct Program<'a> {
     pub volatile: &'a AddrSet,
     /// The most calls a unit is followed for.
     pub chain: u64,
+    /// Per unit, the upstream units folded into its state, where given; else chosen.
+    pub folds: Option<&'a [Vec<usize>]>,
 }
 
 /// A unit's orbit.
@@ -500,6 +505,10 @@ pub struct Followed {
     pub jumped: u64,
     /// The upstream units folded into its state.
     pub folded: Vec<usize>,
+    /// Whether it is closed over its links' values rather than followed (`mu`, `lam` 0).
+    pub closed: bool,
+    /// The distinct nodes it reaches.
+    pub nodes: u64,
 }
 
 /// A situation run: the unit, its node, and the value of each of its links.
@@ -511,10 +520,11 @@ pub type Transition = (u64, Situation, Vec<u8>);
 /// cycles and the registers each read before writing.
 #[derive(Default)]
 pub struct Composed {
-    /// The orbit of every unit's cells together.
+    /// The orbit of every unit's cells together; `lam` 0 where a unit is closed.
     pub mu: u64,
     pub lam: u64,
-    /// Per unit, its cells' values at each call asked for.
+    /// Per unit, its cells' values at each call asked for; for a closed unit, every node it
+    /// reaches instead, ascending.
     pub probed: Vec<Vec<u8>>,
     pub units: Vec<Followed>,
     pub accesses: Vec<u64>,
@@ -616,8 +626,12 @@ struct Runner<'a> {
     /// Per segment, the distinct bytes its runs left where the next segment's stack is.
     stacked: Vec<FxSet<Vec<u8>>>,
     situations: Vec<Situation>,
+    /// The class of each of `situations`.
+    situation_classes: Vec<u64>,
     /// The classes of the situations run.
     classes: FxSet<u64>,
+    /// `(segment, class)` of every segment run checked.
+    kinds: FxSet<(usize, u64)>,
     /// Where asked for, every situation run with its class and the node it steps to.
     every: Option<Vec<Transition>>,
     noted: Option<Noted>,
@@ -640,7 +654,9 @@ impl<'a> Runner<'a> {
             left: vec![FxSet::default(); n],
             stacked: vec![FxSet::default(); n],
             situations: Vec::new(),
+            situation_classes: Vec::new(),
             classes: FxSet::default(),
+            kinds: FxSet::default(),
             every: None,
             noted: None,
             exits: FxSet::default(),
@@ -655,7 +671,52 @@ impl<'a> Runner<'a> {
         }
         if self.classes.insert(class) {
             self.situations.push(sit);
+            self.situation_classes.push(class);
         }
+    }
+
+    /// A runner like this one, with nothing run yet.
+    fn fresh(&self) -> Self {
+        let mut r = Runner::new(self.prog);
+        r.every = self.every.as_ref().map(|_| Vec::new());
+        r
+    }
+
+    /// What `o` ran, added to what this one did; None where this one notes its runs beside.
+    fn absorb(&mut self, o: Runner) -> Option<()> {
+        if self.noted.is_some() {
+            return None;
+        }
+        self.accesses.extend(o.accesses);
+        self.edges.extend(o.edges);
+        for s in 0..self.cycles.len() {
+            self.cycles[s] = self.cycles[s].max(o.cycles[s]);
+            self.live[s] |= o.live[s];
+        }
+        for (a, b) in self.feed.iter_mut().zip(o.feed) {
+            a.extend(b);
+        }
+        for (a, b) in self.wrote.iter_mut().zip(o.wrote) {
+            a.extend(b);
+        }
+        for (a, b) in self.left.iter_mut().zip(o.left) {
+            a.extend(b);
+        }
+        for (a, b) in self.stacked.iter_mut().zip(o.stacked) {
+            a.extend(b);
+        }
+        for (sit, c) in o.situations.into_iter().zip(o.situation_classes) {
+            if self.classes.insert(c) {
+                self.situations.push(sit);
+                self.situation_classes.push(c);
+            }
+        }
+        if let (Some(e), Some(more)) = (self.every.as_mut(), o.every) {
+            e.extend(more);
+        }
+        self.exits.extend(o.exits);
+        self.kinds.extend(o.kinds);
+        Some(())
     }
 
     /// Unit `u`'s next node from `node`, its links holding `links`, per link whether a run read
@@ -790,6 +851,18 @@ impl<'a> Runner<'a> {
             let how = format!("a run of segment {s} ends {exit:?}, not at {:?}", spec.end);
             return Err(refuse("segments", how));
         }
+        let next = &p.segs[(s + 1) % p.segs.len()];
+        let bytes = next
+            .stack
+            .iter()
+            .map(|&(a, _)| self.ram.0[a as usize])
+            .collect();
+        self.stacked[s].insert(bytes);
+        self.left[s].insert(regs(cpu));
+        // A run's accesses, edges, cycles and what it reads and writes are its class's.
+        if !self.kinds.insert((s, self.w.class.0)) {
+            return Ok(());
+        }
         match (exit, self.w.prev) {
             (Exit::Cut(pc), Some(last)) => {
                 self.edges.insert((last as u64) << 16 | pc as u64);
@@ -829,14 +902,6 @@ impl<'a> Runner<'a> {
             }
             self.wrote[s].insert(loc);
         }
-        self.left[s].insert(regs(cpu));
-        let next = &p.segs[(s + 1) % p.segs.len()];
-        let bytes = next
-            .stack
-            .iter()
-            .map(|&(a, _)| self.ram.0[a as usize])
-            .collect();
-        self.stacked[s].insert(bytes);
         self.accesses.extend(self.w.accesses.iter().copied());
         self.edges.extend(self.w.edges.iter().copied());
         Ok(())
@@ -909,6 +974,47 @@ struct Done {
     quiet: FxMap<u64, u64>,
     /// The last call asked for and its state, to go on from.
     last: Cell<(u64, u64)>,
+    /// Per column of its nodes, the values it holds over them.
+    values: Vec<Vec<u8>>,
+    /// For a closed unit, the columns that step alike whatever its links hold, followed.
+    proj: Option<Proj>,
+    /// For a followed unit, its node at each call up to `mu + lam`, once asked for by phase.
+    by_phase: OnceCell<Vec<u32>>,
+}
+
+/// The columns of a closed unit's nodes whose next values are a function of their own and of
+/// the folded phase in every situation run: an orbit of their own, from call 0.
+struct Proj {
+    cols: Vec<usize>,
+    mu: u64,
+    lam: u64,
+    /// Their values at each call up to `mu + lam`, `cols.len()` a call.
+    seq: Vec<u8>,
+}
+
+/// Per column of `nodes`, the distinct values it holds over them, ascending.
+fn columns(nodes: &Interned) -> Vec<Vec<u8>> {
+    let mut seen = vec![[false; 256]; nodes.width];
+    for id in 0..nodes.count {
+        for (c, &v) in nodes.get(id).iter().enumerate() {
+            seen[c][v as usize] = true;
+        }
+    }
+    seen.iter()
+        .map(|b| (0..=255u8).filter(|&v| b[v as usize]).collect())
+        .collect()
+}
+
+/// Per export column `at` (its stored flag) of `nodes`, the values left where it is stored.
+fn stored_values(nodes: &Interned, at: usize) -> Vec<u8> {
+    let mut seen = [false; 256];
+    for id in 0..nodes.count {
+        let n = nodes.get(id);
+        if n[at] != 0 {
+            seen[n[at + 1] as usize] = true;
+        }
+    }
+    (0..=255u8).filter(|&v| seen[v as usize]).collect()
 }
 
 impl Done {
@@ -930,7 +1036,35 @@ impl Done {
     }
 
     fn cell(&self, t: u64, col: usize) -> u8 {
-        self.nodes.get(self.state_at(t) as u32)[col]
+        match &self.proj {
+            Some(p) if self.f.closed => {
+                let i = p
+                    .cols
+                    .iter()
+                    .position(|&c| c == col)
+                    .expect("a followed column");
+                p.seq[phase(t, p.mu, p.lam) as usize * p.cols.len() + i]
+            }
+            _ => {
+                let at = self.by_phase.get_or_init(|| {
+                    (0..self.f.mu + self.f.lam)
+                        .map(|t| self.state_at(t) as u32)
+                        .collect()
+                });
+                self.nodes.get(at[phase(t, self.f.mu, self.f.lam) as usize])[col]
+            }
+        }
+    }
+
+    /// `(mu, lam)` of its cells read at `cols`, where they are followed.
+    fn period(&self, cols: &[usize]) -> Option<(u64, u64)> {
+        if !self.f.closed {
+            return Some((self.f.mu, self.f.lam));
+        }
+        let p = self.proj.as_ref()?;
+        cols.iter()
+            .all(|c| p.cols.contains(c))
+            .then_some((p.mu, p.lam))
     }
 }
 
@@ -1005,7 +1139,16 @@ pub fn compose_every(
                 format!("unit {u} reads a unit not before it"),
             ));
         }
+        let t0 = std::time::Instant::now();
         let got = follow(&mut runner, &done, u)?;
+        eprintln!(
+            "DEBUG unit {u} {:?} runs {} steps {} nodes {} closed {}",
+            t0.elapsed(),
+            got.f.runs,
+            got.f.steps,
+            got.f.nodes,
+            got.f.closed
+        );
         done.push(got);
     }
     runner.handed()?;
@@ -1014,23 +1157,43 @@ pub fn compose_every(
         let how = format!("the segments' longest runs take {total} cycles together");
         return Err(refuse("cycles", how));
     }
-    let lam = done.iter().fold(1, |l, d| lcm(l, d.f.lam));
+    let closed = done.iter().any(|d| d.f.closed);
+    let followed = || done.iter().enumerate().filter(|(_, d)| !d.f.closed);
+    let lam = if closed {
+        0
+    } else {
+        followed().fold(1, |l, (_, d)| lcm(l, d.f.lam))
+    };
     let plain = |d: &Done, u: usize, t: u64| {
         let n = prog.units[u].cells.len();
         d.nodes.get(d.state_at(t) as u32)[..n].to_vec()
     };
     let mut mu = 0;
-    for (u, d) in done.iter().enumerate() {
-        let mut m = d.f.mu;
-        while m > 0 && plain(d, u, m - 1) == plain(d, u, m - 1 + lam) {
-            m -= 1;
+    if !closed {
+        for (u, d) in followed() {
+            let mut m = d.f.mu;
+            while m > 0 && plain(d, u, m - 1) == plain(d, u, m - 1 + lam) {
+                m -= 1;
+            }
+            mu = mu.max(m);
         }
-        mu = mu.max(m);
     }
     let probed = done
         .iter()
         .enumerate()
-        .map(|(u, d)| probes.iter().flat_map(|&t| plain(d, u, t)).collect())
+        .map(|(u, d)| {
+            if d.f.closed {
+                let n = prog.units[u].cells.len();
+                let mut every: Vec<Vec<u8>> = (0..d.nodes.count)
+                    .map(|id| d.nodes.get(id)[..n].to_vec())
+                    .collect();
+                every.sort_unstable();
+                every.dedup();
+                every.concat()
+            } else {
+                probes.iter().flat_map(|&t| plain(d, u, t)).collect()
+            }
+        })
         .collect();
     let sorted = |s: FxSet<u64>| {
         let mut v: Vec<u64> = s.into_iter().collect();
@@ -1079,10 +1242,23 @@ struct Tables<'d> {
 impl Tables<'_> {
     /// Each link's value at call `t` from state node `node`.
     fn link_values(&self, units: &[UnitSpec], node: &[u8], t: u64) -> Vec<u8> {
+        self.values_of(units, node, t, false)
+    }
+
+    /// Each folded link's value at call `t` from state node `node`, 0 for the others.
+    fn folded_values(&self, units: &[UnitSpec], node: &[u8], t: u64) -> Vec<u8> {
+        self.values_of(units, node, t, true)
+    }
+
+    fn values_of(&self, units: &[UnitSpec], node: &[u8], t: u64, folded: bool) -> Vec<u8> {
         units[self.u]
             .links
             .iter()
-            .map(|l| {
+            .enumerate()
+            .map(|(k, l)| {
+                if folded && !self.is_folded[k] {
+                    return 0;
+                }
                 let mut v = match l.unit {
                     Some(w) => self.done[w].cell(t + l.next as u64, l.col),
                     None => node[l.col],
@@ -1096,6 +1272,29 @@ impl Tables<'_> {
                 v & l.mask
             })
             .collect()
+    }
+
+    /// The values link `k` may hold from node `node`, ascending: those its cell takes over
+    /// the source unit's nodes (`node`'s own for its own cell) and those the units that may
+    /// store it before the read leave, each under the link's mask.
+    fn link_set(&self, units: &[UnitSpec], k: usize, node: &[u8]) -> Vec<u8> {
+        let l = &units[self.u].links[k];
+        let mut seen = [false; 256];
+        match l.unit {
+            Some(w) => {
+                for &v in &self.done[w].values[l.col] {
+                    seen[(v & l.mask) as usize] = true;
+                }
+            }
+            None => seen[(node[l.col] & l.mask) as usize] = true,
+        }
+        for &(w, e) in &l.over {
+            let at = units[w].cells.len() + 2 * e;
+            for v in stored_values(&self.done[w].nodes, at) {
+                seen[(v & l.mask) as usize] = true;
+            }
+        }
+        (0..=255u8).filter(|&v| seen[v as usize]).collect()
     }
 
     /// The state after `s` at call `t`, and whether its situation read an unfolded link;
@@ -1165,55 +1364,213 @@ impl Tables<'_> {
     }
 }
 
-fn follow(runner: &mut Runner, done: &[Done], u: usize) -> Result<Done, Refusal> {
-    let prog = runner.prog;
+/// The combinations of masked values unit `u`'s links read of unit `w`'s node may take: what
+/// keying them on value classes would split a situation into, against `w`'s period folded.
+fn classes(units: &[UnitSpec], done: &[Done], u: usize, w: usize) -> u64 {
+    let mut n: u64 = 1;
+    for l in &units[u].links {
+        let mut seen = [false; 256];
+        if l.unit == Some(w) {
+            for &v in &done[w].values[l.col] {
+                seen[(v & l.mask) as usize] = true;
+            }
+        }
+        for &(o, e) in &l.over {
+            if o == w {
+                let at = units[w].cells.len() + 2 * e;
+                for v in stored_values(&done[w].nodes, at) {
+                    seen[(v & l.mask) as usize] = true;
+                }
+            }
+        }
+        let k = seen.iter().filter(|&&b| b).count() as u64;
+        n = n.saturating_mul(k.max(1));
+    }
+    n
+}
+
+/// The units a link's value may come from: those that may store it first, and its owner.
+fn sources(l: &Link) -> Vec<usize> {
+    let mut v: Vec<usize> = l.over.iter().map(|&(w, _)| w).collect();
+    v.extend(l.unit);
+    v
+}
+
+/// The state tables of unit `u` with the upstream units `folded` (each with the orbit it is
+/// followed by) folded into its state.
+fn tables<'d>(
+    prog: &Program,
+    done: &'d [Done],
+    u: usize,
+    folded: &[(usize, (u64, u64))],
+) -> Tables<'d> {
     let unit = &prog.units[u];
-    let sources = |l: &Link| {
-        let mut v: Vec<usize> = l.over.iter().map(|&(w, _)| w).collect();
-        v.extend(l.unit);
-        v
-    };
-    let mut ups: Vec<usize> = unit.links.iter().flat_map(sources).collect();
-    ups.sort_unstable();
-    ups.dedup();
-    let len = |w: usize| done[w].f.mu + done[w].f.lam;
-    let longest = ups.iter().map(|&w| len(w)).max().unwrap_or(0);
-    let folded: Vec<usize> = ups
-        .iter()
-        .copied()
-        .filter(|&w| len(w).saturating_mul(len(w)) <= longest)
-        .collect();
-    let orbit = |ws: &mut dyn Iterator<Item = usize>| {
-        ws.fold((0u64, 1u64), |(m, l), w| {
-            (m.max(done[w].f.mu), lcm(l, done[w].f.lam))
-        })
-    };
-    let fold = orbit(&mut folded.iter().copied());
-    let (um, ul) = orbit(&mut ups.iter().copied().filter(|w| !folded.contains(w)));
-    let mut start: Vec<u8> = unit
-        .cells
-        .iter()
-        .map(|&(c, m)| prog.ram[c as usize] & m)
-        .collect();
-    start.resize(unit.width(), 0);
-    let mut tab = Tables {
+    let fold = folded.iter().fold((0u64, 1u64), |(m, l), &(_, (mu, lam))| {
+        (m.max(mu), lcm(l, lam))
+    });
+    Tables {
         u,
         done,
         is_folded: unit
             .links
             .iter()
-            .map(|l| sources(l).iter().all(|w| folded.contains(w)))
+            .map(|l| {
+                sources(l)
+                    .iter()
+                    .all(|w| folded.iter().any(|&(f, _)| f == *w))
+            })
             .collect(),
         fold,
         nodes: Interned::new(unit.width()),
         table: FxMap::default(),
         reads: FxMap::default(),
         versions: 0,
+    }
+}
+
+/// Of `choices` (sets of upstream units to fold into unit `u`'s state, the rest keyed on
+/// their links' values), the first to close when all are closed a state at a time together,
+/// with its closure and what its runs touched: folding a unit is exact where it costs no
+/// more than its links' values.
+fn race<'a, 'd>(
+    runner: &Runner<'a>,
+    done: &'d [Done],
+    u: usize,
+    start: &[u8],
+    choices: &[Vec<(usize, (u64, u64))>],
+) -> Result<(usize, Closing<'d>, Runner<'a>), Refusal> {
+    let prog = runner.prog;
+    let mut live: Vec<Option<(Closing, Runner)>> = choices
+        .iter()
+        .map(|c| {
+            let f = Followed::default();
+            let closing = Closing::new(tables(prog, done, u, c), f, start.to_vec());
+            Some((closing, runner.fresh()))
+        })
+        .collect();
+    let mut last = None;
+    loop {
+        let mut any = false;
+        // The choice that has run the fewest situations steps next.
+        let next = live
+            .iter()
+            .enumerate()
+            .filter_map(|(k, slot)| slot.as_ref().map(|(c, _)| (c.f.runs, k)))
+            .min();
+        if let Some((_, k)) = next {
+            let slot = &mut live[k];
+            let (c, r) = slot.as_mut().expect("a live choice");
+            any = true;
+            match c.advance(r) {
+                Ok(true) => {
+                    eprintln!("DEBUG race {k} of {} wins", choices.len());
+                    let (c, r) = slot.take().expect("a live choice");
+                    return Ok((k, c, r));
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    last = Some(e);
+                    *slot = None;
+                }
+            }
+        }
+        if !any {
+            let how = format!("unit {u} closes no way");
+            return Err(last.unwrap_or_else(|| refuse("repeat", how)));
+        }
+    }
+}
+
+/// Unit `u` followed or closed, with the values of each column of its nodes.
+fn follow(runner: &mut Runner, done: &[Done], u: usize) -> Result<Done, Refusal> {
+    let mut got = follow_unit(runner, done, u)?;
+    got.f.nodes = got.nodes.count as u64;
+    got.values = columns(&got.nodes);
+    Ok(got)
+}
+
+fn follow_unit(runner: &mut Runner, done: &[Done], u: usize) -> Result<Done, Refusal> {
+    let prog = runner.prog;
+    let unit = &prog.units[u];
+    let mut ups: Vec<usize> = unit.links.iter().flat_map(sources).collect();
+    ups.sort_unstable();
+    ups.dedup();
+    // An upstream unit is exact where every cell read of it is followed.
+    let exact: Vec<(usize, (u64, u64))> = ups
+        .iter()
+        .filter_map(|&w| {
+            let over = unit
+                .links
+                .iter()
+                .any(|l| l.over.iter().any(|&(o, _)| o == w));
+            if over && done[w].f.closed {
+                return None;
+            }
+            let cols: Vec<usize> = unit
+                .links
+                .iter()
+                .filter(|l| l.unit == Some(w))
+                .map(|l| l.col)
+                .collect();
+            done[w].period(&cols).map(|p| (w, p))
+        })
+        .collect();
+    let len = |p: (u64, u64)| p.0 + p.1;
+    let longest = exact.iter().map(|&(_, p)| len(p)).max().unwrap_or(0);
+    let (mut sure, mut open) = (Vec::new(), Vec::new());
+    for &(w, p) in &exact {
+        if len(p).saturating_mul(len(p)) <= longest || p.1 <= classes(prog.units, done, u, w) {
+            sure.push((w, p));
+        } else {
+            open.push((w, p));
+        }
+    }
+    let mut start: Vec<u8> = unit
+        .cells
+        .iter()
+        .map(|&(c, m)| prog.ram[c as usize] & m)
+        .collect();
+    start.resize(unit.width(), 0);
+    let folds = |mask: usize| {
+        let mut v = sure.clone();
+        v.extend(
+            (0..open.len())
+                .filter(|i| mask >> i & 1 != 0)
+                .map(|i| open[i]),
+        );
+        v
     };
+    let mut chosen = sure.clone();
+    if let Some(given) = prog.folds {
+        let mine = given.get(u).cloned().unwrap_or_default();
+        if let Some(w) = mine.iter().find(|w| !exact.iter().any(|(e, _)| e == *w)) {
+            let how = format!("unit {u} cannot fold unit {w}: a cell read of it is not followed");
+            return Err(refuse("folds", how));
+        }
+        chosen = exact
+            .iter()
+            .copied()
+            .filter(|(w, _)| mine.contains(w))
+            .collect();
+    } else if !open.is_empty() {
+        let choices: Vec<_> = (0..1usize << open.len()).map(folds).collect();
+        let (k, closing, ran) = race(runner, done, u, &start, &choices)?;
+        chosen = choices[k].clone();
+        if closing.tab.is_folded.iter().any(|&b| !b) && runner.absorb(ran).is_some() {
+            let mut got = closing.finish(prog);
+            got.f.folded = chosen.iter().map(|&(w, _)| w).collect();
+            return Ok(got);
+        }
+    }
+    let mut tab = tables(prog, done, u, &chosen);
     let mut f = Followed {
-        folded,
+        folded: chosen.iter().map(|&(w, _)| w).collect(),
         ..Followed::default()
     };
+    if tab.is_folded.iter().any(|&b| !b) {
+        return close(runner, tab, f, start);
+    }
+    let (um, ul) = (0u64, 1u64);
     let mut quiet: FxMap<u64, u64> = FxMap::default();
     let mut jump: FxMap<u64, (u64, u64)> = FxMap::default();
     let mut anchors: Vec<(u64, u64)> = Vec::new();
@@ -1251,6 +1608,9 @@ fn follow(runner: &mut Runner, done: &[Done], u: usize) -> Result<Done, Refusal>
                             anchors,
                             quiet,
                             last: Cell::new((u64::MAX, 0)),
+                            values: Vec::new(),
+                            proj: None,
+                            by_phase: OnceCell::new(),
                         });
                     }
                     let tt = t + path.len() as u64;
@@ -1300,6 +1660,9 @@ fn follow(runner: &mut Runner, done: &[Done], u: usize) -> Result<Done, Refusal>
                 anchors,
                 quiet,
                 last: Cell::new((u64::MAX, 0)),
+                values: Vec::new(),
+                proj: None,
+                by_phase: OnceCell::new(),
             };
             // The least preperiod: the first call whose state the period repeats.
             let (mut lo, mut hi) = (um.min(t0), t0);
@@ -1326,6 +1689,194 @@ fn follow(runner: &mut Runner, done: &[Done], u: usize) -> Result<Done, Refusal>
         if t > prog.chain {
             return too_long();
         }
+    }
+}
+
+/// Unit `tab.u` closed from node `start`: every state reachable with each unfolded link
+/// holding any value of its set, each situation run once.
+fn close(runner: &mut Runner, tab: Tables, f: Followed, start: Vec<u8>) -> Result<Done, Refusal> {
+    let mut c = Closing::new(tab, f, start);
+    while !c.advance(runner)? {}
+    Ok(c.finish(runner.prog))
+}
+
+/// A closure in progress: the states reached and those still to step.
+struct Closing<'d> {
+    tab: Tables<'d>,
+    f: Followed,
+    unfolded: Vec<usize>,
+    start: u64,
+    seen: FxSet<u64>,
+    todo: Vec<u64>,
+    /// `(state, next)` of every situation run.
+    steps: Vec<(u64, u64)>,
+}
+
+impl<'d> Closing<'d> {
+    fn new(mut tab: Tables<'d>, f: Followed, start: Vec<u8>) -> Self {
+        let unfolded = (0..tab.is_folded.len())
+            .filter(|&k| !tab.is_folded[k])
+            .collect();
+        let first = state(tab.nodes.id(&start), 0);
+        let mut seen = FxSet::default();
+        seen.insert(first);
+        Closing {
+            tab,
+            f,
+            unfolded,
+            start: first,
+            seen,
+            todo: vec![first],
+            steps: Vec::new(),
+        }
+    }
+
+    /// Step one state reached; whether every state is.
+    fn advance(&mut self, runner: &mut Runner) -> Result<bool, Refusal> {
+        let Some(s) = self.todo.pop() else {
+            return Ok(true);
+        };
+        let prog = runner.prog;
+        let units = prog.units;
+        let (u, tab, unfolded) = (self.tab.u, &mut self.tab, &self.unfolded);
+        self.f.steps += 1;
+        let (node, ph) = (s as u32, s >> 32);
+        let here = tab.nodes.get(node).to_vec();
+        let after = phase(ph + 1, tab.fold.0, tab.fold.1);
+        let mut base = tab.folded_values(units, &here, ph);
+        let sets: Vec<Vec<u8>> = unfolded
+            .iter()
+            .map(|&k| {
+                let v = tab.link_set(units, k, &here);
+                if v.is_empty() {
+                    vec![0]
+                } else {
+                    v
+                }
+            })
+            .collect();
+        for (i, &k) in unfolded.iter().enumerate() {
+            base[k] = sets[i][0];
+        }
+        let mut reads: Vec<usize> = Vec::new();
+        let mut tried: FxSet<Vec<u8>> = FxSet::default();
+        'grown: loop {
+            let mut at = vec![0usize; reads.len()];
+            loop {
+                let mut links = base.clone();
+                for (j, &i) in reads.iter().enumerate() {
+                    links[unfolded[i]] = sets[i][at[j]];
+                }
+                if tried.insert(links.clone()) {
+                    let (out, read, class) = runner.step(u, &here, &links, None)?;
+                    runner.ran(class, (u, here.clone(), links), &out);
+                    self.f.runs += 1;
+                    if self.f.runs > prog.chain {
+                        let how = format!("unit {u} has more than {} situations", prog.chain);
+                        return Err(refuse("repeat", how));
+                    }
+                    let next = state(tab.nodes.id(&out), after);
+                    self.steps.push((s, next));
+                    if self.seen.insert(next) {
+                        self.todo.push(next);
+                    }
+                    let more: Vec<usize> = (0..unfolded.len())
+                        .filter(|&i| read[unfolded[i]] && !reads.contains(&i))
+                        .collect();
+                    if !more.is_empty() {
+                        reads.extend(more);
+                        continue 'grown;
+                    }
+                }
+                let mut j = 0;
+                while j < at.len() {
+                    at[j] += 1;
+                    if at[j] < sets[reads[j]].len() {
+                        break;
+                    }
+                    at[j] = 0;
+                    j += 1;
+                }
+                if j == at.len() {
+                    break 'grown;
+                }
+            }
+        }
+        Ok(self.todo.is_empty())
+    }
+
+    fn finish(mut self, prog: &Program) -> Done {
+        self.f.closed = true;
+        let width = prog.units[self.tab.u].cells.len();
+        let proj = project(&self.tab, &self.steps, self.start, width);
+        Done {
+            f: self.f,
+            nodes: self.tab.nodes,
+            anchors: Vec::new(),
+            quiet: FxMap::default(),
+            last: Cell::new((u64::MAX, 0)),
+            values: Vec::new(),
+            proj,
+            by_phase: OnceCell::new(),
+        }
+    }
+}
+
+/// The most columns of the first `width` of a closure's nodes whose next values are, in every
+/// one of `steps`, a function of their own values and the folded phase, followed from `start`.
+fn project(tab: &Tables, steps: &[(u64, u64)], start: u64, width: usize) -> Option<Proj> {
+    let mut cols: Vec<usize> = (0..width).collect();
+    let pick = |cols: &[usize], s: u64| -> Vec<u8> {
+        let n = tab.nodes.get(s as u32);
+        cols.iter().map(|&c| n[c]).collect()
+    };
+    let map = loop {
+        if cols.is_empty() {
+            return None;
+        }
+        let mut map: FxMap<(Vec<u8>, u64), Vec<u8>> = FxMap::default();
+        let mut differ = vec![false; cols.len()];
+        for &(s, n) in steps {
+            let (key, next) = ((pick(&cols, s), s >> 32), pick(&cols, n));
+            match map.get(&key) {
+                Some(had) => {
+                    for (i, d) in differ.iter_mut().enumerate() {
+                        *d |= had[i] != next[i];
+                    }
+                }
+                None => {
+                    map.insert(key, next);
+                }
+            }
+        }
+        if !differ.iter().any(|&d| d) {
+            break map;
+        }
+        cols = cols
+            .iter()
+            .zip(&differ)
+            .filter(|(_, &d)| !d)
+            .map(|(&c, _)| c)
+            .collect();
+    };
+    let mut seq: Vec<u8> = Vec::new();
+    let mut at: FxMap<(Vec<u8>, u64), u64> = FxMap::default();
+    let (mut p, mut ph, mut t) = (pick(&cols, start), start >> 32, 0u64);
+    loop {
+        if let Some(&i) = at.get(&(p.clone(), ph)) {
+            return Some(Proj {
+                cols,
+                mu: i,
+                lam: t - i,
+                seq,
+            });
+        }
+        at.insert((p.clone(), ph), t);
+        seq.extend_from_slice(&p);
+        let next = map.get(&(p, ph))?.clone();
+        p = next;
+        ph = phase(ph + 1, tab.fold.0, tab.fold.1);
+        t += 1;
     }
 }
 
@@ -1469,6 +2020,7 @@ mod tests {
             writable: &w,
             volatile: &AddrSet::default(),
             chain: 1 << 20,
+            folds: None,
         };
         compose(&prog, &[0, 1, 7], None)
     }

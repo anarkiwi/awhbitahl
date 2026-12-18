@@ -51,14 +51,36 @@ as the unit's segments alone on a template of the memory with an undo log; every
 that meets it is a lookup. A run is refused where it ends anywhere but its cut or the return,
 reads a volatile address before writing it, or stores outside the writable memory.
 
-A unit is followed through the phases of the units it reads. Upstream units of short orbit are
-folded into its state; reads of the others are events. Between events the unit steps through
-situations that read no unfolded link, and each such stretch is followed once and jumped over
-after. Its orbit is the first repeat of its state at an event with the phase of its unfolded
-upstream units; the least preperiod is found by bisection. The joint orbit is the largest
-preperiod and the least common multiple of the periods, made least over the owned cells.
+An upstream unit is *exact* for a unit that reads it where every cell read of it is followed:
+the unit is followed, or it is closed and the cells read are among its projection (below).
+Exact upstream units of short orbit beside the others read, or whose period is no more than
+the combinations of masked values the links read of them, are folded into the unit's state.
+For each other exact upstream unit, folding it and keying its links on their values are both
+sound; every combination of these choices is closed a situation at a time together, the one
+that has run the fewest situations stepping next, and the first to close is kept. The kept
+folds are recorded, and a composition replayed from its record takes them as given.
 
-The segments' longest runs together must stay within the cycle limit.
+A unit whose links all come from folded units is followed. Between events it steps through
+situations that read no unfolded link, and each such stretch is followed once and jumped over
+after. Its orbit is the first repeat of its state; the least preperiod is found by bisection.
+
+A unit with any other link is closed. Such a link is keyed on the read-value classes of its
+cell: the values, under the link's mask, that the cell takes over the source unit's nodes (and
+those the units that may store it first leave), never the source unit's phase. From the unit's
+start, every state reachable with each such link holding any of its values is stepped, and
+each situation is run once: at a state, the situation is run with the links read so far at
+every combination of their values, and a run that reads another link widens them. The
+situations of a closed unit are its claim; its orbit is recorded as `(0, 0)` and the joint
+period as 0. The joint period is never needed for the proof: every call's node of the unit is
+one the closure reaches, since each call's link values are among those it steps with.
+
+A closed unit's *projection* is the most columns of its node whose next values are, in every
+situation run, a function of their own values and the folded phase. They have an orbit of
+their own, followed from the start, and a later unit that reads only them may fold it.
+
+The joint orbit, where no unit is closed, is the largest preperiod and the least common
+multiple of the periods, made least over the owned cells. The segments' longest runs together
+must stay within the cycle limit.
 
 ## The certificate and its check
 
@@ -68,15 +90,17 @@ joint one, and every access and edge the runs make. `verify` composes again from
 layout and checks that:
 
 - every run ends where its segment ends and holds to the run rules above;
-- the units' orbits and the joint orbit are those recorded;
+- the units' orbits (and, for a closed unit, its situations) and the joint orbit are those
+  recorded;
 - the accesses and edges are those recorded;
 - the taint of the runs gives exactly the recorded masks and, laid out again, the recorded
   units;
 - every situation run, run again alone on a memory whose writable and stack bytes outside the
   units' cells, exports, links and segment stack bytes are changed, steps to the node it
   stepped to through the same class of run (`verify_transitions`);
-- at `SAMPLES` calls spread over the first `PREFIX` calls of the orbit, the units' cells of the
-  calls run whole are the composed nodes;
+- at `SAMPLES` calls spread over the first `PREFIX` calls of the orbit, a followed unit's cells
+  of the calls run whole are the composed nodes, and at every call of the first `PREFIX`, a
+  closed unit's cells are among the nodes its closure reaches;
 - the first `PREFIX` calls, run whole, make no access and take no edge the claim lacks, and
   each returns.
 
@@ -107,8 +131,9 @@ it before storing it.
 ## Reference cases
 
 - commando: the header and the three voices are each a unit of their own.
-- commando `skydive_vibrato_pwl`: the header, then voice 2, voice 1 reading voice 2's note
-  through a frequency-table overrun and the header, and voice 0 reading voices 2 and 1 and
-  the header.
+- commando `skydive_vibrato_pwl`: the header (followed), then voice 2 (followed, the header
+  folded), voice 1 reading voice 2's note through a frequency-table overrun (closed over its
+  value classes, the header folded), and voice 0 reading voice 2's note the same way and
+  voice 1's (closed, the header and voice 1's projection, its sequencer, folded).
 - emomyst `tempo_fx`: certified by its cover point at preperiod 517,759, period 151,768.
 - ghouls song 20: no PC cuts its calls alike; its cover point certifies it.

@@ -73,7 +73,7 @@ impl Drop for Entered {
     }
 }
 
-/// An address as Python gives it, wrapped mod 64 KiB.
+/// An address as Python gives it, wrapped to the address space.
 fn index(addr: i64) -> u16 {
     (addr & 0xFFFF) as u16
 }
@@ -105,7 +105,7 @@ fn addrs(it: &Bound<'_, PyAny>) -> PyResult<Vec<u16>> {
         .collect()
 }
 
-/// Half-open spans of a contiguous `range` (wrapped mod 64 KiB like [`index`]),
+/// Half-open spans of a contiguous `range` (wrapped to the address space like [`index`]),
 /// or None for a stepped one.
 fn range_spans(r: &Bound<'_, PyRange>) -> PyResult<Option<Vec<(u32, u32)>>> {
     let (lo, hi) = (r.start()?, r.stop()?);
@@ -400,10 +400,10 @@ impl Core {
     }
 
     /// `calls` calls of `pc` with `acc`, each as `run_to_rts` whatever ends it, and each
-    /// fetch by an executed instruction of a cell of `mask` (64 KiB of 0/1) as an opcode or
+    /// fetch by an executed instruction of a cell of `mask` (0/1 per address) as an opcode or
     /// operand byte: `(stop, addr, value, operand, held)`, little-endian uint16 addresses, the
     /// values held then, whether each formed an address or transfer (`addressing` per opcode,
-    /// operand bytes counted by `length`), call by call opcodes first; `held` 64 KiB of the
+    /// operand bytes counted by `length`), call by call opcodes first; `held` one byte per address of the
     /// cells' values left by their writes, the bytes it was given otherwise.
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn fetch_calls<'py>(
@@ -492,7 +492,7 @@ impl Core {
 
     /// `calls` calls of `pc` with `acc`, each as `run_to_rts` whatever ends it, each data
     /// access placed in its instruction by the per-opcode `accesses`, `indexes`, `wrap`
-    /// (uint16 per opcode) and `points_x`, opcodes read from the 64 KiB `code`: `(stop, keys,
+    /// (uint16 per opcode) and `points_x`, opcodes read from the whole-address-space `code`: `(stop, keys,
     /// pairs, open)`, ascending distinct little-endian uint64 slot keys `pc << 36 | store << 35
     /// | i << 32 | addr` and pair keys (the address replaced by `base << 16 | index`), and
     /// the PCs whose runs of accesses no fixed count splits, ascending. With `pairs_only` no
@@ -1594,7 +1594,7 @@ impl PyCancel {
 }
 
 /// The observers of one pass over calls (`awhbitahl_core::Valued`): the fetches of the cells
-/// of the 64 KiB `mask` from the 64 KiB `held`, read by `length` and `addressing` as
+/// of the whole-address-space `mask` from the whole-address-space `held`, read by `length` and `addressing` as
 /// `Core.fetch_calls` reads them, and with `pairs` the pairs placed as `Core.slot_calls`
 /// places them.
 #[pyclass(module = "awhbitahl._native", name = "Valued")]
@@ -1644,8 +1644,8 @@ impl PyValued {
         self.0.calls
     }
 
-    /// Note too, from the next call on, every value the bytes of the 64 KiB `mask` hold,
-    /// starting from those of the 64 KiB `start` (as a `Stored` in the same pass).
+    /// Note too, from the next call on, every value the bytes of the whole-address-space `mask` hold,
+    /// starting from those of the whole-address-space `start` (as a `Stored` in the same pass).
     fn store(&mut self, mask: &Bound<'_, PyAny>, start: &Bound<'_, PyAny>) -> PyResult<()> {
         self.0.stored = Some(PyStored::new(mask, start)?.0);
         Ok(())
@@ -2069,6 +2069,7 @@ fn verify_transitions<'py>(
                 writable: &writable,
                 volatile: &volatile,
                 chain: 0,
+                folds: None,
             },
             &every,
         )
@@ -2085,8 +2086,9 @@ fn verify_transitions<'py>(
 /// cell, mask, unit or None for its own, column, next, [(unit, export)])], [(cell, mask)]
 /// exports)``): a dict of ``failed``, ``detail`` and ``at`` where a
 /// run or the composition is refused, else of ``units`` (per unit ``(mu, lam, runs, steps,
-/// jumped, folded)``), ``mu`` and ``lam`` of all their cells together, ``probed`` per unit its
-/// cells at each call of ``probes``,
+/// jumped, folded, closed, nodes)``), ``mu`` and ``lam`` of all their cells together (``lam``
+/// 0 where a unit is closed), ``probed`` per unit its cells at each call of ``probes`` (for a
+/// closed unit every node it reaches, ascending),
 /// ``accesses`` and ``edges`` (uint64 keys), ``cycles`` and ``live`` per segment, ``feed``
 /// and ``wrote`` per segment, and ``situations`` ``[(unit, node, links)]``. With ``tables``
 /// (``length``, ``addressing``, then the slot tables of ``MPU.slot_calls``) also ``noted``:
@@ -2094,9 +2096,10 @@ fn verify_transitions<'py>(
 /// (instruction bytes) and ``stored`` (writable bytes), each ``(addresses, 32-byte value
 /// bitsets)``, ``kind`` per byte fetched (bit 1 where other than as an operand), and
 /// ``early`` (bytes a run loads before storing). With ``every``, ``every`` holds each situation
-/// run as ``(class, unit, node, links, next node)``.
+/// run as ``(class, unit, node, links, next node)``. ``folds``, per unit the upstream units
+/// to fold into its state, replaces the choice of them (as ``units``' ``folded`` gives it).
 #[pyfunction]
-#[pyo3(signature = (ram, regs, pc, acc, max_cycles, cuts, segs, units, writable, volatile, chain, probes=Vec::new(), tables=None, every=false))]
+#[pyo3(signature = (ram, regs, pc, acc, max_cycles, cuts, segs, units, writable, volatile, chain, probes=Vec::new(), tables=None, every=false, folds=None))]
 #[allow(clippy::too_many_arguments)]
 fn compose_units<'py>(
     py: Python<'py>,
@@ -2114,6 +2117,7 @@ fn compose_units<'py>(
     probes: Vec<u64>,
     tables: Option<Vec<Bound<'py, PyAny>>>,
     every: bool,
+    folds: Option<Vec<Vec<usize>>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     use awhbitahl_core::compose::{compose_every, Noted, Program};
     let ram: &[u8; 0x10000] = ram
@@ -2157,6 +2161,7 @@ fn compose_units<'py>(
                 writable: &writable,
                 volatile: &volatile,
                 chain,
+                folds: folds.as_deref(),
             },
             &probes,
             noted,
@@ -2172,7 +2177,18 @@ fn compose_units<'py>(
     let units: Vec<_> = c
         .units
         .iter()
-        .map(|f| (f.mu, f.lam, f.runs, f.steps, f.jumped, f.folded.clone()))
+        .map(|f| {
+            (
+                f.mu,
+                f.lam,
+                f.runs,
+                f.steps,
+                f.jumped,
+                f.folded.clone(),
+                f.closed,
+                f.nodes,
+            )
+        })
         .collect();
     out.set_item("units", units)?;
     out.set_item("mu", c.mu)?;
@@ -2302,6 +2318,7 @@ fn learn_units<'py>(
             writable: &writable,
             volatile: &volatile,
             chain: 0,
+            folds: None,
         };
         match &situations {
             Some(sits) => learn_situations(&prog, sits, &control),

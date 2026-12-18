@@ -19,6 +19,7 @@ __all__ = [
     "Unproven",
     "certify",
     "certify_call",
+    "composed",
 ]
 
 #: What a certified fact rests on, beside the check itself.
@@ -57,7 +58,7 @@ def certify(states, pc, volatile, limit=LIMIT):
         own[state] = mine
         edges.update(cert.edges)
         got[state] = valued(state, pc, cert, mine, volatile, limit)
-        record = {"calls": cert.calls, "feed": len(cert.feed), "ok": verdict.ok}
+        record = {"calls": cert.calls, "feed": len(cert.feed), "ok": verdict.ok, **_form(cert)}
         certs[state] = {**record, "assumed": list(verdict.assumed), **got[state].record()}
     executed = {pc} | {a for a, _ in edges} | {b for _, b in edges}
     per = tuple(own[s] for s in states)
@@ -87,6 +88,23 @@ def certify(states, pc, volatile, limit=LIMIT):
         scratch=_scratch(each, per),
         fetches=_joined_values(each, states, "fetches"),
     )
+
+
+def composed(state, pc, volatile):
+    """The :class:`~awhbitahl.certificate.Composed` of entry ``pc`` from ``state`` as
+    :func:`certify` takes the composed route, ``volatile`` as it takes them."""
+    return V.by_composition(state, pc, max_cycles=MAX_CYCLES, exclude=_exclude(volatile))
+
+
+def _form(cert):
+    """What a certificate record says of the form that certified it: ``form``, and for a
+    composed one ``situations``, per unit ``(situations, nodes)``, and ``closed``, whether
+    some unit is closed over its links' values (synth then takes its situations from the
+    units, ``docs/synth.md``)."""
+    form = type(cert).__name__.lower()
+    if isinstance(cert, V.Composed):
+        return {"form": form, "situations": list(cert.situations), "closed": cert.closed}
+    return {"form": form}
 
 
 def _certified(state, pc, volatile, limit):
