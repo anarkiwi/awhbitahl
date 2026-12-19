@@ -40,8 +40,10 @@ itself stores and reads.
 A byte play's own code stores is play state, not song data, even where only a synthetic run
 reaches that store: no certified call stores it, so it holds the states' value. `synth` finds
 these bytes as a fixed point. It synthesizes, takes every song-data byte a store of an
-accepted run names, takes it out of song data (`domain(..., played=)`), and synthesizes again
-until no new byte is found. The set only grows, so this ends.
+accepted run names, and every byte of an object (*Objects and dispatch tables*) it names that
+no certified call stores, takes them out of song data and out of the objects' varied bytes
+(`domain(..., played=)`), and synthesizes again until no new byte is found. The set only
+grows, so this ends.
 
 The unreachability proof and `stored_bits` take as `fixed` only the init-only bytes every state
 holds alike: `fixed` claims a byte invariant. An init-only byte the states disagree on is
@@ -61,8 +63,10 @@ store flag and a 16-bit address per access, paged by class, beside the distinct 
 it executes. A search works on the slices of the classes it reaches, never the whole log.
 
 - A class is a situation of a side where its call makes a data access at an instruction of
-  the side's chain (`need`'s `path`). Where the chain makes none, the classes whose call
-  executes the branch are used.
+  the side's chain (`need`'s `path`) after the chain's last branch or patched transfer (an
+  indirect `JMP`, or a `JMP` or `JSR` whose operand does not name the chain's next
+  instruction) whose way the side does not need. Where the chain makes none there, the
+  classes whose call executes the branch are used.
 - Situations are keyed on the needed bits at the side's value roots. Two are one where each
   value root is the same location (a load root's last address read), last stored in the call
   by the same instruction, or not stored and holding the same bits of `need`'s mask.
@@ -99,6 +103,9 @@ side the side's chain is a copy of (*Copies*):
    where its kind allows the value.
 4. In a relation, each other root over the values of its kind, where the first root's value
    is in the cover they give.
+5. For a single value root, each tainted location set to each cube of its cover where its
+   tainted bits hold the cube's mask: a value the call carries to the root unchanged, such as
+   a table entry play stores to a patched operand before a join ends the chain.
 Each set is bounded by the roots, the cubes and the song set's accesses. Nothing is
 enumerated past these sets.
 
@@ -167,7 +174,9 @@ reach those copies, never other memory:
 - `objects`: the memory objects (collections of addresses), each table's extent and each
   family of copies' bytes. Where play stores a byte of one, a run may store any byte of it,
   load it, and vary it: its bytes play never stores are `stored` bytes over the union of the
-  values its stored bytes hold, and the proof treats them as variable.
+  values its stored bytes hold, and the proof treats them as variable. A byte of one that an
+  accepted run stores and no certified call does is play state (*Fixpoint*, `played`): it
+  holds the states' value, never varied.
 - `tables`: each indexed load's table bytes, `[(pc, addresses)]` (darc-cyty's `cells.tables`,
   its extent at its stride and phase). A run's load there may read any of them that is song
   data, an entry the songs never read included: play never stores it, runs it, nor does init
@@ -258,30 +267,18 @@ wherever a synthetic call reads the byte unbounded.
 `frontier` (the domain, frontier, `stored_bits` and unreachability recomputed per round).
 `tools/synth_report.py` runs `synth` on saved song sets and prints each tune's frontier before
 and after, its outcome counts, its phases, and each side's reason and time.
+`tools/synth_side.py` runs it on one saved song set and prints, for the sides named, each
+round's need, every candidate with its refusal and the ways its call took at the branch, and
+the outcome; `--out` pickles the result for `tools/facts_where.py`.
 
 ## Known open questions
 
-These synth answers are the same as on the routes before planned, and are kept for after
-0.8.0 (asked through gravity-inversion's synth check, every song of each tune):
+These answers of gravity-inversion's synth check (every song of each tune) stay after the
+copy-asymmetry and varied-unproven causes in synth were fixed; neither is a synth defect:
 
-- ghouls, varied-unproven: $6382 (via runs 28 and 29) and $656F; five stores unproven.
-- incoherent, copy-asymmetry: the $0C49 sides are closed while their $0A65 copies are open
-  or unread.
-- emomyst, copy-asymmetry: $136D-$136F against $1B49-$1B54, and the $1951 sides against
-  $1A13-$1A15, which are unreachable.
-
-## Side evidence
-
-Use `synth.explain(result, branch_pc, target_pc)` for one frontier side. The
-record contains its outcome and reason, flag conditions, search counts, and
-each certificate's call scope. The operand records name loads, their byte
-domains and the stores supplying them, including the song states or synthetic
-origin and the loads feeding each store. Store links are possible sources
-across calls. The branch proof is the guard in `why` for unreachable sides.
-An open search reports the situations examined and refusals. A finite
-certificate scope bounds those situations even when a synthetic change can
-close a side beyond that scope.
-
-For a model with external inputs, certification of a fixed input image and
-synthesis with volatile addresses are separate assumptions. Certification
-itself refuses reads from addresses marked volatile during certification.
+- incoherent, copy-asymmetry: the `$0A65->$084B` side is `unread`. The handler indexes a
+  table by `A`, which `$0A65`'s caller loads from per-voice state where `$0C49`'s loads a
+  zero-page byte; the two share only the `JSR`, which the question takes as a copy.
+- emomyst, copy-asymmetry: `$1A13->$1A15` is `unreachable`. `CLC` makes the branch always
+  taken, and its patched offset comes from a dispatch table with no zero entry, so its
+  targets never include `$1A15`; `$1951`'s table holds a zero entry and its side closes.
