@@ -72,46 +72,6 @@ LEANS = HEAD + """
 +
 """ + TAIL
 
-SEGMENT_SCRATCH = """
-    ldx #1
-loop lda tmp
-    sta $b401,x
-    inc pos,x
-    lda pos,x
-    and #3
-    sta pos,x
-    {leave}
-    dex
-    bpl loop
-    rts
-pos !byte 0, 0
-tmp !byte {tmp}
-"""
-
-STALE = """
-    inc p1
-    lda p1
-    and #1
-    beq +
-    lda #{first}
-    sta tmp
-+   nop
-v2  lda p1
-    and #1
-    beq +
-    lda #5
-    sta tmp
-+   nop
-v3  lda p1
-    and #1
-    {skip} +
-    lda tmp
-    sta $b401
-+   {leave}
-    rts
-p1  !byte 0
-tmp !byte {tmp}
-"""
 
 READS_IO = HEAD + "    lda $b41b\n    sta $b402,x\n" + TAIL
 
@@ -275,7 +235,6 @@ tog !byte 0
 seen !byte 0
 """
 
-PHASED_NODES = {b"\x00\x00", b"\x01\x00"}
 
 #: Voice 1 steps ``cnt`` and ``twin`` alike; voice 0, closed over both with its own phase
 #: ``tog``, stores to ``$b406`` only where they differ. Keyed on its phase each link takes
@@ -472,25 +431,6 @@ STALLS = """
 n   !byte 0
 """
 
-PHASED_COVER = """
-    lda hi
-    cmp #$10
-    bcs late
-    %s
-    jmp count
-late
-    %s
-count
-    inc lo
-    bne +
-    inc hi
-+   lda hi
-    and #$1f
-    sta hi
-    rts
-lo  !byte 0
-hi  !byte 0
-"""
 
 LATE_IO = """
     inc $b400

@@ -17,8 +17,12 @@ route, and 0.8.1 removes them with the names below.
 
 ## Removed in 0.8.1
 
-`facts.routed` and `runfacts.routed` hold the earlier routes until then, with the keywords
-above; nothing but their own tests and comparison tools calls them.
+The earlier routes, held by `facts.routed` and `runfacts.routed` in 0.8.0 with the keywords
+above, are removed with their tests and comparison tools.
+
+Modules removed whole: `awhbitahl.certificate`, `awhbitahl.segments`, `awhbitahl.memo`,
+`awhbitahl.kept`, `awhbitahl.inputs`, `awhbitahl.orbit`, `awhbitahl.counters`,
+`awhbitahl.taints`, `awhbitahl.reference` and `awhbitahl.threads`.
 
 | name | where it was | replacement |
 |---|---|---|
@@ -39,13 +43,21 @@ above; nothing but their own tests and comparison tools calls them.
 | `Learned`, `taint_calls`, `taint_classes`, `classes_of`, `agrees`, `LEARNED`, `TAINT`, `TAINTS` | `awhbitahl.taints` | none: needs are learned per class by `Observation.learn` |
 | `Composition`, `compose`, `closed`, `check`, `cut_of`, `noted`, `regs16`, `LOOK`, `LEARN`, `ROUNDS`, `PREFIX`, `SAMPLES`, `SANDWICH` | `awhbitahl.compose` | `runfacts.certify`: units linked are closed by `planned.prove` |
 | `census`, `Cycles`, `Flows`, `control`, `cover`, `cover_calls`, `cycles`, `explicit`, `learn`, `starts`, `trajectory`, `widen` | `awhbitahl.components` | none: the model reads the observation's columns and classes |
-| `certificate`, `closure`, `Closed`, `flowed`, `Flowed`, `census`, `each`, `Segmenting`, `Dependent`, `QUICK`, `MEMO_LIMIT`, `TAINT` | `awhbitahl.facts` | `runfacts.certify` |
-| `composed` | `awhbitahl.runfacts` | none: no route gives a composed certificate to rebuild |
-| native `census`, `flow`, `kept`, `memo`, `orbit`, `segments`, `inputs`, `period` | `crates/awhbitahl-core/src` | `planned.rs` (`Observation`); `MPU.orbit` stays |
+| `masked` | `awhbitahl.components` | none: `planned` masks the observation's columns itself |
+| `routed`, `certificate`, `closure`, `Closed`, `flowed`, `Flowed`, `census`, `each`, `Segmenting`, `Dependent`, `QUICK`, `MEMO_LIMIT`, `TAINT` | `awhbitahl.facts` | `runfacts.certify` |
+| `Passes`, `slots`, `slot_values`, `cell_values`, `data_values`, `stored_values`, `valued`, `fetches`, `scratch`, `loaded_first`, `classes` | `awhbitahl.facts` | none: the observation notes slots, fetches, stored values and early loads in its one pass |
+| `accesses`, `exact_of`, `cell_sets`, `slot_sets`, `scratch_set`, `entry_sets`, `widened`, `REGISTERS`, `SLOTS` | `awhbitahl.facts` | none: the records of `runfacts.certify` hold them |
+| `routed`, `composed`, `valued`, `composed_valued`, `stored` | `awhbitahl.runfacts` | `runfacts.certify` |
+| `reference_orbit` | `awhbitahl.reference` | none: the device proofs went with `facts.routed`'s `machine=` |
+| `_beside` | `awhbitahl.threads` | none: the states are certified one after another |
+| `kept`, `memo`, `segments`, `inputs` | `crates/awhbitahl-core/src` | `planned.rs` (`Observation`); `census`, `flow`, `orbit` and `period`, which it, the taint and `MPU.orbit` run on, stay |
+| `compose`, `compose_every`, `learn_calls`, `learn_situations`, `verify_transitions`, `Composed`, `Followed`, `Link`, `Program`, `SegSpec`, `UnitSpec`, `Situation`, `Transition`, `FOLD_FIRST` | `crates/awhbitahl-core/src/compose.rs` | `planned.rs`: the segment runner stays |
+| `Inputs`, `follow_units`, `compose_units`, `verify_transitions`, `learn_units`, `BASE`, `MAX_SEGMENTS`, `MAX_FORKS`, `Core.memo_orbit`, `Core.cut_calls`, `Core.check_inputs`, `Core.learn_classes`, `Core.fetch_calls` | `awhbitahl._native` | none |
+| `Inputs`, `follow_units`, `BASE`, `MAX_SEGMENTS`, `MAX_FORKS`, `MPU.fetch_calls`, `MPU.learn_classes` | `awhbitahl.native` | none |
 
 `compose.needs`, `compose.tables`, `components.machine`, `components.location`,
-`components.Calls`, `components.STACK`, `facts.exclude`, `facts.footprint`, `facts.MAX_CYCLES`, `facts.LIMIT` and
-`native.mpu_of(...).orbit` stay.
+`components.Calls`, `components.STACK`, `facts.exclude`, `facts.footprint`, `facts.MAX_CYCLES`, `facts.LIMIT`,
+`runfacts.certify` and `native.mpu_of(...).orbit` stay.
 
 ## Used by consumers
 

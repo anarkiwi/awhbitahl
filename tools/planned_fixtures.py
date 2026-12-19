@@ -1,5 +1,5 @@
-"""The small routines of the tests by one observation and the proof its model chooses, each
-compared with the facts the routes certify (docs/planned.md).
+"""The small routines of the tests by one observation and the proof its model chooses
+(docs/planned.md).
 
 python tools/planned_fixtures.py [NAME...]
 
@@ -17,9 +17,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "tests")
 import fixtures as X  # noqa: E402  pylint: disable=wrong-import-position,import-error
 import test_oracle as T  # noqa: E402  pylint: disable=wrong-import-position,import-error
 
-from awhbitahl import facts as F  # noqa: E402  pylint: disable=wrong-import-position
 from awhbitahl import planned as P  # noqa: E402  pylint: disable=wrong-import-position
-from awhbitahl import runfacts as R  # noqa: E402  pylint: disable=wrong-import-position
 
 
 def row(name):
@@ -30,12 +28,6 @@ def row(name):
         src, _, given = name.partition(":")
         src, per = getattr(X, src), tuple(map(int, given.split(","))) if given else None
     ram, pc = T.image(src, per)
-    t = time.perf_counter()
-    try:
-        theirs = R.routed([ram], pc, X.VOLATILE)
-    except R.Unproven:
-        theirs = None
-    old = time.perf_counter() - t
     seen = P.Watched(ram, pc, X.VOLATILE)
     t = time.perf_counter()
     try:
@@ -48,7 +40,6 @@ def row(name):
         }
     took = time.perf_counter() - t
     rec = mine.certificates[0]
-    diff = F.diff(theirs, mine) if theirs is not None else {"routes": {"unproven": ["refused"]}}
     return {
         "case": name,
         "kind": rec["kind"],
@@ -57,10 +48,8 @@ def row(name):
         "situations": rec["cost"]["situations"],
         "exact": f"{rec['exact']['claim']} by {rec['exact']['by']}",
         "seconds": round(took, 2),
-        "reference": [theirs and theirs.certificates[0]["form"], round(old, 2)],
         "closures": [c["situations"] for c in rec["model"]["closures"]],
         "refined": rec["cost"]["refined"],
-        "diff": {k: {h: v[:4] for h, v in d.items()} for k, d in diff.items()} or "same",
     }
 
 

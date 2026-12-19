@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "awhbitahl"
-version = "0.8.0"
+version = "0.8.1"
 description = "Orbits and certificates of repeatedly called 6502/6510 routines: memoised orbits, components, segments, run facts and their verification over the jennings core."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -104,7 +104,6 @@ strict-roots = true
 
 [tool.pysayme.allow]
 "awhbitahl/facts.py:footprint -> tests/oracle.py:_scratch" = "the play-only oracle computes scratch independently of the code it checks"
-"awhbitahl/facts.py:_cells -> tests/facts_reference.py:values_separately" = "the reference values the facts are tested against, computed apart"
 
 [tool.pysayme.ignore-dists]
 pytest = "test runner: tests call it, they do not reimplement it"

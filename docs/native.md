@@ -19,15 +19,15 @@ drive at a time; another, from a thread or a callback, raises `RuntimeError`. Ev
 | Path | Role |
 |---|---|
 | `crates/awhbitahl-core/src/orbit.rs` | `orbit`: an entry's calls repeated until its state repeats, with their distinct accesses and edges. |
-| `crates/awhbitahl-core/src/memo.rs` | `memo_orbit`: `orbit` by units memoised on what they read, a repeated state confirmed by comparison ([memo.md](memo.md)). |
-| `crates/awhbitahl-core/src/memo/fibre.rs` | `memo_orbit_fibre`: calls run by a tape of one period of the memory outside the cells set apart ([memo.md](memo.md#fibre-and-tape)). |
 | `crates/awhbitahl-core/src/taint.rs` | `Learn`: each call's locations tainted with the entry locations they came from, by data and control, every call or each census class's first; `trajectory`: locations per call. |
 | `crates/awhbitahl-core/src/census.rs` | `Census`: calls sorted into classes by what `Learn` sees of each, with entry snapshots, first-seen edges, exits and written memory, and cell columns. |
 | `crates/awhbitahl-core/src/period.rs` | `periods`: first repeats of column sets of a trajectory and where each breaks its period. |
 | `crates/awhbitahl-core/src/graph.rs` | `Graph`: a dependence graph's strongly connected components, their condensation, ancestors and the longest path. |
-| `crates/awhbitahl-core/src/segments.rs`, `inputs.rs`, `facts.rs`, `kept.rs` | calls cut at chosen PCs, input loads made again with every other byte, the facts of cells and slots, kept units followed. |
+| `crates/awhbitahl-core/src/facts.rs` | the facts of cells and slots: fetches, slots, pairs and stored values observed over calls. |
+| `crates/awhbitahl-core/src/planned.rs` | `Observation`: one run of the calls cut into segments, its columns and classes, and units closed over it ([planned.md](planned.md)). |
+| `crates/awhbitahl-core/src/compose.rs` | the segment runner `planned.rs` runs a unit's segments by, and what the runs note. |
 | `crates/awhbitahl-core/src/flow.rs` | Per-opcode data flow for the drivers: cloudchaymber's `cloudchaymber-sem` table. |
-| `crates/awhbitahl-core/examples/memo.rs`, `calls.rs` | `memo_orbit` timed at each grain; calls per second plain, by census and by a census-driven `Learn`. |
+| `crates/awhbitahl-core/examples/calls.rs` | calls per second plain, by census and by a census-driven `Learn`. |
 | `crates/awhbitahl-py` | PyO3 extension `awhbitahl._native`: `Core` and the classes below. |
 
 ## Drivers
@@ -36,8 +36,8 @@ drive at a time; another, from a thread or a callback, raises `RuntimeError`. Ev
 natively: calls of `pc` (each as `run_to_rts_accesses`, `remap` applied) until the digest of
 RAM at `keep` before a call was seen before (`"closed"`), `limit` calls ran (`"open"`), or a
 call loads an address of `volatile` (`"volatile"`), jams (`"jam"`), does not return within
-`max_cycles` (`"cycles"`) or leaves its frame other than by its own RTS (`"left"`,
-[memo.md](memo.md#closure)), that call included. It
+`max_cycles` (`"cycles"`) or leaves its frame other than by its own RTS (`"left"`), that
+call included. It
 returns `(end, states, accesses, edges)`: the distinct states, the distinct access keys and
 the distinct `pc << 16 | next` of consecutive instructions within a call, both ascending
 uint64 memoryviews. Each set is a 64 Ki-bit page per instruction (and direction), so a call
@@ -98,14 +98,12 @@ that every edge between two components runs from the higher number to the lower:
 `closed(seeds)` (per list of components, the nodes of those and of all their ancestors, by one
 traversal) and `longest()` (the edges on the longest path between components).
 `components.Graph` holds the cells' graph on it; the sets it gives are those of the
-definitions in [coverage.md](coverage.md#components-and-cover-calls) whatever algorithm finds
+definitions in [coverage.md](coverage.md#the-learners-taint) whatever algorithm finds
 them, and the closures are ordered by `closure_order` alone, so the numbering never reaches a
 result. The feed set is the tainted cells' components and their ancestors, found by one
 traversal from all of them rather than one search per cell.
-`python tools/graph_bench.py STATES.pkl` learns a state's components as `facts.flowed` does and
-finds the closures and the feed set both natively and by networkx's condensation with one
-search per tainted cell (as before the native graph), checking that they are equal;
-`--exclude LO:HI` (hex, repeatable) names the ranges, such as I/O, left out of the state.
+`tests/test_components_parts.py` checks the closures and the feed set against networkx's
+condensation with one search per tainted cell.
 
 `stored_calls(stored, pc, acc, max_cycles, calls, census=None)` runs calls (each as
 `run_to_rts`) adding every value a write stores to a byte of a `Stored(mask, start)` (64 KiB
@@ -114,15 +112,7 @@ from the first; `stored.values()` gives the bytes ascending as little-endian uin
 32-byte little-endian sets. A `census` that has run as many calls has each call added as it
 runs, and a call that does not return then ends the run ([facts.md](facts.md#stored-values)).
 
-The core's `cut_calls(pc, acc, max_cycles, calls, cuts, remap=None, lead=0, free=None,
-values=None)` runs
-`lead` calls and then `calls` calls each cut into segments where it arrives at a PC of `cuts`,
-and returns what each segment reads before writing, stores and leaves, runs reading a `free`
-location made again with its other `values`; `awhbitahl.segments.cut` unpacks it
-([coverage.md](coverage.md#certificates-by-segments)).
-
 A driver claims its core and memory for the running thread; independent MPUs run in parallel
 threads. The drivers run on a memory with nothing mapped or watched (`FlatMemory::plain`)
-through `RamBus`, its RAM without page checks, and on any other through its hooks; the
-memoised orbit needs a plain one. See
-[coverage.md](coverage.md#components-and-cover-calls).
+through `RamBus`, its RAM without page checks, and on any other through its hooks. See
+[coverage.md](coverage.md#the-learners-taint).

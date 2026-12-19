@@ -14,10 +14,7 @@ from awhbitahl import cost
 
 # pylint: disable-next=import-error,no-name-in-module
 from awhbitahl._native import (
-    BASE,
     CONST,
-    MAX_FORKS,
-    MAX_SEGMENTS,
     REG,
 )
 from awhbitahl._native import Cancel as _Cancel
@@ -25,13 +22,11 @@ from awhbitahl._native import (
     Census,
     Core,
     Digraph,
-    Inputs,
     Learner,
     Machine,
     Remap,
     Stored,
     Valued,
-    follow_units,
     least_period,
     periods_of,
     repeat_of,
@@ -46,18 +41,13 @@ __all__ = [
     "Cancel",
     "Valued",
     "Stored",
-    "Inputs",
     "least_period",
     "repeat_of",
     "periods_of",
-    "follow_units",
     "machine_of",
     "mpu_of",
     "REG",
     "CONST",
-    "BASE",
-    "MAX_SEGMENTS",
-    "MAX_FORKS",
 ]
 
 
@@ -181,14 +171,6 @@ class MPU:
         return stop, np.frombuffer(rows, np.uint8).reshape(-1, len(cells) or 1)[:, : len(cells)]
 
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-    def fetch_calls(self, pc, acc, max_cycles, calls, mask, held, length, addressing):
-        """``(stop, addr, value, operand, held)``: each fetch by ``calls`` calls of ``pc`` (as
-        ``run_to_rts``, whatever ends them) of a cell of ``mask`` as an opcode or operand
-        byte, as ``awhbitahl.facts.fetches`` gives them (``Core.fetch_calls``)."""
-        cost.ran(self, "fetch_calls", calls)
-        return self._core.fetch_calls(pc, acc, max_cycles, calls, mask, held, length, addressing)
-
-    # pylint: disable-next=too-many-arguments,too-many-positional-arguments
     def slot_calls(self, pc, acc, max_cycles, calls, code, *tables, pairs_only=False, census=None):
         """``(stop, keys, pairs, open)``: the data accesses of ``calls`` calls of ``pc`` (as
         ``run_to_rts``, whatever ends them) placed in their instructions, as
@@ -241,15 +223,6 @@ class MPU:
         :class:`Census`; ``"sp"`` unless the last call ended otherwise."""
         cost.ran(self, "census", calls)
         return self._core.census(census, pc, acc, max_cycles, calls, remap)
-
-    # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-    def learn_classes(self, learner, census, again, start, stop, pc, acc, max_cycles, remap=None):
-        """Each class ``start`` to ``stop`` of a :class:`Census`: its first call restored and
-        added to ``learner``, then restored again and added to ``again``; the first class whose
-        call ``again`` places in another class, None where none is."""
-        return self._core.learn_classes(
-            learner, census, again, start, stop, pc, acc, max_cycles, remap
-        )
 
     def restore(self, census, cls):
         """Set the registers and memory to the state the first call of class ``cls`` of a
