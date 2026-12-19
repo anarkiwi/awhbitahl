@@ -237,6 +237,18 @@ the same on every tune.
   68,000 for plain play. Tiering the recording (full emission while facts are new, columns and
   stores only once they stop changing) is the other half of it; the class hash cannot be
   dropped, as it is what detects something new.
+
+  Measured by `tools/observe_cost.py` on Automatas song 0, 200,000 calls (two runs agree to
+  within 3%): plain play per call (`run_to_rts`) runs 370,000 calls/s, with the instruction
+  trace (`run_to_rts_traced`) 160,000, with trace and access log (`run_to_rts_accesses`)
+  113,000, the orbit (access log and a whole-RAM digest per call, the "plain play" above)
+  64,000 and the observation 39,000. Of the observation's time (timers around each part in a
+  scratch build), the fresh runs of new classes take 66% (139,237 of 799,808 segment runs):
+  the noted re-run 24%, `Placed::add` 4%, and the bookkeeping after it (class, feed, access
+  and edge firsts, `wrote` tracking) 38%; the first runs take 19%, the state hash 5% and the
+  rest (columns, firsts, shapes) 10%. A full access log per call runs about three times the
+  observation's rate, so the plain run's log can feed the new class's noting; that saves the
+  re-run (a quarter of the time), not the bookkeeping, which is the larger part.
 - **A bound on the link values refinement.** `prove` closes a unit again while its free links
   gain strays. Without the decide rule for code bytes fetched as data, emomyst-orderlists loops:
   a unit whose free immediate-operand links gain strays every round is closed again without
