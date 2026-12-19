@@ -55,8 +55,10 @@ refused unless its loads stay within the song set's reach (see *Accepting a run*
 
 A situation is a stored state: the entry of the first call of a census class of a start
 state's certified calls (`components.Calls` over as many calls as its certificate covers,
-each class's entry held by the census and restored, never replayed to). One native pass
-(`class_accesses`) gives every class's data accesses.
+each class's entry held by the census and restored, never replayed to). Each class's first
+call is run once from its restored entry, its data accesses kept as a 16-bit instruction, a
+store flag and a 16-bit address per access, paged by class, beside the distinct instructions
+it executes. A search works on the slices of the classes it reaches, never the whole log.
 
 - A class is a situation of a side where its call makes a data access at an instruction of
   the side's chain (`need`'s `path`). Where the chain makes none, the classes whose call
