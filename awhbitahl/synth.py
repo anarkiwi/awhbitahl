@@ -13,7 +13,14 @@ from typing import NamedTuple
 import numpy as np
 from cloudchaymber import frontier as FR
 from cloudchaymber import masks
-from cloudchaymber.isa import OPCODES, STATUS_BITS
+from cloudchaymber.isa import (
+    MODE_LEN,
+    OPCODES,
+    STATUS_BITS,
+    STORE_MNEMONICS,
+    is_rmw,
+    is_store,
+)
 from jennings.memory import NativeMemory
 from tqdm import tqdm
 
@@ -33,6 +40,7 @@ from awhbitahl.synthdomain import (
     domain,
     memory,
     proof_args,
+    selected,
 )
 
 __all__ = [
@@ -57,7 +65,9 @@ ASSUMED = R.ASSUMED + (
 )
 #: Per register location of the taint that a state may change, ``(register, bit of P)``.
 REGISTERS = TAINT_REGS
-TIERS = 4
+TIERS = 5
+#: The most selector bytes in a row the selector tier sets.
+SELECTS = 3
 #: The modes whose operand alone names the byte accessed, with their instructions' sizes.
 _DIRECT = {"zp": 2, "abs": 3}
 #: Per opcode, whether its operand names the address it accesses.
@@ -67,6 +77,8 @@ PHASES = ("need", "situations", "candidates", "runs", "certification", "frontier
 _READS = "reads outside the song set"
 _MISSES = "does not take the side"
 _STORES = "stores outside play's stores and objects"
+#: The mnemonics that end straight-line code besides the branches.
+_ENDS = frozenset(("BRK", "JAM", "JMP", "JSR", "RTI", "RTS"))
 
 
 class Side(NamedTuple):
@@ -502,6 +514,7 @@ class _Context(NamedTuple):
     entry_regs: dict
     variable: list
     bases: dict
+    dispatch: tuple = ()
 
 
 def _apply(mem, regs, changes):
@@ -545,7 +558,7 @@ class _Search:
     def __init__(self, side, need, ctx):
         self.side, self.need, self.ctx = side, need, ctx
         self.tried = dict.fromkeys(
-            ("situations", "keys", "untainted", "candidates", "certified"), 0
+            ("situations", "keys", "untainted", "candidates", "certified", "selectors"), 0
         )
         self.refused, self.unread, self.keys, self.sources = {}, set(), set(), 0
         self.time, self.carried = {}, set()
@@ -573,7 +586,9 @@ class _Search:
         value roots set to their covers (:meth:`_solved`) and a load root's index and entry
         together (:meth:`_indexed`); 1, each location ``taint()`` gives with its tainted bits
         flipped one at a time and together; 2, a relation's other roots over their values; 3,
-        each tainted location with a cube's bits where its tainted bits hold the cube's mask."""
+        each tainted location with a cube's bits where its tainted bits hold the cube's mask;
+        4, selector bytes of a resolved dispatch to a handler storing a byte the side's chain
+        reads (:meth:`_selected`)."""
         if k == 0:
             return self._solved(mem, regs, log) + self._indexed(mem, regs, log)
         if k == 1:
@@ -583,7 +598,56 @@ class _Search:
             return [c for loc, b in sorted(bits.items()) for c in self._flips(loc, mem, regs, b)]
         if k == 2:
             return self._related(mem, regs, log)
+        if k == 4:
+            return self._selected(mem, regs, log)
         return self._passed_cubes(mem, regs, taint().get(self.side[0], {}))
+
+    def _selected(self, mem, regs, log):
+        """Per resolved dispatch whose handler's straight-line code stores a byte the side's
+        chain reads by name, not song data (:func:`_named_reads`), each entry giving that
+        handler set at each selector byte of the call (:meth:`_sites`) and the next ones its
+        load reads (:meth:`_selects`)."""
+        dom, image = self.ctx.dom, self.ctx.image
+        cells = {
+            r.at for r in self.need.roots if "value" in r.uses and r.kind in ("cell", "operand")
+        } | _named_reads(image, self.need.path)
+        cells = {a for a in cells if not dom.song[a]}
+        out = {}
+        for loads, by in selected(self.ctx.dispatch, image) if cells else ():
+            values = sorted(
+                i
+                for t, ix in by.items()
+                if cells & _handler_stores(image, dom.written, t)
+                for i in ix
+            )
+            for site, a in sorted(_sites(mem, log, loads)) if values else ():
+                for s in values:
+                    out.update(dict.fromkeys(self._selects(mem, regs, site, a, s)))
+        self.tried["selectors"] += len(out)
+        return list(out)
+
+    def _selects(self, mem, regs, site, a, s):
+        """The byte ``a`` load ``site`` reads set to ``s``, then with the call rerun so changed,
+        the next byte it reads after ``a`` set too, and so on: one candidate per run length up to
+        :data:`SELECTS`, each change one the domain allows."""
+        out, changes = [], ()
+        for _ in range(SELECTS):
+            if any(loc == a for loc, _, _ in changes):
+                break
+            if mem[a] != s:
+                if not self.ctx.dom.holds(a, s):
+                    break
+                changes += ((a, 0xFF, s),)
+                out.append(changes)
+            _, log, _ = _run(*_apply(mem, regs, changes), self.ctx.pc)
+            at, store, ea = access_fields(log)
+            reads = np.flatnonzero((at == site) & (store == 0))
+            mine = reads[ea[reads] == a]
+            later = reads[reads > mine[0]] if mine.size else reads[:0]
+            if not later.size:
+                break
+            a = int(ea[later[0]])
+        return out
 
     def _passed_cubes(self, mem, regs, bits):
         """Each tainted location set to each cube of a single value root whose mask its
@@ -870,6 +934,55 @@ class _Search:
             f"({t['untainted']} with no variable entry bit reaching the branch), "
             f"{t['candidates']} candidates" + (f"; refused: {refused}" if refused else "")
         )
+
+
+def _handler_stores(image, written, pc):
+    """The addresses the direct stores of the straight-line code at ``pc`` name, up to its
+    first branch, transfer or instruction play patches."""
+    out, q, seen = set(), pc, set()
+    while q not in seen and image[q] in OPCODES:
+        seen.add(q)
+        op = image[q]
+        name, mode = OPCODES[op]
+        at = [(q + i) & 0xFFFF for i in range(MODE_LEN[mode])]
+        if mode == "rel" or name in _ENDS or written[at].any():
+            break
+        if mode in _DIRECT and (is_store(op) or is_rmw(op)):
+            out.add(image[at[1]] | (image[at[2]] << 8 if len(at) > 2 else 0))
+        q = (q + len(at)) & 0xFFFF
+    return out
+
+
+def _named_reads(image, path):
+    """The bytes the instructions of ``path`` read by name: an immediate operand, or the
+    address a direct operand names."""
+    out = set()
+    for q in path:
+        name, mode = OPCODES[image[q]]
+        if mode == "imm":
+            out.add((q + 1) & 0xFFFF)
+        elif mode in _DIRECT and name not in STORE_MNEMONICS and name not in ("JMP", "JSR"):
+            out.add(
+                image[(q + 1) & 0xFFFF] | (image[(q + 2) & 0xFFFF] << 8 if mode == "abs" else 0)
+            )
+    return out
+
+
+def _sites(mem, log, loads):
+    """``{(pc, address)}``: per dispatch of the call through the table ``loads``
+    (``(pc, base)``), the latest load before it, of no table, whose byte the call has not
+    stored and holds the index the table load takes."""
+    at, store, ea = access_fields(log)
+    entry = np.frombuffer(mem, np.uint8, 0x10000)
+    ok = (store == 0) & ~_stored_before(ea, store) & ~np.isin(at, [q for q, _ in loads])
+    ok &= (ea < C.STACK.start) | (ea >= C.STACK.stop)
+    q, base = loads[0]
+    out = set()
+    for p in np.flatnonzero((at == q) & (store == 0)).tolist():
+        hit = np.flatnonzero(ok[:p] & (entry[ea[:p]] == (int(ea[p]) - base) & 0xFF))
+        if hit.size:
+            out.add((int(at[hit[-1]]), int(ea[hit[-1]])))
+    return out
 
 
 def _writer(log, loc):
@@ -1258,8 +1371,8 @@ def synth(
     while True:
         with clock("frontier"):
             dom = domain(states, facts, volatile, pc, objects, dispatch, tables, played)
-        done, runs, synthetic, more, held = _rounds(
-            _Context(image, pc, tuple(volatile), dom, {}, dom.variable(), bases),
+        done, runs, synthetic, more = _rounds(
+            _Context(image, pc, tuple(volatile), dom, {}, dom.variable(), bases, tuple(dispatch)),
             facts,
             mems,
             list(sources),

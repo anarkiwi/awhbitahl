@@ -11,13 +11,22 @@ from cloudchaymber import frontier as FR
 from cloudchaymber import masks
 from cloudchaymber.flow.lattice import ByteSet
 from cloudchaymber.flow.memory import INDEXED
-from cloudchaymber.isa import OPCODES
+from cloudchaymber.isa import OPCODES, s8
 
 from awhbitahl import components as C
 from awhbitahl.facts import footprint
 from awhbitahl.layout import flat
 
-__all__ = ["Domain", "base_key", "dispatched", "domain", "memory", "proof_args", "accesses_of"]
+__all__ = [
+    "Domain",
+    "base_key",
+    "dispatched",
+    "domain",
+    "memory",
+    "proof_args",
+    "accesses_of",
+    "selected",
+]
 
 
 class Domain(NamedTuple):
@@ -149,6 +158,25 @@ def dispatched(dispatch):
         for q, base, _, _ in d["loads"]:
             reads.setdefault(q, (base, set()))[1].update(d["entries"])
     return {k: sorted(v) for k, v in targets.items()}, reads
+
+
+def selected(dispatch, image):
+    """Per dispatch table of ``dispatch``: ``(loads, {target: entries})``, each operand byte's
+    load as ``(pc, base)`` and the entries giving each target where ``image``'s tables hold
+    them, the operand bytes no load takes as ``image`` holds them."""
+    out = []
+    for d in dispatch:
+        pc = d["pc"]
+        rel = OPCODES[image[pc]][1] == "rel"
+        by = {}
+        for i in d["entries"]:
+            opd = [image[(pc + k) & 0xFFFF] for k in range(1, 2 if rel else 3)]
+            for a, (_, base, _, _) in zip(d["operands"], d["loads"]):
+                opd[a - pc - 1] = image[(base + i) & 0xFFFF]
+            t = (pc + 2 + s8(opd[0])) & 0xFFFF if rel else opd[0] | opd[1] << 8
+            by.setdefault(t, []).append(i)
+        out.append((tuple((q, base) for q, base, _, _ in d["loads"]), by))
+    return out
 
 
 def domain(

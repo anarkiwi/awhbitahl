@@ -106,8 +106,25 @@ side the side's chain is a copy of (*Copies*):
 5. For a single value root, each tainted location set to each cube of its cover where its
    tainted bits hold the cube's mask: a value the call carries to the root unchanged, such as
    a table entry play stores to a patched operand before a join ends the chain.
+6. Selector bytes of a resolved dispatch (*Selector bytes*), only where the tiers above give
+   no accepted run.
 Each set is bounded by the roots, the cubes and the song set's accesses. Nothing is
 enumerated past these sets.
+
+### Selector bytes
+
+A byte play alone stores (not song data) that the side's chain reads, as a value root or by
+an instruction's immediate or direct operand, may be stored only by a command handler a song
+byte selects through a dispatch table (`dispatch`, *Objects and dispatch tables*). For each
+table, the handlers are the targets whose straight-line code (up to the first branch,
+transfer or patched instruction) stores that byte by a direct operand; inverting the table's
+split bytes gives the entries that reach them. The selector is the latest load before a table
+load of the call whose byte, unstored in the call, holds the index the table load takes. Each
+candidate sets that byte to an entry, reruns the call, and sets the next byte the same load
+reads to it too, up to `SELECTS` bytes in a row: commands chained in one call, each run's
+handler storing the byte again. Each change is one the domain allows; the run is accepted or
+refused as any other. `Side.tried["selectors"]` counts the candidates this tier
+proposed.
 
 ### Not yet tried: control-dependent changes
 
@@ -119,9 +136,11 @@ together with the song byte's bit 6 or 7.
 
 The same holds where a side needs a store repeated in one call. A byte only synthetic runs
 store holds the states' value at entry. Where a command byte steps it, and a later `INC`
-counts it back, only two commands in one call take the other way. Nothing roots or taints the
-second command byte, so the side stays `open`; it is not `unreachable`
-(`test_an_arm_two_commands_in_one_call_reach_is_closed`).
+counts it back, only two commands in one call take the other way. Where a dispatch table
+selects the command, the selector tier sets the second command byte (*Selector bytes*,
+`test_two_commands_a_dispatch_table_selects_in_one_call_reach_the_arm`). Where a branch
+selects it, nothing roots or taints the second command byte, so the side stays `open`; it is
+not `unreachable` (`test_an_arm_two_commands_in_one_call_reach_is_closed`).
 
 ## Accepting a run
 
@@ -288,8 +307,3 @@ copy-asymmetry and varied-unproven causes in synth were fixed; neither is a synt
 - emomyst, copy-asymmetry: `$1A13->$1A15` is `unreachable`. `CLC` makes the branch always
   taken, and its patched offset comes from a dispatch table with no zero entry, so its
   targets never include `$1A15`; `$1951`'s table holds a zero entry and its side closes.
-- ghouls, copy-asymmetry: `$6388->$638A` and `$6575->$6577` are `open`, while copy 2's
-  `$6764->$6766` closes by setting its operand `$675E`, which play stores. The operands of
-  copies 0 and 1 are stored only by synthetic runs, so they hold 0 at entry. Those sides then
-  need two `DEC` commands in one call (*Not yet tried: control-dependent changes*). The
-  question also lists closings from synth's first pass, which the fixpoint discards.

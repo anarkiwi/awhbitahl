@@ -1133,3 +1133,119 @@ def test_two_commands_in_one_call_reach_the_arm_with_the_operand_at_its_states_v
     assert (lab["br"], lab["arm"]) in call.edges
     got, _ = synthesized(TWO_COMMANDS)
     assert side(got, lab["br"], lab["arm"]).outcome == "open"
+
+
+#: A command stream like :data:`TWO_COMMANDS`, its commands dispatched through split tables
+#: patching a ``JMP``: ``hd1`` steps ``CELL`` down and reads the next byte in the same call, as
+#: does ``dec`` for a byte of $C0 and up, which steps the note's operand down where it stands.
+SELECTOR = """
+play:   LDY cur
+next:   LDA stream,Y
+cmd:    BPL note
+        INY
+        CMP #$C0
+inl:    BCS dec
+        TAX
+ld:     LDA {tlo-0x80},X
+        STA go+1
+lh:     LDA {thi-0x80},X
+        STA go+2
+go:     JMP hd0
+hd0:    JMP next
+hd1:    DEC CELL
+        JMP next
+dec:    DEC op+1
+        JMP next
+note:
+op:     LDX #$00
+skip:   BEQ done
+        INC op+1
+br:     BEQ done
+arm:    STA $C000
+done:   LDY cur
+        INY
+        CPY #$03
+        BNE keep
+        LDY #$00
+keep:   STY cur
+        RTS
+cur:    .byte 0
+spare:  .byte 0
+stream: .byte $80,$01,$01,$01,$01
+tlo:    .byte lo(hd0),lo(hd1)
+thi:    .byte hi(hd0),hi(hd1)
+"""
+
+
+def selector(cell):
+    """``(got, labels)`` of :data:`SELECTOR` with ``hd1`` stepping ``cell``, its commands $80
+    and $81 a dispatch table."""
+    img, lab = W.assemble(SELECTOR.replace("CELL", cell), 0x1000)
+    tables = tuple(range(lab["tlo"], lab["tlo"] + 4))
+    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
+    table = {
+        "pc": lab["go"],
+        "operands": [lab["go"] + 1, lab["go"] + 2],
+        "loads": [(lab["ld"], lab["tlo"] - 0x80, lab["tlo"], lab["tlo"] + 2)]
+        + [(lab["lh"], lab["thi"] - 0x80, lab["thi"], lab["thi"] + 2)],
+        "entries": [0x80, 0x81],
+        "targets": [lab["hd0"], lab["hd1"]],
+    }
+    got = synth.synth(
+        [State("song", bytes(img), (), tables)],
+        lab["play"],
+        [W.IO],
+        facts,
+        dispatch=[table],
+        quiet=True,
+    )
+    return got, lab
+
+
+def test_two_commands_a_dispatch_table_selects_in_one_call_reach_the_arm(monkeypatch):
+    """The handler that steps the note's operand is reached by its command; the arm, which
+    needs it stepped twice in one call, closes from that run with the selector byte before
+    set to the same command, and without the selector tier stays open."""
+    monkeypatch.setattr(synth, "TIERS", synth.TIERS - 1)
+    got, lab = selector("op+1")
+    assert side(got, lab["br"], lab["arm"]).outcome == "open"
+    monkeypatch.undo()
+    got, lab = selector("op+1")
+    assert side(got, lab["go"], lab["hd1"]).outcome == "closed"
+    s = side(got, lab["br"], lab["arm"])
+    assert s.outcome == "closed" and s.tried["selectors"] > 0
+    (run,) = [r for r in got.runs if r.side == (lab["br"], lab["arm"])]
+    assert run.source[0] == "synthetic"
+    assert run.changed == ((lab["stream"], 0xFF, 0x81),)
+    assert got.provenance("edges", (lab["br"], lab["arm"])) == "synthetic"
+
+
+def test_no_handler_storing_the_operand_leaves_the_arm_open():
+    """Where no handler of the dispatch table stores the note's operand, the selector tier
+    proposes nothing at the situation the inline command reaches, and the arm stays open."""
+    got, lab = selector("spare")
+    assert side(got, lab["go"], lab["hd1"]).outcome == "closed"
+    assert side(got, lab["inl"], lab["dec"]).outcome == "closed"
+    s = side(got, lab["br"], lab["arm"])
+    assert s.outcome == "open" and s.tried["situations"] and not s.tried["selectors"]
+
+
+def test_selected_inverts_split_and_branch_offset_tables():
+    """Each entry of a split table gives the target its bytes assemble; a branch's offset
+    table gives the targets its offsets reach."""
+    img, lab = W.assemble(SELECTOR.replace("CELL", "op+1"), 0x1000)
+    table = {
+        "pc": lab["go"],
+        "operands": [lab["go"] + 1, lab["go"] + 2],
+        "loads": [(lab["ld"], lab["tlo"] - 0x80, 0, 0), (lab["lh"], lab["thi"] - 0x80, 0, 0)],
+        "entries": [0x80, 0x81],
+    }
+    img[0x2000:0x2002] = bytes((0xD0, 0x00))
+    img[0x3000:0x3002] = bytes((0x02, 0xFE))
+    branch = {"pc": 0x2000, "operands": [0x2001], "loads": [(0x2100, 0x3000, 0, 0)]}
+    got = synthdomain.selected([table, dict(branch, entries=[0, 1])], img)
+    assert got[0] == (
+        ((lab["ld"], lab["tlo"] - 0x80), (lab["lh"], lab["thi"] - 0x80)),
+        {lab["hd0"]: [0x80], lab["hd1"]: [0x81]},
+    )
+    assert got[1] == (((0x2100, 0x3000),), {0x2004: [0], 0x2000: [1]})
