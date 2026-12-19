@@ -2438,6 +2438,12 @@ impl PyObservation {
         self.0.calls
     }
 
+    /// The situations every closure ran, those of a refused one included.
+    #[getter]
+    fn situations(&self) -> u64 {
+        self.0.situations
+    }
+
     /// The PC the calls are cut at, None where none was found.
     #[getter]
     fn cut(&self) -> Option<u16> {

@@ -84,7 +84,7 @@ def row(path, ref, out, record=False):
     play, states = states_of(path)
     t = time.perf_counter()
     try:
-        facts = P.certify(states, play, volatile(), bound=True)
+        facts = P.certify(states, play, volatile())
     except P.Unproven as e:
         return {
             "tune": name,
@@ -97,13 +97,13 @@ def row(path, ref, out, record=False):
             pickle.dump(facts, f)
     recs = facts.certificates
     if record:
-        keys = ("form", "closed", "calls", "planned", "cost", "exact")
+        keys = ("form", "kind", "closed", "calls", "model", "cost", "exact")
         print(json.dumps({k: recs[0][k] for k in keys}, indent=1, default=str))
     got = {
         "tune": name,
         "songs": len(recs),
-        "kind": sorted({r["planned"]["kind"] for r in recs}),
-        "strategy": sorted({r["planned"]["strategy"] for r in recs}),
+        "kind": sorted({r["kind"] for r in recs}),
+        "strategy": sorted({r["model"]["strategy"] for r in recs}),
         "calls": sum(r["cost"]["calls"] for r in recs),
         "situations": sum(r["cost"]["situations"] for r in recs),
         "exact": sorted({f"{r['exact']['claim']} by {r['exact']['by']}" for r in recs}),

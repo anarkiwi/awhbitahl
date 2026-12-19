@@ -1,6 +1,7 @@
 """Run facts from one observed run, a model of what it showed, and the one proof the model
 chooses (docs/planned.md)."""
 
+import dataclasses
 import functools
 import math
 import time
@@ -503,41 +504,41 @@ def _loose_mask(out, cell):
 
 def prove(seen, out):
     """Close each unit of ``out`` to close, once: per unit its counts, with ``refined`` the
-    cells a refused core lost and the times it was closed again for a value a free link was
-    left. :class:`Unproven` where a run meets what the model lacks."""
-    got = [None] * len(out.units)
+    refinements it was closed again by and ``superseded`` the situations those discarded.
+    :class:`Unproven` where a run meets what the model lacks."""
+    got, over = [None] * len(out.units), {}
     todo = [k for k, u in enumerate(out.units) if u.kind == "close"]
-    again = dict.fromkeys(todo, 0)
     while todo:
         for k in todo:
+            again = got[k]
+            over[k] = _over(out, k)
             got[k] = _closed(seen, out, k)
-        strays = {tuple(x) for k in todo for x in got[k]["strays"]}
-        for c, v in strays:
-            out.loose[c] = sorted({*out.loose[c], v})
-        cells = {c for c, _ in strays}
-        todo = [
-            k
-            for k, c in enumerate(got)
-            if c is not None and any(x in cells for _, x, _ in out.units[k].links)
-        ]
-        for k in todo:
-            again[k] += 1
-    for k, n in again.items():
-        got[k]["refined"] = got[k]["refined"] + ["link values"] * n
+            if again is not None:
+                got[k]["refined"] = again["refined"] + ["link values"] + got[k]["refined"]
+                got[k]["superseded"] += again["superseded"] + again["situations"]
+            for c, v in map(tuple, got[k]["strays"]):
+                out.loose[c] = sorted({*out.loose[c], v})
+        todo = [k for k, c in enumerate(got) if c is not None and over[k] != _over(out, k)]
     return got
+
+
+def _over(out, k):
+    """The values unit ``k`` of ``out`` is closed over at each free link it reads."""
+    return tuple(tuple(out.loose[c]) for _, c, _ in out.units[k].links if c in out.loose)
 
 
 def _closed(seen, out, k):
     """The counts of unit ``k`` of ``out`` closed, a cell its core is refused for moved to
-    the rest of its state and named in ``refined``."""
-    unit, refined = out.units[k], []
+    the rest of its state, each such ``"core"`` in ``refined``."""
+    unit, refined, before = out.units[k], [], seen.obs.situations
     while True:
         c = seen.obs.close(*_plan(seen, out, unit))
         if "failed" not in c:
-            return {**c, "refined": refined}
+            done = seen.obs.situations - before - c["situations"]
+            return {**c, "refined": refined, "superseded": done}
         if c["failed"] != "core" or c["at"] not in unit.core:
             raise Unproven(f"entry ${seen.pc:04X}: unit {k}: {c['failed']}: {c['detail']}")
-        refined.append(c["at"])
+        refined.append("core")
         unit.core = tuple(x for x in unit.core if x != c["at"])
 
 
@@ -581,22 +582,16 @@ def _exact(seen, out, closed, limit, base):
                 f"lack: {held[2]} placed accesses and edges now {now[2]}, values of {lack[:8]}"
             )
     real = _claimed(seen, out, base)
-    got = F.exactness("sandwich", seen.calls)
-    if real == held:
-        return got
-    only = {
-        "cells": sum(len(held[0][a]) - len(real[0].get(a, ())) for a in held[0]),
-        "fetches": sum(len(held[1][a]) - len(real[1].get(a, ())) for a in held[1]),
-        "accesses": held[2][0] - real[2][0],
-        "edges": held[2][1] - real[2][1],
-        "placed": sum(held[2][2:]) - sum(real[2][2:]),
-    }
-    return {
-        **got,
-        "claim": "bound",
-        "by": "closure",
-        "only_claimed": {**got["only_claimed"], **only},
-    }
+    if real != held:
+        only = [
+            f"${a:04X}" for was, new in zip(real[:2], held[:2]) for a in new if new[a] != was.get(a)
+        ]
+        raise Unproven(
+            f"entry ${seen.pc:04X}: by call {seen.calls} the calls still lack what its closed "
+            f"units hold: {held[2]} placed accesses and edges against {real[2]}, values of "
+            f"{only[:8]}"
+        )
+    return F.exactness("sandwich", seen.calls)
 
 
 def _claimed(seen, out, base):
@@ -734,20 +729,24 @@ TIMINGS = []
 
 def _record(pc, out, seen, closed, exact):
     """The record of one start state: the keys :func:`~awhbitahl.runfacts.certify` gives,
-    with ``planned`` what the model held and each closure counted."""
+    with ``kind`` and ``model`` what the model decided, and ``cost`` in counts."""
     situations = sum(c["situations"] for c in closed)
-    refined = sum(len(c["refined"]) for c in closed)
-    tried = {"route": out.strategy, "order": 1, "outcome": "proved", "used": True}
+    refined = {}
+    for c in closed:
+        for name in c["refined"]:
+            refined[name] = refined.get(name, 0) + 1
     return {
         "entry": pc,
         "calls": out.cost["calls"],
         "feed": len(out.feed),
         "ok": True,
         "form": FORMS[out.kind],
+        "kind": out.kind,
         "closed": bool(closed),
-        "planned": {
-            "kind": out.kind,
+        "scope": {"calls": None},
+        "model": {
             "strategy": out.strategy,
+            "cut": out.cut,
             "units": [[list(u.segs), u.kind, u.orbit or u.lam] for u in out.units],
             "closures": [
                 {k: len(v) if isinstance(v, list) else v for k, v in c.items()} for c in closed
@@ -756,72 +755,54 @@ def _record(pc, out, seen, closed, exact):
         },
         "assumed": [],
         "cost": {
-            "attempts": [{**tried, "calls": seen.calls, "situations": situations}],
-            "passes": [{"by": "observation", "calls": seen.calls}],
-            "compositions": len(closed),
             "calls": seen.calls,
             "situations": situations,
-            "repeated": {"calls": 0, "situations": 0},
-            "discarded": {"attempts": 0, "situations": 0},
+            "classes": len(seen.obs.classes()),
+            "passes": [{"by": "observation", "calls": seen.calls}],
+            "discarded": {"situations": seen.obs.situations - situations},
             "refined": refined,
-            "restored": 0,
-            "stages": {"certify": {"calls": seen.calls, "situations": situations}},
         },
         "exact": exact,
     }
 
 
-def certify(states, pc, volatile, limit=LIMIT, bound=False):
-    """The :class:`~awhbitahl.facts.Facts` of entry ``pc`` called with ``A = 0`` from each of
-    ``states``, as :func:`~awhbitahl.runfacts.certify` gives them: each state observed once
-    and proven by the one proof its model chooses. :class:`Unproven` where the facts are
-    only a bound, unless ``bound`` asks for them so marked."""
-    # pylint: disable=too-many-locals,protected-access
+def certify(states, pc, volatile, limit=LIMIT):
+    """The :class:`~awhbitahl.facts.Facts` of every call of entry ``pc`` with ``A = 0`` from
+    each of ``states``: each state observed once and proven by the one proof its model
+    chooses; :class:`Unproven` where no proof makes them exact."""
     states = [bytes(s) for s in states]
-    edges, certs, own, got = set(), {}, {}, {}
+    parts, held = {}, {}
     TIMINGS.clear()
     for state in _Bar(sorted(set(states)), desc="certify", unit="state", disable=len(states) < 2):
         out, seen, closed, noted, early, exact, spent = _one(state, pc, volatile, limit)
-        if exact["claim"] != "exact" and not bound:
-            raise Unproven(f"entry ${pc:04X}: only a bound: {exact['only_claimed']}")
         t = time.perf_counter()
-        mine, mine_edges, got[state] = _valued(seen, out, noted, early, _unstored(closed))
+        acc, edges, got = _valued(seen, out, noted, early, _unstored(closed))
         spent["facts"] = time.perf_counter() - t
         TIMINGS.append({k: round(v, 3) for k, v in spent.items()})
-        edges.update(mine_edges)
-        certs[state] = {**_record(pc, out, seen, closed, exact), **got[state].record()}
-        own[state] = (mine, mine_edges)
-    executed = {pc} | {a for a, _ in edges} | {b for _, b in edges}
-    each = [got[s] for s in states]
-    cells, fetches = (R._joined_values(each, states, k) for k in ("cells", "fetches"))
-    for s in set(states):
-        v, joined = got[s], {"cells": cells, "fetches": fetches}
-        given = {k: R._given(getattr(v, k), s, j) for k, j in joined.items()}
-        certs[s] = {**certs[s], "own": R._own(own[s][1], v, given)}
-        own[s] = own[s][0]
-    per = tuple(own[s] for s in states)
-    acc = {}
-    for mine in per:
-        acc = F.merge(acc, mine)
-    shut = set().union(*(v.open for v in each))
-    at = tuple(R._kept(v.slots, shut) for v in each)
-    pairs = tuple(R._kept(v.pairs, shut) for v in each)
-    joined = [{}, {}]
-    for a, b in zip(at, pairs):
-        joined = [F.merge(joined[0], a), F.merge(joined[1], b)]
-    return F.Facts(
-        accesses=acc,
-        executed=frozenset(executed),
-        edges=frozenset(edges),
-        proven={pc: "certificate"},
-        certificates=tuple(certs[s] for s in states),
-        states=per,
-        assumed=R.ASSUMED,
-        slots=joined[0],
-        bases=joined[1],
-        state_slots=at,
-        state_bases=pairs,
-        cells=cells,
-        scratch=R._scratch(each, per),
-        fetches=fetches,
+        held[state] = got
+        parts[state] = F.Facts(
+            accesses=acc,
+            executed=frozenset({pc} | {q for e in edges for q in e}),
+            edges=frozenset(edges),
+            proven={pc: "certificate"},
+            certificates=({**_record(pc, out, seen, closed, exact), **got.record()},),
+            states=(acc,),
+            assumed=R.ASSUMED,
+            slots=got.slots,
+            bases=got.pairs,
+            state_slots=(got.slots,),
+            state_bases=(got.pairs,),
+            cells=got.cells,
+            scratch=got.dead,
+            fetches=got.fetches,
+        )
+    facts = F.joined([parts[s] for s in states], states)
+    joined = {"cells": facts.cells, "fetches": facts.fetches}
+    certs = []
+    for s in states:
+        given = {k: R._given(getattr(held[s], k), s, j) for k, j in joined.items()}
+        own = R._own(parts[s].edges, held[s], given)
+        certs.append({**parts[s].certificates[0], "own": own})
+    return dataclasses.replace(
+        facts, certificates=tuple(certs), proven={pc: "certificate"}, assumed=R.ASSUMED
     )

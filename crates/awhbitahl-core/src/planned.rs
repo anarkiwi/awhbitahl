@@ -320,6 +320,8 @@ pub struct Observation {
     closing: bool,
     /// `(segment, class)` of the classes past `known` that a call ran.
     met: FxSet<(u32, u32)>,
+    /// The situations every closure ran, those of a refused one included.
+    pub situations: u64,
 }
 
 /// How a run of calls ended early.
@@ -372,6 +374,7 @@ impl Observation {
             known: Vec::new(),
             closing: false,
             met: FxSet::default(),
+            situations: 0,
         }
     }
 
@@ -986,13 +989,19 @@ impl Observation {
         let start = c.node(0, &rest);
         let mut at = 0;
         while at < c.phase.len() {
-            self.explore(&mut c, at as u32)?;
+            let got = self.explore(&mut c, at as u32);
+            if got.is_err() {
+                self.situations += c.steps.len() as u64;
+                got?;
+            }
             if c.steps.len() as u64 > unit.limit {
-                let how = format!("more than the {} situations planned", unit.limit);
-                return Err(refuse("plan", how));
+                self.situations += c.steps.len() as u64;
+                let how = format!("more than {} situations", unit.limit);
+                return Err(refuse("ceiling", how));
             }
             at += 1;
         }
+        self.situations += c.steps.len() as u64;
         let mut out = Closed {
             nodes: c.phase.len() as u64,
             situations: c.steps.len() as u64,

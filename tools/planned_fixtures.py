@@ -11,7 +11,8 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "tests"))
 
-import test_planned as T  # noqa: E402  pylint: disable=wrong-import-position,import-error
+import fixtures as X  # noqa: E402  pylint: disable=wrong-import-position,import-error
+import test_oracle as T  # noqa: E402  pylint: disable=wrong-import-position,import-error
 
 from awhbitahl import facts as F  # noqa: E402  pylint: disable=wrong-import-position
 from awhbitahl import planned as P  # noqa: E402  pylint: disable=wrong-import-position
@@ -20,14 +21,15 @@ from awhbitahl import runfacts as R  # noqa: E402  pylint: disable=wrong-import-
 
 def row(name):
     """One result line of case ``name``."""
-    ram, pc = T.image(name)
+    src, per, _ = T.CASES[name]
+    ram, pc = T.image(src, per)
     t = time.perf_counter()
-    theirs = R.certify([ram], pc, [T.TC.IO])
+    theirs = R.certify([ram], pc, X.VOLATILE)
     old = time.perf_counter() - t
-    seen = P.Watched(ram, pc, [T.TC.IO])
+    seen = P.Watched(ram, pc, X.VOLATILE)
     t = time.perf_counter()
     try:
-        mine = P.certify([ram], pc, [T.TC.IO], bound=True)
+        mine = P.certify([ram], pc, X.VOLATILE)
     except P.Unproven as e:
         return {
             "case": name,
@@ -38,8 +40,8 @@ def row(name):
     rec, diff = mine.certificates[0], F.diff(theirs, mine)
     return {
         "case": name,
-        "kind": rec["planned"]["kind"],
-        "strategy": rec["planned"]["strategy"],
+        "kind": rec["kind"],
+        "strategy": rec["model"]["strategy"],
         "calls": rec["cost"]["calls"],
         "situations": rec["cost"]["situations"],
         "exact": f"{rec['exact']['claim']} by {rec['exact']['by']}",
