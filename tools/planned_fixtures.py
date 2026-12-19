@@ -11,7 +11,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "tests"))
 
-import test_planned as T  # noqa: E402  pylint: disable=wrong-import-position
+import test_planned as T  # noqa: E402  pylint: disable=wrong-import-position,import-error
 
 from awhbitahl import facts as F  # noqa: E402  pylint: disable=wrong-import-position
 from awhbitahl import planned as P  # noqa: E402  pylint: disable=wrong-import-position

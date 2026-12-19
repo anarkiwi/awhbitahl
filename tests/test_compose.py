@@ -17,47 +17,21 @@ from awhbitahl import runfacts as R
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import compose_compare  # noqa: E402  pylint: disable=wrong-import-position
+from fixtures import (
+    CALLED,
+    FOLLOWS,
+    LEADS,
+    LONG,
+    OUTS,
+    PATCHES,
+    PHASED,
+    PHASED_NODES,
+    TWINS,
+    TWINS_FETCH,
+)
 
 PLAY = G.PLAY
 IO = (0xB000, 0xC000)
-
-#: As :data:`~test_segments.VOICES`, each voice putting out the other's position.
-OUTS = G.HEAD + """
-    ldy peer,x
-    lda pos,y
-    sta $b402,x
-""" + G.TAIL
-
-#: The voice run second turns ``skew`` over where the first's position is odd, and puts out
-#: a byte where it is set: it reads a unit before it.
-FOLLOWS = G.HEAD + """
-    cpx #0
-    bne +
-    lda pos+1
-    and #1
-    beq +
-    lda skew
-    eor #1
-    sta skew
-    and #1
-    beq +
-    sta $b404
-+
-""" + G.TAIL
-
-#: As :data:`FOLLOWS`, but the voice run first reading the position of the one run after it.
-LEADS = FOLLOWS.replace("cpx #0", "cpx #1").replace("pos+1", "pos").replace("skew\n", "skew+1\n")
-
-#: As :data:`~test_segments.VOICES`, the header stepping the operand of an immediate load.
-PATCHES = """
-    lda imm+1
-    clc
-    adc #1
-    and #3
-    sta imm+1
-imm lda #0
-    sta $b406
-""" + G.HEAD + G.TAIL
 
 
 def orbit_of(rows):
@@ -257,16 +231,6 @@ def test_the_tool_sets_the_routes_side_by_side(tmp_path, capsys):
     assert "joint" not in json.loads(capsys.readouterr().out.split(" ", 1)[1])
 
 
-#: :data:`~test_segments.VOICES` as a subroutine of play: the cut falls inside it, and the
-#: last segment returns through the address the first pushed.
-CALLED = """
-    jsr voices
-    sta $b408
-    rts
-voices
-""" + G.VOICES
-
-
 def test_a_segment_returning_from_a_subroutine_entered_before_its_cut_takes_its_stack():
     """Segments after the first start with the return address the first pushed, whatever
     the image's stack page held, and each run hands it on unchanged."""
@@ -324,33 +288,6 @@ def test_a_composition_s_nodes_are_compared_with_the_calls_run_whole():
     )
 
 
-#: Voice 1 steps a three-byte counter; voice 0 turns ``skew`` over where the counter's top
-#: byte is odd and puts out a byte where ``skew`` is set. Folding the counter's orbit into
-#: voice 0's state costs more than :data:`FOLD_FIRST` situations; its link takes two values.
-LONG = """
-    ldx #1
-loop cpx #1
-    bne v0
-    inc cnt
-    bne next
-    inc cnt+1
-    bne next
-    inc cnt+2
-    jmp next
-v0  lda cnt+2
-    and #1
-    beq next
-    lda skew
-    eor #1
-    sta skew
-    beq next
-    sta $b404
-next dex
-    bpl loop
-    rts
-cnt !byte 0, 0, 0
-skew !byte 0
-"""
 FOLD_FIRST = 1 << 16
 
 
@@ -415,48 +352,6 @@ def test_a_closed_composition_certifies_its_situations_and_entries(long_composed
         assert (entry[s["skew"]], entry[s["cnt"] + 2] & 1) == (node[0], links[0])
 
 
-#: Voice 1 steps a three-byte counter; voice 0 turns ``tog`` over every call and turns
-#: ``seen`` over where ``tog``'s low bit and the counter's differ, which no call meets: voice 1
-#: steps the counter first, so after voice 0's turn the two bits are equal. Voice 0's exact
-#: nodes ``(tog, seen)`` are ``(0, 0)`` and ``(1, 0)``.
-PHASED = """
-    ldx #1
-loop cpx #1
-    bne v0
-    inc cnt
-    bne next
-    inc cnt+1
-    bne next
-    inc cnt+2
-    jmp next
-v0  lda cnt+2
-    and #1
-    beq +
-    sta $b404
-+   lda seen
-    beq +
-    sta $b405
-+   lda tog
-    eor #1
-    sta tog
-    eor cnt
-    and #1
-    tay
-    lda seen
-    cpy #0
-    beq +
-    eor #1
-+   sta seen
-next dex
-    bpl loop
-    rts
-cnt !byte 0, 0, 0
-tog !byte 0
-seen !byte 0
-"""
-PHASED_NODES = {b"\x00\x00", b"\x01\x00"}
-
-
 @pytest.fixture(scope="module")
 def phased():
     """``(ram, composition)`` of :data:`PHASED` with voice 0 closed over its links."""
@@ -487,42 +382,6 @@ def test_a_closed_unit_reaches_only_the_nodes_some_call_meets(phased):
     _ram, got = phased
     assert got.stats["moduli"][2] == [2, 2]
     assert _closed_nodes(got, 2) == PHASED_NODES
-
-
-#: Voice 1 steps ``cnt`` and ``twin`` alike; voice 0, closed over both with its own phase
-#: ``tog``, stores to ``$b406`` only where they differ. Keyed on its phase each link takes
-#: every value of its class, so the closure meets ``cnt != twin``, a node no call meets.
-TWINS = """
-    ldx #1
-loop cpx #1
-    bne v0
-    inc cnt
-    inc twin
-    jmp next
-v0  lda tog
-    eor #1
-    sta tog
-    eor cnt
-    and #1
-    beq +
-    nop
-+   lda cnt
-    sec
-    sbc twin
-    sta imm+1
-imm lda #0
-    sta $b407
-    beq next
-    sta $b406
-next dex
-    bpl loop
-    rts
-cnt !byte 0
-twin !byte 0
-tog !byte 0
-"""
-#: :data:`TWINS` without the store: the difference reaches only an operand fetched.
-TWINS_FETCH = TWINS.replace("    beq next\n    sta $b406\n", "")
 
 
 def _closed_cert(src):

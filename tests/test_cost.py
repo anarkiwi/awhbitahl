@@ -8,6 +8,7 @@ import pytest
 import test_compose as TC
 import test_inputs as TI
 import test_segments as TS
+from fixtures import MINI, SHORT
 
 from awhbitahl import certificate as V
 from awhbitahl import compose as K
@@ -15,16 +16,6 @@ from awhbitahl import cost, costreport
 from awhbitahl import facts as F
 from awhbitahl import native
 from awhbitahl import runfacts as R
-
-#: A two-voice counter whose state repeats within a few calls.
-SHORT = """
-play:   INC n
-        LDA n
-        AND #3
-        STA n
-        RTS
-n:      .byte 0
-"""
 
 
 @pytest.fixture(scope="module", name="short")
@@ -124,54 +115,6 @@ def test_the_tool_prints_each_record(short, tmp_path, capsys):
     other = tmp_path / "other.pkl"
     other.write_bytes(pickle.dumps(3))
     assert costreport.main([str(other)]) == 2
-
-
-#: Skydive's shape with tiny periods: three voices (``a`` period 251, a 16-bit header
-#: counter ``b``, ``c`` period 134) and a link from ``b``'s top bit into ``c``'s output, so
-#: that voice 3 is closed over its link's values, keyed on ``c``'s phase (congruence), and
-#: sandwiched.
-MINI = """
-    ldx #2
-loop cpx #2
-    bne vb
-    ldy a
-    iny
-    cpy #251
-    bne +
-    ldy #0
-+   sty a
-    jmp next
-vb  cpx #1
-    bne vc
-    inc b
-    bne +
-    inc b+1
-+   jmp next
-vc  ldy c
-    iny
-    cpy #134
-    bne +
-    ldy #0
-+   sty c
-    lda b+1
-    asl
-    lda #0
-    rol
-    sta t
-    tya
-    eor t
-    and #1
-    beq +
-    sta $b404
-+
-next dex
-    bpl loop
-    rts
-a !byte 0
-b !byte 0, 0
-c !byte 0
-t !byte 0
-"""
 
 
 def test_the_skydive_miniature_counts(monkeypatch):

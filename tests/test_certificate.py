@@ -18,6 +18,9 @@ from awhbitahl.native import Learner, Remap
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import cover_verify  # noqa: E402  pylint: disable=wrong-import-position
+from fixtures import IO_STATE, LATE_IO
+from fixtures import PHASED_COVER as PHASED
+from fixtures import STALLS, TRANSIENT, WIDE
 
 PLAY = T.PLAY
 SOURCES = {
@@ -75,24 +78,6 @@ def test_a_wrong_period_or_preperiod_is_no_repeat():
     assert late.failed == "repeat" and "already repeat at the entry of call 15" in late.detail
     twice = V.verify(ram, dataclasses.replace(cert, period=30))
     assert twice.failed == "repeat" and "already repeat at the entry of call 15" in twice.detail
-
-
-TRANSIENT = """
-    lda once
-    bne +
-    inc once
-    sta $0400
-+   ldx i
-    lda tab,x
-    inx
-    txa
-    and #1
-    sta i
-    rts
-once !byte 0
-i    !byte 0
-tab  !byte 1, 2
-"""
 
 
 def test_a_preperiod_is_the_entry_the_feed_locations_return_to():
@@ -189,19 +174,6 @@ def test_a_feed_location_depending_on_state_outside_the_feed_set_is_not_autonomo
         assert got.detail == "$%04X is tainted by $%04X, outside the feed set" % (s["k"], s["j"])
 
 
-IO_STATE = """
-    ldx $b400
-    lda tab,x
-    sta $0400
-    inx
-    txa
-    and #3
-    sta $b400
-    rts
-tab !byte 1, 2, 3, 4
-"""
-
-
 def test_excluded_state_that_taints_an_address_is_reported_as_assumed():
     ram, _, cert = certified(IO_STATE, exclude=(C.STACK, IO))
     assert (
@@ -280,27 +252,6 @@ def test_a_taint_of_other_calls_than_those_replayed_is_refused(monkeypatch):
     assert got.failed == "replay" and "not the calls replayed" in got.detail
 
 
-WIDE = """
-    inc lo
-    bne +
-    inc hi
-+   ldx hi
-    lda $0400,x
-    ldy mod
-    lda tab,y
-    iny
-    cpy #3
-    bne +
-    ldy #0
-+   sty mod
-    rts
-lo  !byte 0
-hi  !byte 0
-mod !byte 0
-tab !byte 1, 2, 3
-"""
-
-
 def test_no_cover_point_says_what_has_not_repeated():
     ram, s = T.image(WIDE)
     got = V.certify(ram, PLAY, 2000, learn=600)
@@ -318,17 +269,6 @@ def test_a_late_dependence_is_certified_after_relearning():
     ram, s, cert = certified(T.LATE, learn=50)
     assert cert.feed == (s["m"], s["k"]) and cert.calls == 768
     assert V.verify(ram, cert).ok
-
-
-STALLS = """
-    inc n
-    lda n
-    cmp #200
-    bne +
--   jmp -
-+   rts
-n   !byte 0
-"""
 
 
 def test_certifying_a_call_that_never_returns_raises():
@@ -399,25 +339,6 @@ def test_tainting_every_call_in_runs_is_tainting_them_in_one(name, monkeypatch):
     assert V.verify(ram, cert).ok
 
 
-PHASED = """
-    lda hi
-    cmp #$10
-    bcs late
-    %s
-    jmp count
-late
-    %s
-count
-    inc lo
-    bne +
-    inc hi
-+   lda hi
-    and #$1f
-    sta hi
-    rts
-lo  !byte 0
-hi  !byte 0
-"""
 #: A register's read before any write of it, and its write, by name.
 READS = {
     "X": ("lda $2000,x", "ldx #5"),
@@ -456,28 +377,6 @@ def test_a_register_read_in_one_run_and_written_in_another_is_state(reg, reads_f
         got = V.verify(ram, cert, taint=taint)
         assert got.failed in ("address", "control"), (taint, got)
         assert got.detail.endswith("is tainted by %s, outside the feed set" % reg), got.detail
-
-
-LATE_IO = """
-    inc $b400
-    lda $b400
-    cmp #20
-    bne +
-    lda #1
-    sta f
-+   lda c
-    clc
-    adc f
-    adc #1
-    and #3
-    sta c
-    tax
-    lda tab,x
-    rts
-c   !byte 0
-f   !byte 0
-tab !byte 1, 2, 3, 4
-"""
 
 
 def test_a_conflict_relearning_does_not_explain_raises_at_the_limit(monkeypatch):

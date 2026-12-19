@@ -1,6 +1,6 @@
 """awhbitahl.planned: facts from one observed run and the proof its model chooses."""
 
-import planned_oracle as O
+import oracle as O
 import pytest
 import test_compose as TC
 import test_cost as TK
@@ -47,12 +47,12 @@ PLAYED = {"mini": 1 << 17, "peer-long": 2 * 151 * 157, "long": 1 << 18, "phased"
 def test_the_facts_are_what_playing_the_calls_shows(name):
     ram, pc = image(name)
     mine = P.certify([ram], pc, [TC.IO])
-    acc, edges, stored, fetched = O.played(ram, pc, PLAYED.get(name, 1 << 13))
-    assert mine.accesses == acc and mine.edges == frozenset(edges)
+    got = O.played(ram, pc, PLAYED.get(name, 1 << 13))
+    assert mine.accesses == got.accesses and mine.edges == got.edges
     for a, values in mine.cells.items():
-        assert stored.get(a, set()) <= set(values), f"${a:04X}"
+        assert got.stored.get(a, set()) <= set(values), f"${a:04X}"
     for a, values in mine.fetches.items():
-        assert fetched.get(a, set()) <= set(values), f"${a:04X}"
+        assert got.fetched.get(a, set()) <= set(values), f"${a:04X}"
     rec = mine.certificates[0]
     assert rec["exact"]["claim"] == "exact" and not any(rec["exact"]["only_claimed"].values())
     assert rec["cost"]["repeated"] == {"calls": 0, "situations": 0}
