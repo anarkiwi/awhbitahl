@@ -27,7 +27,7 @@ use jennings_core::run::{returned, AddrSet, Stop};
 
 const LOCS: usize = REG as usize + 16;
 /// The registers a segment's start sets: A, X, Y, SP and the flags but B.
-const START_REGS: u32 = 0x6F0F;
+pub(crate) const START_REGS: u32 = 0x6F0F;
 
 /// What a run of one segment touches: what it reads before writing, what it writes, its
 /// accesses and edges.
@@ -98,6 +98,12 @@ impl Watcher {
             self.touched[l] = self.stamp << 1 | 1;
             self.wrote.push(loc);
         }
+    }
+
+    /// Whether the run in progress, or the last one, wrote `loc`.
+    #[inline]
+    pub(crate) fn has_written(&self, loc: u32) -> bool {
+        self.touched[loc as usize] == self.stamp << 1 | 1
     }
 }
 
@@ -219,8 +225,8 @@ pub struct Noted {
     pub early: Vec<bool>,
     writable: Vec<bool>,
     first: Vec<u32>,
-    stamp: u32,
-    last: Option<u64>,
+    pub(crate) stamp: u32,
+    pub(crate) last: Option<u64>,
 }
 
 impl Noted {
@@ -242,7 +248,7 @@ impl Noted {
     }
 
     #[inline(always)]
-    fn wrote(&mut self, a: u16, v: u8) {
+    pub(crate) fn wrote(&mut self, a: u16, v: u8) {
         if self.writable[a as usize] {
             self.stored[a as usize][v as usize >> 6] |= 1 << (v & 63);
         }
@@ -250,9 +256,9 @@ impl Noted {
 }
 
 /// `inner` with [`Noted`] told each instruction's bytes, each store and each data access.
-struct Noting<'a, B: Bus> {
-    inner: &'a mut B,
-    n: &'a mut Noted,
+pub(crate) struct Noting<'a, B: Bus> {
+    pub(crate) inner: &'a mut B,
+    pub(crate) n: &'a mut Noted,
 }
 
 impl<B: Bus> Bus for Noting<'_, B> {
@@ -381,7 +387,7 @@ pub(crate) fn run_segment<B: Bus>(
 }
 
 /// The driver's start of a call, as `run_to_rts` makes it: the return pushed, A and PC set.
-fn enter<B: Bus>(cpu: &mut Cpu, bus: &mut B, w: &mut Watcher, pc: u16, acc: u8) {
+pub(crate) fn enter<B: Bus>(cpu: &mut Cpu, bus: &mut B, w: &mut Watcher, pc: u16, acc: u8) {
     let mut watched = Watch { inner: bus, w };
     for byte in [0x00, 0x01] {
         watched.write(0x100 | cpu.sp as u16, byte);
@@ -466,7 +472,7 @@ pub struct Refusal {
     pub at: Option<u16>,
 }
 
-fn refuse(failed: &'static str, detail: String) -> Refusal {
+pub(crate) fn refuse(failed: &'static str, detail: String) -> Refusal {
     Refusal {
         failed,
         detail,

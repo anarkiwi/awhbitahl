@@ -1,0 +1,97 @@
+"""Facts of PSID files by one observation and the proof its model chooses (docs/planned.md).
+
+python tools/planned_facts.py SID... [--ref DIR] [--out DIR] [--kinds] [--songs N]
+"""
+
+import argparse
+import json
+import pathlib
+import pickle
+import sys
+import time
+
+from reference_facts import states_of, volatile
+
+from awhbitahl import facts as F
+from awhbitahl import planned as P
+
+
+def kinds(path, songs):
+    """Print the model of each of the first ``songs`` start states of ``path`` as it is when
+    it chooses a proof, with the seconds the observation and the model took."""
+    play, states = states_of(path)
+    for k, state in enumerate(states[:songs]):
+        t = time.perf_counter()
+        seen, calls = P.Watched(state, play, volatile()), P.FIRST
+        while True:
+            out = P.model(seen.run(calls))
+            if out.kind != "undecided" or calls >= P.LIMIT:
+                break
+            calls = min((P.GROW if calls < P.SECOND else 2) * calls, P.LIMIT)
+        took = time.perf_counter() - t
+        print(f"{pathlib.Path(path).stem} song {k}: {took:.2f}s (observe {seen.seconds:.2f}s)")
+        print("\n".join("  " + line for line in P.table(out)), flush=True)
+
+
+def row(path, ref, out):
+    """One result line of ``path`` certified, compared with its reference in ``ref``."""
+    name = pathlib.Path(path).stem
+    play, states = states_of(path)
+    t = time.perf_counter()
+    try:
+        facts = P.certify(states, play, volatile())
+    except P.Unproven as e:
+        return {"tune": name, "unproven": str(e)[:300], "seconds": round(time.perf_counter() - t, 2)}
+    took = time.perf_counter() - t
+    if out is not None:
+        with open(pathlib.Path(out) / f"{name}.pkl", "wb") as f:
+            pickle.dump(facts, f)
+    recs = facts.certificates
+    got = {
+        "tune": name,
+        "songs": len(recs),
+        "kind": sorted({r["kind"] for r in recs}),
+        "strategy": sorted({r["strategy"] for r in recs}),
+        "calls": sum(r["cost"]["calls"] for r in recs),
+        "situations": sum(r["cost"]["situations"] for r in recs),
+        "exact": sorted({f"{r['exact']['claim']} by {r['exact']['by']}" for r in recs}),
+        "seconds": round(took, 2),
+        "stages": {
+            k: round(sum(r["cost"]["seconds"].get(k, 0) for r in recs), 2)
+            for k in ("observe", "model", "close", "facts")
+        },
+    }
+    base = pathlib.Path(ref) / f"{name}.pkl" if ref else None
+    if base is not None and base.exists():
+        with open(base, "rb") as f:
+            old = pickle.load(f)
+        got["reference_seconds"] = round(old["seconds"], 1)
+        if old["facts"] is None:
+            got["diff"] = "reference unproven"
+        else:
+            diff = F.diff(old["facts"], facts)
+            got["diff"] = {k: {h: len(v) for h, v in d.items()} for k, d in diff.items()} or "same"
+            if diff:
+                got["first"] = {k: {h: v[:4] for h, v in d.items()} for k, d in diff.items()}
+    return got
+
+
+def main(argv=None):
+    """Print the kinds, or certify each PSID and compare."""
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("sids", nargs="+")
+    ap.add_argument("--ref", help="directory of tools/reference_facts.py pickles")
+    ap.add_argument("--out", help="directory to pickle the facts in")
+    ap.add_argument("--kinds", action="store_true", help="observe and model only")
+    ap.add_argument("--songs", type=int, default=1, help="with --kinds, the songs modelled")
+    args = ap.parse_args(argv)
+    for path in args.sids:
+        if args.kinds:
+            kinds(path, args.songs)
+        else:
+            print(json.dumps(row(path, args.ref, args.out), default=str), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
