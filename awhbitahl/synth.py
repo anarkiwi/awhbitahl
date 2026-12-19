@@ -19,6 +19,7 @@ from awhbitahl import components as C
 from awhbitahl import compose as K
 from awhbitahl import runfacts as R
 from awhbitahl.facts import MAX_CYCLES, Facts, kept_scratch, merge
+from awhbitahl.layout import NO_DATA, ROOT_REGS, TAINT_REGS, access_fields, flat
 from awhbitahl.native import REG, Learner, mpu_of
 from awhbitahl.synthcopies import Closing, copy_of, mapped
 from awhbitahl.synthdomain import (
@@ -50,20 +51,8 @@ ASSUMED = R.ASSUMED + (
     "each within the values its kind of byte may hold",
 )
 #: Per register location of the taint that a state may change, ``(register, bit of P)``.
-REGISTERS = {
-    REG + 1: ("x", None),
-    REG + 2: ("y", None),
-    REG + 8: ("p", 0),
-    REG + 9: ("p", 1),
-    REG + 10: ("p", 2),
-    REG + 11: ("p", 3),
-    REG + 13: ("p", 6),
-    REG + 14: ("p", 7),
-}
-_ROOT_REGS = {"X": REG + 1, "Y": REG + 2, "C": REG + 8, "Z": REG + 9, "I": REG + 10}
-_ROOT_REGS.update({"D": REG + 11, "V": REG + 13, "N": REG + 14})
+REGISTERS = TAINT_REGS
 TIERS = 3
-_NO_DATA = ("imm", "impl", "acc", "rel")
 #: The modes whose operand alone names the byte accessed, with their instructions' sizes.
 _DIRECT = {"zp": 2, "abs": 3}
 #: Per opcode, whether its operand names the address it accesses.
@@ -192,11 +181,6 @@ def _paged(log, n, counts):
     return ends - counts, ends, np.repeat(np.arange(n, dtype=np.int64), counts)
 
 
-def _fields(log):
-    """``(pcs, store, addr)`` of each access of an access log."""
-    return log >> 17, log >> 16 & 1, log & 0xFFFF
-
-
 class _Source:
     """A start state's certified calls as situations: the census of its certificate's calls
     holds each class's first call's entry state, restored on demand, and one native pass
@@ -211,7 +195,7 @@ class _Source:
         n = self.census.classes
         _, log, counts = self.m.class_accesses(self.census, pc, 0, MAX_CYCLES, n)
         self.log = log.astype(np.int64)
-        self.pcs, self.store, self.addr = _fields(self.log)
+        self.pcs, self.store, self.addr = access_fields(self.log)
         self.starts, self.ends, self.owner = _paged(self.log, n, counts)
         self.traced, self.peeked = None, {}
 
@@ -255,7 +239,7 @@ class _Source:
     def situation(self, cls):
         """``(mem, (x, y, p))`` at the entry of class ``cls``'s first call."""
         mem, regs = self._entry(cls)
-        return bytes(mem)[:0x10000], regs
+        return flat(mem), regs
 
 
 class _Units(_Source):
@@ -288,7 +272,7 @@ class _Units(_Source):
         }
         counts = [log.size for log in logs]
         self.log = np.concatenate(logs) if logs else np.zeros(0, np.int64)
-        self.pcs, self.store, self.addr = _fields(self.log)
+        self.pcs, self.store, self.addr = access_fields(self.log)
         self.starts, self.ends, self.owner = _paged(self.log, len(logs), counts)
         sizes = [r.size for r in ran]
         self.traced = (
@@ -310,7 +294,7 @@ class _Call:
     def __init__(self, label, mem, regs, pc):
         self.label, self.mem, self.state_regs = label, mem, regs
         pcs, self.log, _ = _run(mem, regs, pc)
-        self.pcs, self.store, self.addr = _fields(self.log)
+        self.pcs, self.store, self.addr = access_fields(self.log)
         self.starts, self.ends, self.owner = _paged(self.log, 1, [self.log.size])
         self.executed = set(pcs.tolist())
         names = {"x": regs[0], "y": regs[1], "p": regs[2]}
@@ -374,7 +358,7 @@ def _reach_pcs(image, need):
         if OPCODES[image[path[k]]][1] == "rel" and path[k] not in ways:
             path = path[k + 1 :]
             break
-    return {q for q in path if OPCODES[image[q]][1] not in _NO_DATA}
+    return {q for q in path if OPCODES[image[q]][1] not in NO_DATA}
 
 
 class _Search:
@@ -552,7 +536,7 @@ class _Search:
         if root.kind == "load":
             mine = log[(log >> 17 == root.pc) & (log >> 16 & 1 == 0)] & 0xFFFF
             return int(mine[-1]) if mine.size else None
-        return _ROOT_REGS.get(root.at) if root.kind == "register" else None
+        return ROOT_REGS.get(root.at) if root.kind == "register" else None
 
     def _set(self, loc, mem, regs, mask, bits):
         """The change setting ``loc``'s ``mask`` bits to ``bits`` where its domain allows."""
@@ -636,7 +620,7 @@ class _Search:
             self.refuse("does not return within the cycle budget")
             return False
         dom, image = self.ctx.dom, self.ctx.image
-        at, store, ea = log >> 17, log >> 16 & 1, log & 0xFFFF
+        at, store, ea = access_fields(log)
         stack = (ea >= C.STACK.start) & (ea < C.STACK.stop)
         loads = (store == 0) & ~stack
         if dom.volatile[ea[loads]].any():
@@ -745,7 +729,7 @@ def _keys(src, classes, values, needed):
             np.maximum.at(last, owner[mine], pos[mine])
             loc[last >= 0] = addr[last[last >= 0]]
         elif root.kind == "register":
-            loc[:] = _ROOT_REGS.get(root.at, -1)
+            loc[:] = ROOT_REGS.get(root.at, -1)
         writer = np.full(count, -1, np.int64)
         if ((loc >= 0) & (loc < REG)).any():
             hit = addr == loc[owner]

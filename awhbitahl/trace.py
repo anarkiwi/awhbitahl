@@ -16,11 +16,13 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 import numpy as np
-from cloudchaymber.isa import OPCODES, is_memory, is_rmw
+from cloudchaymber.isa import OPCODES, is_memory
 from cloudchaymber.strided import Strided, fold
 from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
 from tqdm import tqdm
+
+from awhbitahl.layout import N_ACC, edge_key
 
 __all__ = ["EA", "Facts", "Session", "collect"]
 
@@ -144,11 +146,10 @@ class Facts:
 #: Effective-address modes of :class:`EA`, by code.
 MODES = ("zp", "abs", "zpx", "zpy", "absx", "absy", "indx", "indy")
 _MODE = np.full(256, -1, np.int64)
-_K = np.ones(256, np.int64)
 for _op, (_, _md) in OPCODES.items():
     if _md in MODES and is_memory(_op):
         _MODE[_op] = MODES.index(_md)
-        _K[_op] = (2 if _md in ("indx", "indy") else 0) + (2 if is_rmw(_op) else 1)
+_K = np.where(_MODE >= 0, N_ACC, 1)
 
 
 class EA:
@@ -257,7 +258,7 @@ class Session:
             h -= np.repeat(np.array(sp0, np.int32), n)
             h[first] = 0
             p32 = pc.astype(np.uint32)
-            edges = (p32[:-1] << 16) | p32[1:]
+            edges = edge_key(p32[:-1], p32[1:])
             keep = np.ones(len(edges), bool)
             keep[first[1:] - 1] = False
             self.keys[(pc << 9) | (h + 0x100)] = True

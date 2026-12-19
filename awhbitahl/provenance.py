@@ -16,12 +16,21 @@ from cloudchaymber.isa import (
     INDEX_REG,
 )
 from cloudchaymber.isa import MEM_MODES as _MEM
-from cloudchaymber.isa import OPCODES, PAGE_CROSS, is_rmw, is_store, length, pointer_bytes
+from cloudchaymber.isa import (
+    OPCODES,
+    PAGE_CROSS,
+    RMW_MNEMONICS,
+    is_rmw,
+    is_store,
+    length,
+    pointer_bytes,
+)
 from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
 from tqdm import tqdm
 
 from awhbitahl import trace
+from awhbitahl.layout import flat
 
 __all__ = [
     "gather",
@@ -85,7 +94,7 @@ class Starts:
         their free bytes and those where one of them differs from the first state."""
         if len(states) == 0:
             return self
-        extra = np.stack([np.frombuffer(bytes(s), np.uint8)[:0x10000] for s in states])
+        extra = np.stack([np.frombuffer(flat(s), np.uint8) for s in states])
         free = self.mask
         free[(extra != self.states[0]).any(axis=0)] = True
         free &= self.kept
@@ -107,8 +116,8 @@ def gather(image, states, volatile):  # pylint: disable=redefined-outer-name
     kept = ~masks.mask([(0x100, 0x200), *volatile])
     if any(len(bytes(s.memory)) < 0x10000 for s in states):
         raise ValueError("start states: each memory is 64 KiB")
-    mem = np.stack([np.frombuffer(bytes(s.memory), np.uint8)[:0x10000] for s in states])
-    base = np.frombuffer(bytes(image), np.uint8)[:0x10000]
+    mem = np.stack([np.frombuffer(flat(s.memory), np.uint8) for s in states])
+    base = np.frombuffer(flat(image), np.uint8)
     stored = np.zeros(0x10000, dtype=bool)
     for s, m in zip(states, mem):
         if s.stored is None:
@@ -129,7 +138,7 @@ def native(volatile, max_cycles=MAX_CYCLES):
     near = np.flatnonzero(vol | np.roll(vol, 0x100)).tolist()
 
     def machine(mem, pc, a):
-        s = trace.Session(bytes(mem)[:0x10000], max_cycles, True, None)
+        s = trace.Session(flat(mem), max_cycles, True, None)
         bus = _Bus(s.mem, s.mpu._core, vol)
         top = s.mpu.sp
         s.mem.observe_data_access(on_read=bus.access, on_write=bus.access, reads=near, stack=True)
@@ -139,7 +148,7 @@ def native(volatile, max_cycles=MAX_CYCLES):
             s.mem.observe_data_access(None, None)
         if s.mpu.pc != 2:
             raise RuntimeError(f"init at ${pc:04X} with A=${a:02X}: did not return")
-        mem[:0x10000] = bytes(s.mem)[:0x10000]
+        mem[:0x10000] = flat(s.mem)
         bus.written.update(_pushed(mem, top, s.fold()[0]))
         return bus.log, sorted(bus.written)
 
@@ -154,7 +163,7 @@ class _Bus:
 
     def __init__(self, memory, core, vol):
         self.memory, self.core, self.vol = memory, core, vol
-        self.held = bytearray(bytes(memory)[:0x10000])
+        self.held = bytearray(flat(memory))
         self.log, self.written = [], set()
 
     def _dummy(self, x):
@@ -270,7 +279,6 @@ _REG_ALU = {"INX": "x", "DEX": "x", "INY": "y", "DEY": "y", "SBX": "x"}
 _ACC_ALU = {"AND", "ORA", "EOR", "ANE", "LXA", "ALR", "ARR", "ANC"}
 #: Where :meth:`Run.call` stops besides the return: before an instruction the run wrote.
 STAGE = "stage"
-_RMW = {"ASL", "LSR", "ROL", "ROR", "INC", "DEC", "SLO", "RLA", "SRE", "RRA", "ISC", "DCP"}
 _SHIFT = {"ASL", "LSR", "ROL", "ROR", "SLO", "RLA", "SRE", "RRA", "ALR", "ARR"}
 
 
@@ -423,7 +431,7 @@ class Run:  # pylint: disable=too-many-instance-attributes
             reg["a"] = _eor(reg["a"], mtag, a0, mpu.a)
         elif name in _ACC_ALU or mode == "acc":
             reg["a"] = None if reg["a"] is None and mtag is None else X
-        elif name in _RMW and mode in _MEM:
+        elif name in RMW_MNEMONICS and mode in _MEM:
             self.tags[ea] = mtag = None if mtag is None else X
             if name in ("SLO", "RLA", "SRE", "RRA", "ISC"):
                 reg["a"] = None if reg["a"] is None and mtag is None else X

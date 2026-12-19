@@ -15,6 +15,7 @@ from cloudchaymber.isa import OPCODES
 
 from awhbitahl import components as C
 from awhbitahl.facts import footprint
+from awhbitahl.layout import flat
 
 __all__ = ["Domain", "base_key", "dispatched", "domain", "memory", "proof_args", "accesses_of"]
 
@@ -82,7 +83,7 @@ class Domain(NamedTuple):
 
 def memory(state):
     """The address space of a start state: a :class:`~awhbitahl.provenance.State` or bytes."""
-    return bytes(getattr(state, "memory", state))[:0x10000]
+    return flat(getattr(state, "memory", state))
 
 
 def base_key(image, q):

@@ -7,11 +7,10 @@ from typing import NamedTuple
 from cloudchaymber.flow.memory import INDEXED
 from cloudchaymber.isa import OPCODES, length
 
+from awhbitahl.layout import NO_DATA
 from awhbitahl.native import REG
 
 __all__ = ["Closing", "copy_of", "mapped"]
-
-_NO_DATA = ("imm", "impl", "acc", "rel")
 
 
 class Closing(NamedTuple):
@@ -41,7 +40,7 @@ def copy_of(image, closing, side):
         theirs = int.from_bytes(bytes(image[(q + k) & 0xFFFF] for k in range(1, size)), "little")
         if mode == "rel" and ours != theirs:
             break
-        if mode not in _NO_DATA:
+        if mode not in NO_DATA:
             if names.get((mode, ours), theirs) != theirs:
                 break
             names[(mode, ours)] = theirs
