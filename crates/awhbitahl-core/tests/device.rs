@@ -1,6 +1,6 @@
 //! Orbits and memo orbits on machines whose devices answer the calls' reads.
 
-use awhbitahl_core::{memo_orbit, orbit, End, Grain, Orbit};
+use awhbitahl_core::{orbit, End, Orbit};
 use jennings_core::device::*;
 use jennings_core::*;
 
@@ -196,7 +196,7 @@ fn image(code: &[u8]) -> Box<[u8; 0x10000]> {
 }
 
 /// The plain orbit of `code` on the machine `make()` gives, over all RAM.
-fn brute(code: &[u8], make: &dyn Fn() -> Machine, limit: usize) -> (Orbit, Box<[u8; 0x10000]>) {
+fn orbit_on(code: &[u8], make: &dyn Fn() -> Machine, limit: usize) -> Orbit {
     let (mut ram, mut cpu, mut m) = (image(code), Cpu::new(), make());
     let vol = AddrSet::default();
     let mut bus = DevBus::new(&mut *ram, &mut m);
@@ -209,7 +209,7 @@ fn brute(code: &[u8], make: &dyn Fn() -> Machine, limit: usize) -> (Orbit, Box<[
         }
         h
     };
-    let o = orbit(
+    orbit(
         &mut cpu,
         &mut bus,
         PLAY,
@@ -220,36 +220,7 @@ fn brute(code: &[u8], make: &dyn Fn() -> Machine, limit: usize) -> (Orbit, Box<[
         &vol,
         digest,
         || false,
-    );
-    (o, ram)
-}
-
-/// The memo's orbit at every grain equals [`brute`]'s, RAM left included.
-fn agree(code: &[u8], make: &dyn Fn() -> Machine, limit: usize) -> Orbit {
-    let want = brute(code, make, limit);
-    for grain in [Grain::Call, Grain::Sub, Grain::Loop, Grain::Split] {
-        let (mut ram, mut cpu, mut m) = (image(code), Cpu::new(), make());
-        let vol = AddrSet::default();
-        let keep: AddrSet = (0..0x300u16).collect();
-        let mut bus = DevBus::new(&mut *ram, &mut m);
-        let (got, _) = memo_orbit(
-            &mut cpu,
-            &mut bus,
-            PLAY,
-            0,
-            MAX_CYCLES,
-            limit,
-            None,
-            &vol,
-            &keep,
-            &[],
-            grain,
-            || false,
-        );
-        assert_eq!(got, want.0, "{grain:?}");
-        assert!(ram == want.1, "{grain:?}: RAM");
-    }
-    want.0
+    )
 }
 
 /// LDA $B020 ; AND #$0F ; ADC #1 ; STA $B020 ; STA $11 ; LDX $10 ; INX ; STX $10 ; RTS.
@@ -261,7 +232,7 @@ const LATCHED: &[u8] = &[
 #[test]
 fn a_latched_register_is_state_and_closes_with_the_ram() {
     let lat = latch();
-    let o = agree(LATCHED, &|| machine(&[&lat], &[1000]), 2000);
+    let o = orbit_on(LATCHED, &|| machine(&[&lat], &[1000]), 2000);
     assert_eq!((o.end, o.states), (End::Closed, 257));
 }
 
@@ -273,7 +244,7 @@ const LATE: &[u8] = &[
 #[test]
 fn a_part_read_late_restarts_the_search_for_a_repeat() {
     let lat = latch();
-    let o = agree(LATE, &|| machine(&[&lat], &[1000]), 2000);
+    let o = orbit_on(LATE, &|| machine(&[&lat], &[1000]), 2000);
     assert_eq!((o.end, o.states), (End::Closed, 65 + 256));
 }
 
@@ -286,22 +257,22 @@ const COUNTED: &[u8] = &[
 #[test]
 fn a_counter_repeats_where_calls_are_frame_locked_and_not_elsewhere() {
     let c = counter(1000);
-    let locked = agree(COUNTED, &|| machine(&[&c], &[1000]), 3000);
+    let locked = orbit_on(COUNTED, &|| machine(&[&c], &[1000]), 3000);
     assert_eq!((locked.end, locked.states), (End::Closed, 257));
     let short = counter(100);
-    let drift = agree(COUNTED, &|| machine(&[&short], &[101]), 30_000);
+    let drift = orbit_on(COUNTED, &|| machine(&[&short], &[101]), 30_000);
     assert_eq!((drift.end, drift.states), (End::Closed, 6401));
-    let tuple = agree(COUNTED, &|| machine(&[&c], &[600, 400]), 3000);
+    let tuple = orbit_on(COUNTED, &|| machine(&[&c], &[600, 400]), 3000);
     assert_eq!((tuple.end, tuple.states), (End::Closed, 257));
 }
 
 #[test]
 fn a_device_schedules_calls_that_jitter_with_their_returns() {
     let (c, q) = (counter(1000), irq(1000));
-    let o = agree(COUNTED, &|| machine(&[&c, &q], &[]), 3000);
+    let o = orbit_on(COUNTED, &|| machine(&[&c, &q], &[]), 3000);
     assert_eq!(o.end, End::Closed);
     let carried = [&[0x69, 0x00, 0x85, 0x13, 0x86, 0x14][..], COUNTED].concat();
-    let o = agree(&carried, &|| machine(&[&c, &q], &[]), 3000);
+    let o = orbit_on(&carried, &|| machine(&[&c, &q], &[]), 3000);
     assert_eq!(o.end, End::Closed);
 }
 
@@ -325,9 +296,9 @@ fn an_input_is_volatile_only_in_its_parts_banks() {
     );
     let mut code = vec![0xA9, 0x2F, 0x85, 0x00];
     code.extend_from_slice(SWITCHED);
-    let o = agree(&code, &|| machine(&[&c], &[1000]), 600);
+    let o = orbit_on(&code, &|| machine(&[&c], &[1000]), 600);
     assert_eq!((o.end, o.states), (End::Closed, 257));
-    let o = agree(
+    let o = orbit_on(
         &[
             0xA9, 0x2F, 0x85, 0x00, 0xA9, 0x37, 0x85, 0x01, 0xAD, 0x13, 0xB0, 0x60,
         ],
@@ -341,7 +312,7 @@ fn an_input_is_volatile_only_in_its_parts_banks() {
 fn an_input_ends_the_orbit_as_volatile() {
     let c = counter(1000);
     let code = [0xAD, 0x13, 0xB0, 0x60];
-    let o = agree(&code, &|| machine(&[&c], &[1000]), 100);
+    let o = orbit_on(&code, &|| machine(&[&c], &[1000]), 100);
     assert_eq!((o.end, o.states), (End::Volatile, 1));
 }
 
@@ -353,8 +324,8 @@ const STALLED: &[u8] = &[
 #[test]
 fn stolen_cycles_move_later_reads_alike_in_the_memo_and_the_plain_orbit() {
     let (c, s) = (counter(1000), stealer(1000, 300, 40));
-    let o = agree(STALLED, &|| machine(&[&c, &s], &[1000]), 3000);
+    let o = orbit_on(STALLED, &|| machine(&[&c, &s], &[1000]), 3000);
     assert_eq!((o.end, o.states), (End::Closed, 257));
-    let o = agree(STALLED, &|| machine(&[&c, &s], &[997]), 3000);
+    let o = orbit_on(STALLED, &|| machine(&[&c, &s], &[997]), 3000);
     assert_eq!(o.end, End::Open);
 }

@@ -1,8 +1,8 @@
 use std::cell::RefCell;
 
 use awhbitahl_core::{
-    cells_digest, learn, memo_orbit, orbit, periods, trajectory, CellSpans, Census, End, Grain,
-    Learn, Orbit, Period, CONST, REG,
+    cells_digest, learn, orbit, periods, trajectory, CellSpans, Census, End, Learn, Orbit, Period,
+    CONST, REG,
 };
 use jennings_core::{
     access_key, Access, AddrSet, Cpu, FlatMemory, Hooks, Remap, Stop, AS_IS, ZERO,
@@ -165,9 +165,8 @@ fn orbit_runs_under_the_remap() {
     assert!(o.accesses.contains(&access_key(0x1000, true, 0x10)));
 }
 
-/// [`memo_orbit`] of `m` from `$1000` over page zero at each grain, each equal to [`orbit`]
-/// there in what it finds and the state it leaves.
-fn memo_orbits(
+/// [`orbit`] of `m` from `$1000` over page zero, stopped after `stop_after` polls.
+fn orbit_of(
     m: &[u8; 0x10000],
     limit: usize,
     remap: Option<&Remap>,
@@ -175,14 +174,10 @@ fn memo_orbits(
     stop_after: Option<usize>,
 ) -> Orbit {
     let mut polls = 0;
-    let stopped = |polls: &mut usize| {
-        *polls += 1;
-        stop_after.is_some_and(|n| *polls > n)
-    };
-    let (mut want_m, mut want_c) = (Box::new(*m), Cpu::new());
-    let want = orbit(
-        &mut want_c,
-        &mut *want_m,
+    let (mut ram, mut cpu) = (Box::new(*m), Cpu::new());
+    orbit(
+        &mut cpu,
+        &mut *ram,
         0x1000,
         0,
         1000,
@@ -190,50 +185,30 @@ fn memo_orbits(
         remap,
         vol,
         zero_page,
-        || stopped(&mut polls),
-    );
-    let keep: AddrSet = (0..0x100).collect();
-    for grain in [Grain::Call, Grain::Sub, Grain::Loop, Grain::Split] {
-        let (mut got_m, mut got_c, mut polls) = (Box::new(*m), Cpu::new(), 0);
-        let (got, stats) = memo_orbit(
-            &mut got_c,
-            &mut *got_m,
-            0x1000,
-            0,
-            1000,
-            limit,
-            remap,
-            vol,
-            &keep,
-            &[],
-            grain,
-            || stopped(&mut polls),
-        );
-        assert_eq!(got, want, "{grain:?}");
-        assert!(got_m == want_m && got_c == want_c, "{grain:?}");
-        assert_eq!(stats.dropped, 0);
-        assert!(stats.calls >= want.states as u64 - (want.end != End::Closed) as u64);
-    }
-    want
+        || {
+            polls += 1;
+            stop_after.is_some_and(|n| polls > n)
+        },
+    )
 }
 
 #[test]
-fn memo_orbit_is_the_orbit() {
+fn an_orbit_ends_open_volatile_jammed_or_stopped() {
     let none = AddrSet::default();
     let m = counter();
-    assert_eq!(memo_orbits(&m, 100, None, &none, None).end, End::Closed);
-    assert_eq!(memo_orbits(&m, 2, None, &none, None).end, End::Open);
-    assert_eq!(memo_orbits(&m, 3, None, &none, None).end, End::Closed);
+    assert_eq!(orbit_of(&m, 100, None, &none, None).end, End::Closed);
+    assert_eq!(orbit_of(&m, 2, None, &none, None).end, End::Open);
+    assert_eq!(orbit_of(&m, 3, None, &none, None).end, End::Closed);
     let vol: AddrSet = [0x10].into_iter().collect();
-    assert_eq!(memo_orbits(&m, 100, None, &vol, None).end, End::Volatile);
+    assert_eq!(orbit_of(&m, 100, None, &vol, None).end, End::Volatile);
     let jam = ram(&[(0x1000, &[0x02])]);
-    assert_eq!(memo_orbits(&jam, 100, None, &none, None).end, End::Jam);
-    assert_eq!(memo_orbits(&m, 100, None, &none, Some(0)).end, End::Stopped);
+    assert_eq!(orbit_of(&jam, 100, None, &none, None).end, End::Jam);
+    assert_eq!(orbit_of(&m, 100, None, &none, Some(0)).end, End::Stopped);
     let mut r = Remap::default();
     let mut t = vec![AS_IS; 0x10000];
     t[0x10] = ZERO;
     r.insert(0x1000, &t);
-    let o = memo_orbits(&m, 100, Some(&r), &none, None);
+    let o = orbit_of(&m, 100, Some(&r), &none, None);
     assert_eq!((o.end, o.states), (End::Closed, 1));
 }
 
@@ -252,36 +227,11 @@ fn voices(periods: [u8; 3]) -> Box<[u8; 0x10000]> {
 }
 
 #[test]
-fn memo_orbit_closes_where_independent_counters_realign() {
+fn an_orbit_closes_where_independent_counters_realign() {
     let m = voices([2, 4, 6]);
-    let o = memo_orbits(&m, 100_000, None, &AddrSet::default(), None);
+    let o = orbit_of(&m, 100_000, None, &AddrSet::default(), None);
     // Counters of 3, 5 and 7 calls each step a byte: 256 * 105 calls.
     assert_eq!((o.end, o.states), (End::Closed, 26880));
-    let (mut c, keep) = (Cpu::new(), (0..0x100).collect());
-    let mut by = |grain| {
-        let mut ram = m.clone();
-        let none = AddrSet::default();
-        memo_orbit(
-            &mut c,
-            &mut *ram,
-            0x1000,
-            0,
-            1000,
-            100_000,
-            None,
-            &none,
-            &keep,
-            &[],
-            grain,
-            || false,
-        )
-        .1
-    };
-    let (call, looped) = (by(Grain::Call), by(Grain::Loop));
-    assert_eq!(call.hits + call.misses, call.calls);
-    assert!(looped.entries < call.entries && looped.steps < call.steps);
-    assert!(looped.hits > 3 * looped.calls && looped.live <= looped.entries);
-    assert_eq!((call.dropped, looped.dropped, looped.collisions), (0, 0, 0));
 }
 
 #[test]
@@ -521,11 +471,11 @@ fn an_orbit_ends_at_a_call_that_does_not_return() {
     let none = AddrSet::default();
     // $1000 JMP $1000.
     let idle = ram(&[(0x1000, &[0x4C, 0x00, 0x10])]);
-    let o = memo_orbits(&idle, 100, None, &none, None);
+    let o = orbit_of(&idle, 100, None, &none, None);
     assert_eq!((o.end, o.states), (End::Cycles, 1));
     // $1000 INC $10 ; JMP $1000: the zero page repeats within the call.
     let spin = ram(&[(0x1000, &[0xE6, 0x10, 0x4C, 0x00, 0x10])]);
-    let o = memo_orbits(&spin, 100, None, &none, None);
+    let o = orbit_of(&spin, 100, None, &none, None);
     assert_eq!((o.end, o.states), (End::Cycles, 1));
     // $1000 INC $10 ; LDA $10 ; CMP #3 ; BNE + ; - JMP - ; + RTS: the third call stays.
     let third = ram(&[(
@@ -534,7 +484,7 @@ fn an_orbit_ends_at_a_call_that_does_not_return() {
             0xE6, 0x10, 0xA5, 0x10, 0xC9, 0x03, 0xD0, 0x03, 0x4C, 0x08, 0x10, 0x60,
         ],
     )]);
-    let o = memo_orbits(&third, 100, None, &none, None);
+    let o = orbit_of(&third, 100, None, &none, None);
     assert_eq!((o.end, o.states), (End::Cycles, 3));
     assert!(o.edges.contains(&(0x1008 << 16 | 0x1008)));
 }

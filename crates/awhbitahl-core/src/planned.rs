@@ -8,10 +8,10 @@
 //! run reached, keyed on its core's phase, and says which of its situations the calls reach.
 
 use crate::compose::{
-    enter, refuse, run_segment, Exit, Noted, Noting, Ram, Refusal, Watcher, EARLY, START_REGS,
+    enter, refuse, regs, run_segment, set_regs, Exit, Noted, Noting, Ram, Refusal, Watcher, EARLY,
+    START_REGS,
 };
 use crate::facts::Placed;
-use crate::memo::{regs, set_regs};
 use crate::taint::{Fx, FxMap, FxSet, Learn, Learned, Observed, REG};
 use jennings_core::access::{access_key, base_of, Accesses, Base};
 use jennings_core::bus::Bus;

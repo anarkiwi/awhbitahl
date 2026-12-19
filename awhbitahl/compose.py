@@ -55,7 +55,7 @@ def _nonzero(bits):
 
 def tables():
     """The opcode tables the runs note their fetches and slots by (as the native
-    ``compose_units`` takes them)."""
+    ``Observation`` takes them)."""
     # pylint: disable-next=import-outside-toplevel,cyclic-import
     from awhbitahl import facts as F
 

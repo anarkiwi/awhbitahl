@@ -20,6 +20,10 @@ route, and 0.8.1 removes them with the names below.
 The earlier routes, held by `facts.routed` and `runfacts.routed` in 0.8.0 with the keywords
 above, are removed with their tests and comparison tools.
 
+Modules removed whole: `awhbitahl.certificate`, `awhbitahl.segments`, `awhbitahl.memo`,
+`awhbitahl.kept`, `awhbitahl.inputs`, `awhbitahl.orbit`, `awhbitahl.counters`,
+`awhbitahl.taints`, `awhbitahl.reference` and `awhbitahl.threads`.
+
 | name | where it was | replacement |
 |---|---|---|
 | `certify`, `verify`, `closure`, `by_segments`, `by_composition`, `from_dict` | `awhbitahl.certificate` | `runfacts.certify(states, pc, volatile)`; its records' `form`, `kind` and `exact` say which proof held |
@@ -46,7 +50,10 @@ above, are removed with their tests and comparison tools.
 | `routed`, `composed`, `valued`, `composed_valued`, `stored` | `awhbitahl.runfacts` | `runfacts.certify` |
 | `reference_orbit` | `awhbitahl.reference` | none: the device proofs went with `facts.routed`'s `machine=` |
 | `_beside` | `awhbitahl.threads` | none: the states are certified one after another |
-| native `census`, `flow`, `kept`, `memo`, `orbit`, `segments`, `inputs`, `period` | `crates/awhbitahl-core/src` | `planned.rs` (`Observation`); `MPU.orbit` stays |
+| `kept`, `memo`, `segments`, `inputs` | `crates/awhbitahl-core/src` | `planned.rs` (`Observation`); `census`, `flow`, `orbit` and `period`, which it, the taint and `MPU.orbit` run on, stay |
+| `compose`, `compose_every`, `learn_calls`, `learn_situations`, `verify_transitions`, `Composed`, `Followed`, `Link`, `Program`, `SegSpec`, `UnitSpec`, `Situation`, `Transition`, `FOLD_FIRST` | `crates/awhbitahl-core/src/compose.rs` | `planned.rs`: the segment runner stays |
+| `Inputs`, `follow_units`, `compose_units`, `verify_transitions`, `learn_units`, `BASE`, `MAX_SEGMENTS`, `MAX_FORKS`, `Core.memo_orbit`, `Core.cut_calls`, `Core.check_inputs`, `Core.learn_classes`, `Core.fetch_calls` | `awhbitahl._native` | none |
+| `Inputs`, `follow_units`, `BASE`, `MAX_SEGMENTS`, `MAX_FORKS`, `MPU.fetch_calls`, `MPU.learn_classes` | `awhbitahl.native` | none |
 
 `compose.needs`, `compose.tables`, `components.machine`, `components.location`,
 `components.Calls`, `components.STACK`, `facts.exclude`, `facts.footprint`, `facts.MAX_CYCLES`, `facts.LIMIT`,

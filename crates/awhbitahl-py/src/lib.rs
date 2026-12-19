@@ -11,12 +11,9 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use awhbitahl_core::kept::{follow_all, Cycle as KeptCycle, Routine, Unit as KeptUnit};
 use awhbitahl_core::{
-    cells_digest, cut_calls_given, fetch_calls, memo_orbit, memo_orbit_fibre, orbit, periods,
-    slot_calls, stored_calls, trajectory, value_calls, CellSpans, Census, Change, Check, End,
-    Fetches, Given, Grain, Graph, Learn, Opcodes, Placed, Segment, Slots, Stored, Valued, BASE,
-    CONST, MAX_FORKS, MAX_SEGMENTS, REG,
+    cells_digest, orbit, periods, slot_calls, stored_calls, trajectory, value_calls, CellSpans,
+    Census, End, Graph, Learn, Opcodes, Placed, Slots, Stored, Valued, CONST, REG,
 };
 use jennings_core::flat::{Access, Hooks, WATCHES};
 use jennings_core::{
@@ -28,7 +25,7 @@ use jennings_machine::Devices;
 use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PyRange, PyRangeMethods};
+use pyo3::types::{PyBytes, PyDict, PyRange, PyRangeMethods};
 
 thread_local!(static TOKEN: u8 = const { 0 });
 
@@ -402,57 +399,6 @@ impl Core {
         self.stop.store(true, Ordering::Relaxed);
     }
 
-    /// `calls` calls of `pc` with `acc`, each as `run_to_rts` whatever ends it, and each
-    /// fetch by an executed instruction of a cell of `mask` (0/1 per address) as an opcode or
-    /// operand byte: `(stop, addr, value, operand, held)`, little-endian uint16 addresses, the
-    /// values held then, whether each formed an address or transfer (`addressing` per opcode,
-    /// operand bytes counted by `length`), call by call opcodes first; `held` one byte per address of the
-    /// cells' values left by their writes, the bytes it was given otherwise.
-    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    fn fetch_calls<'py>(
-        &self,
-        py: Python<'py>,
-        pc: u16,
-        acc: i64,
-        max_cycles: u64,
-        calls: usize,
-        mask: &Bound<'py, PyAny>,
-        held: &Bound<'py, PyAny>,
-        length: &Bound<'py, PyAny>,
-        addressing: &Bound<'py, PyAny>,
-    ) -> PyResult<(
-        &'static str,
-        Bound<'py, PyBytes>,
-        Bound<'py, PyBytes>,
-        Bound<'py, PyBytes>,
-        Bound<'py, PyBytes>,
-    )> {
-        let (mask, held) = (octets(mask)?, octets(held)?);
-        if mask.len() != 0x10000 || held.len() != 0x10000 {
-            return Err(PyValueError::new_err("mask and held are 64 KiB"));
-        }
-        let ops = Opcodes {
-            length: table(length)?,
-            addressing: table(addressing)?.map(|v| v != 0),
-        };
-        let cells = (0..=0xFFFFu16).filter(|&a| mask[a as usize] != 0).collect();
-        let mut f = Fetches::new(held, cells, ops);
-        let r = self.drive(py, true, |cpu, bus, stop| {
-            fetch_calls(cpu, bus, pc, acc as u8, max_cycles, calls, &mut f, || {
-                stop.load(Ordering::Relaxed) && stop.swap(false, Ordering::Relaxed)
-            })
-        })?;
-        let addr: Vec<u8> = f.addr.iter().flat_map(|v| v.to_le_bytes()).collect();
-        let operand: Vec<u8> = f.operand.iter().map(|&k| k as u8).collect();
-        Ok((
-            reason(r),
-            PyBytes::new(py, &addr),
-            PyBytes::new(py, &f.value),
-            PyBytes::new(py, &operand),
-            PyBytes::new(py, &f.held),
-        ))
-    }
-
     /// The data accesses of the first call of each of the first `classes` classes of `census`,
     /// restored, each as `run_to_rts` whatever ends it: `(stop, accesses, counts)`, the
     /// accesses as `run_to_rts_accesses` gives them, call after call, and uint64 per call.
@@ -752,287 +698,6 @@ impl Core {
         ))
     }
 
-    /// `orbit` without emulating what it has seen (`awhbitahl_core::memo_orbit`): the calls
-    /// are cut into units at `grain` (0 a whole call, 1 at subroutine entries and returns, 2
-    /// also at backward branch targets, 3 also inside units that come to be many), each
-    /// memoised on the registers and written memory it reads, and a repeated state is
-    /// confirmed by comparing states. `(end, states, accesses, edges, stats)` as `orbit`
-    /// gives them, `stats` a dict of `jennings_core::MemoStats`. The memory must have nothing
-    /// mapped, watched or observed. `fibre`, addresses, sets those tracked cells apart
-    /// (`awhbitahl_core::memo_orbit_fibre`).
-    #[pyo3(signature = (pc, acc, max_cycles, limit, keep=None, volatile=None, remap=None, cells=None, grain=3, fibre=None, machine=None))]
-    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    fn memo_orbit<'py>(
-        &self,
-        py: Python<'py>,
-        pc: u16,
-        acc: i64,
-        max_cycles: u64,
-        limit: usize,
-        keep: Option<&Bound<'py, PyAny>>,
-        volatile: Option<&Bound<'py, PyAny>>,
-        remap: Option<&Bound<'py, PyRemap>>,
-        cells: Option<Vec<u32>>,
-        grain: u8,
-        fibre: Option<Vec<u16>>,
-        machine: Option<&Bound<'py, PyMachine>>,
-    ) -> PyResult<(
-        &'static str,
-        usize,
-        Bound<'py, PyBytes>,
-        Bound<'py, PyBytes>,
-        Bound<'py, PyDict>,
-    )> {
-        let grain = match grain {
-            0 => Grain::Call,
-            1 => Grain::Sub,
-            2 => Grain::Loop,
-            3 => Grain::Split,
-            _ => return Err(PyValueError::new_err("grain is 0, 1, 2 or 3")),
-        };
-        let (mut kept, mut regs) = (AddrSet::default(), Vec::new());
-        match cells.map(locations).transpose()? {
-            Some(cl) => {
-                for c in cl {
-                    if c < REG {
-                        kept.insert(c as u16);
-                    } else if !regs.contains(&(c - REG)) {
-                        regs.push(c - REG);
-                    }
-                }
-            }
-            None => {
-                for (lo, hi) in keep.map_or(Ok(vec![(0, 0x10000)]), spans)? {
-                    kept.insert_range(lo, hi);
-                }
-            }
-        }
-        let vol = volatile_of(volatile, machine)?;
-        let rm = remap.map(|r| &r.get().0);
-        let mut mach = machine.map(|m| m.get().fresh()).transpose()?;
-        if mach.is_some() && fibre.as_deref().is_some_and(|f| !f.is_empty()) {
-            return Err(PyValueError::new_err("a fibre is refused with a machine"));
-        }
-        let got = self.drive(py, true, |cpu, bus, stop| {
-            let mut ram = RamBus::of(bus.mem)?;
-            let (ram, acc) = (&mut ram, acc as u8);
-            let stopped = || stop.load(Ordering::Relaxed) && stop.swap(false, Ordering::Relaxed);
-            if let Some(m) = mach.as_mut() {
-                let mut dev = DevBus::new(ram, m);
-                return Some(memo_orbit(
-                    cpu, &mut dev, pc, acc, max_cycles, limit, rm, &vol, &kept, &regs, grain,
-                    stopped,
-                ));
-            }
-            Some(match fibre.as_deref().unwrap_or_default() {
-                [] => memo_orbit(
-                    cpu, ram, pc, acc, max_cycles, limit, rm, &vol, &kept, &regs, grain, stopped,
-                ),
-                apart => memo_orbit_fibre(
-                    cpu, ram, pc, acc, max_cycles, limit, rm, &vol, &kept, &regs, grain, apart,
-                    stopped,
-                ),
-            })
-        })?;
-        if let Some(m) = machine {
-            m.get().failed()?;
-            if mach.as_ref().is_some_and(|f| f.refused) {
-                return Err(PyValueError::new_err(
-                    "a device wrote memory in leave without JN_WRITES_MEMORY",
-                ));
-            }
-        }
-        let Some((o, st)) = got else {
-            return Err(plain());
-        };
-        let stats = PyDict::new(py);
-        for (name, v) in [
-            ("calls", st.calls),
-            ("hits", st.hits),
-            ("misses", st.misses),
-            ("steps", st.steps),
-            ("entries", st.entries),
-            ("live", st.live),
-            ("flushes", st.flushes),
-            ("splits", st.splits),
-            ("raw", st.raw),
-            ("dropped", st.dropped),
-            ("collisions", st.collisions),
-            ("bytes", st.bytes),
-            ("tape_period", st.tape_period),
-            ("tape_from", st.tape_from),
-            ("tape_calls", st.tape_calls),
-            ("tape_known", st.tape_known),
-            ("tape_learned", st.tape_learned),
-            ("tape_failed", st.tape_failed),
-            ("tape_limited", st.tape_limited),
-            ("tape_passes", st.tape_passes),
-            ("tape_retaped", st.tape_retaped),
-            ("tape_lost", st.tape_lost),
-            ("tape_bytes", st.tape_bytes),
-        ] {
-            stats.set_item(name, v)?;
-        }
-        stats.set_item("roots", st.roots)?;
-        stats.set_item("fanout", st.fanout)?;
-        if let Some(m) = mach {
-            let dev = PyDict::new(py);
-            dev.set_item("accesses", m.accesses)?;
-            dev.set_item("reads", m.reads)?;
-            dev.set_item("stolen", m.stolen)?;
-            dev.set_item("units", st.device_units)?;
-            dev.set_item("relevant", m.relevant())?;
-            let entry: Vec<(u8, u8, u8, u8)> =
-                st.entry.iter().map(|r| (r[0], r[1], r[2], r[3])).collect();
-            dev.set_item("entry", entry)?;
-            let driver: Vec<(u32, u32)> = m.driver.iter().map(|k| (k & 0xFFFF, k >> 16)).collect();
-            dev.set_item("driver", driver)?;
-            stats.set_item("devices", dev)?;
-        }
-        Ok((
-            ending(o.end),
-            o.states,
-            PyBytes::new(py, &le(&o.accesses)),
-            PyBytes::new(py, &le(&o.edges)),
-            stats,
-        ))
-    }
-
-    /// `calls` calls of `pc` with `acc` (each as `run_to_rts`, `remap` applied), after `lead`
-    /// calls of it, cut into segments where they arrive at a PC of `cuts`, runs reading a
-    /// `free` `(segment, location)` made again with each of its `values`, and runs reading an
-    /// address of a `driven` group with each of its `tuples` (`(group, bytes)`), those first
-    /// seen where a run ends taken among them where `grow`, at most `forks` runs made again
-    /// (0: `MAX_FORKS`) (`awhbitahl_core::cut_calls`). A dict of `stop` ("sp" unless the last call run ended
-    /// otherwise), `calls`, `odd` (None or `(call, segment, pc, fork)`), `forks`, per segment
-    /// `starts`, `runs` and `cycles`, `entry` (a byte per location), little-endian uint64
-    /// `feed` and `stores` (`segment << 32 | loc << 9 | varies << 8 | value`), uint32 `stored`
-    /// (the runs storing each of `stores`), `accesses`, `edges`, `fork_accesses`, `fork_edges`
-    /// (as `orbit` gives them), `arrivals` (`pc << 32 | n`), and lists `values`
-    /// (`(location, value)`), `tuples` (`(group, bytes)`) and `differs` (`(segment, free,
-    /// location)`).
-    #[pyo3(signature = (pc, acc, max_cycles, calls, cuts, remap=None, lead=0, free=None, values=None, forks=0, driven=None, tuples=None, grow=false))]
-    #[allow(clippy::too_many_arguments)]
-    fn cut_calls<'py>(
-        &self,
-        py: Python<'py>,
-        pc: u16,
-        acc: i64,
-        max_cycles: u64,
-        calls: usize,
-        cuts: Vec<u16>,
-        remap: Option<&Bound<'py, PyRemap>>,
-        lead: usize,
-        free: Option<Vec<(usize, u32)>>,
-        values: Option<Vec<(u32, u8)>>,
-        forks: u64,
-        driven: Option<Vec<Vec<u16>>>,
-        tuples: Option<Vec<(usize, Vec<u8>)>>,
-        grow: bool,
-    ) -> PyResult<Bound<'py, PyDict>> {
-        let (free, values) = (free.unwrap_or_default(), values.unwrap_or_default());
-        let (driven, tuples) = (driven.unwrap_or_default(), tuples.unwrap_or_default());
-        locations(free.iter().map(|f| f.1).collect())?;
-        locations(values.iter().map(|v| v.0).collect())?;
-        let mut cells: Vec<u16> = driven.iter().flatten().copied().collect();
-        cells.sort_unstable();
-        let n = cells.len();
-        cells.dedup();
-        if cells.len() != n || driven.iter().any(|g| g.is_empty()) {
-            return Err(PyValueError::new_err(
-                "a driven group has addresses, none in another group",
-            ));
-        }
-        if free
-            .iter()
-            .any(|f| cells.binary_search(&(f.1 as u16)).is_ok() && f.1 < REG)
-        {
-            return Err(PyValueError::new_err("a driven address is not free"));
-        }
-        if tuples
-            .iter()
-            .any(|(g, t)| driven.get(*g).is_none_or(|c| c.len() != t.len()))
-        {
-            return Err(PyValueError::new_err(
-                "a tuple is of a driven group, a value per address",
-            ));
-        }
-        if free.iter().any(|f| f.0 >= MAX_SEGMENTS) {
-            return Err(PyValueError::new_err(
-                "a segment is numbered below MAX_SEGMENTS",
-            ));
-        }
-        let cuts: AddrSet = cuts.into_iter().collect();
-        let rm = remap.map(|r| &r.get().0);
-        let (cut, stop) = self.drive(py, true, |cpu, bus, stop| {
-            on_ram!(bus, |b| cut_calls_given(
-                cpu,
-                b,
-                pc,
-                acc as u8,
-                max_cycles,
-                lead,
-                calls,
-                &cuts,
-                Given {
-                    free: &free,
-                    values: &values,
-                    driven: &driven,
-                    tuples: &tuples,
-                    grow,
-                    forks,
-                },
-                rm,
-                || stop.load(Ordering::Relaxed) && stop.swap(false, Ordering::Relaxed),
-            ))
-        })?;
-        let key = |seg: usize, loc: u32, value: Option<u8>| {
-            (seg as u64) << 32
-                | (loc as u64) << 9
-                | (value.is_none() as u64) << 8
-                | value.unwrap_or(0) as u64
-        };
-        let segs = cut.segments.iter().enumerate();
-        let feed: Vec<u64> = segs
-            .clone()
-            .flat_map(|(n, s)| s.feed.iter().map(move |f| key(n, f.loc, f.value)))
-            .collect();
-        let stores: Vec<u64> = segs
-            .flat_map(|(n, s)| s.stores.iter().map(move |f| key(n, f.loc, f.value)))
-            .collect();
-        let stored = cut.segments.iter().flat_map(|s| &s.stores);
-        let stored: Vec<u8> = stored.flat_map(|f| f.runs.to_le_bytes()).collect();
-        let arrivals = cut.arrivals.iter();
-        let arrivals: Vec<u64> = arrivals
-            .map(|&(p, n)| (p as u64) << 32 | n as u64)
-            .collect();
-        let per = |f: fn(&Segment) -> u64| cut.segments.iter().map(f).collect::<Vec<u64>>();
-        let differs = cut.differs.iter().map(|d| (d.segment, d.free, d.loc));
-        let d = PyDict::new(py);
-        d.set_item("stop", reason(stop))?;
-        d.set_item("calls", cut.calls)?;
-        d.set_item("odd", cut.odd.map(|o| (o.call, o.segment, o.pc, o.fork)))?;
-        d.set_item("forks", cut.forks)?;
-        d.set_item("starts", per(|s| s.pc as u64))?;
-        d.set_item("runs", per(|s| s.runs as u64))?;
-        d.set_item("cycles", per(|s| s.cycles))?;
-        d.set_item("entry", PyBytes::new(py, &cut.entry))?;
-        d.set_item("feed", PyBytes::new(py, &le(&feed)))?;
-        d.set_item("stores", PyBytes::new(py, &le(&stores)))?;
-        d.set_item("stored", PyBytes::new(py, &stored))?;
-        d.set_item("accesses", PyBytes::new(py, &le(&cut.accesses)))?;
-        d.set_item("edges", PyBytes::new(py, &le(&cut.edges)))?;
-        d.set_item("fork_accesses", PyBytes::new(py, &le(&cut.fork_accesses)))?;
-        d.set_item("fork_edges", PyBytes::new(py, &le(&cut.fork_edges)))?;
-        d.set_item("arrivals", PyBytes::new(py, &le(&arrivals)))?;
-        d.set_item("values", cut.values)?;
-        let tuples = cut.tuples.iter();
-        let tuples: Vec<_> = tuples.map(|(g, t)| (*g, PyBytes::new(py, t))).collect();
-        d.set_item("tuples", tuples)?;
-        d.set_item("differs", differs.collect::<Vec<_>>())?;
-        Ok(d)
-    }
-
     /// `calls` calls of `pc` with `acc` (each as `run_to_rts`, `remap` applied), each preceded
     /// by the values of `cells` (locations as `orbit` takes them): `(stop, rows)`, `rows` one
     /// byte per cell per call and `stop` "sp" unless a call ended otherwise (it is the last).
@@ -1150,38 +815,6 @@ impl Core {
         Ok(reason(r))
     }
 
-    /// Run `calls` more calls of `pc` with `acc` (each as `run_to_rts`, `remap` applied) under
-    /// the input check `check` (`awhbitahl_core::Check`); "sp" unless the last ended otherwise.
-    #[pyo3(signature = (check, pc, acc, max_cycles, calls, remap=None))]
-    #[allow(clippy::too_many_arguments)]
-    fn check_inputs<'py>(
-        &self,
-        py: Python<'py>,
-        check: &Bound<'py, PyInputs>,
-        pc: u16,
-        acc: i64,
-        max_cycles: u64,
-        calls: usize,
-        remap: Option<&Bound<'py, PyRemap>>,
-    ) -> PyResult<&'static str> {
-        let rm = remap.map(|r| &r.get().0);
-        let mut c = check.borrow_mut();
-        let ch: &mut Check = &mut c.0;
-        let r = self.drive(py, true, |cpu, bus, stop| {
-            on_ram!(bus, |b| ch.run(
-                cpu,
-                b,
-                pc,
-                acc as u8,
-                max_cycles,
-                calls,
-                rm,
-                || stop.load(Ordering::Relaxed) && stop.swap(false, Ordering::Relaxed),
-            ))
-        })?;
-        Ok(reason(r))
-    }
-
     /// Set the registers and memory to the state the first call of `census` class `class`
     /// started from.
     fn restore(&self, py: Python<'_>, census: &Bound<'_, PyCensus>, class: usize) -> PyResult<()> {
@@ -1192,63 +825,6 @@ impl Core {
         let cen: &Census = &c.0;
         self.drive(py, false, |cpu, bus, _| {
             cen.restore(class, cpu, |a, v| bus.poke(a, v))
-        })
-    }
-
-    /// For each class of `census` from `start` to `stop`: its first call restored and added to
-    /// `learner`, then restored again and added to `again` (as `restore`, `learn` and `census`
-    /// one class at a time); the first class whose call `again` places in another class, None
-    /// where none is.
-    #[pyo3(signature = (learner, census, again, start, stop, pc, acc, max_cycles, remap=None))]
-    #[allow(clippy::too_many_arguments)]
-    fn learn_classes<'py>(
-        &self,
-        py: Python<'py>,
-        learner: &Bound<'py, PyLearner>,
-        census: &Bound<'py, PyCensus>,
-        again: &Bound<'py, PyCensus>,
-        start: usize,
-        stop: usize,
-        pc: u16,
-        acc: i64,
-        max_cycles: u64,
-        remap: Option<&Bound<'py, PyRemap>>,
-    ) -> PyResult<Option<usize>> {
-        let rm = remap.map(|r| &r.get().0);
-        let mut l = learner.borrow_mut();
-        let eng: &mut Learn = &mut l.0;
-        let c = census.borrow();
-        let cen: &Census = &c.0;
-        if stop > cen.classes() || start > stop {
-            return Err(PyValueError::new_err("the census has no such classes"));
-        }
-        let mut a = again.borrow_mut();
-        let ag: &mut Census = &mut a.0;
-        self.drive(py, true, |cpu, bus, halt| {
-            let stopped = || halt.load(Ordering::Relaxed) && halt.swap(false, Ordering::Relaxed);
-            for class in start..stop {
-                cen.restore(class, cpu, |x, v| bus.poke(x, v));
-                let one = &mut *bus;
-                on_ram!(one, |b| eng
-                    .run(cpu, b, pc, acc as u8, max_cycles, 1, rm, stopped));
-                cen.restore(class, cpu, |x, v| bus.poke(x, v));
-                let two = &mut *bus;
-                on_ram!(two, |b| ag.run(
-                    cpu,
-                    b,
-                    pc,
-                    acc as u8,
-                    max_cycles,
-                    1,
-                    rm,
-                    |b, x| b.peek(x),
-                    stopped
-                ));
-                if ag.class(ag.calls() - 1) != Some(class as u32) {
-                    return Some(class);
-                }
-            }
-            None
         })
     }
 }
@@ -1364,69 +940,6 @@ impl PyLearner {
 ///
 /// ``Census(cells)``: ``cells`` (locations as `Core.orbit` takes them) recorded at each
 /// call's entry.
-/// ``Inputs(inputs, volatile, cuts, lead, budget, returns=False)``: the check of the data
-/// loads of the addresses ``inputs`` that `Core.check_inputs` runs calls under
-/// (`awhbitahl_core::Check`): ``volatile`` the addresses that hold no state, calls after the
-/// first ``lead`` cut at ``cuts``, at most ``budget`` runs made again; ``returns`` keeps X, Y
-/// and the flags held otherwise at a return apart (`Check::returns`).
-#[pyclass(module = "awhbitahl._native", name = "Inputs")]
-pub struct PyInputs(Check);
-
-#[pymethods]
-impl PyInputs {
-    #[new]
-    #[pyo3(signature = (inputs, volatile, cuts, lead, budget, returns=false))]
-    fn new(
-        inputs: Vec<u16>,
-        volatile: Vec<u16>,
-        cuts: Vec<u16>,
-        lead: usize,
-        budget: u64,
-        returns: bool,
-    ) -> Self {
-        let (i, v) = (inputs.into_iter().collect(), volatile.into_iter().collect());
-        let check = Check::new(i, v, &cuts, lead, budget.min(MAX_FORKS));
-        PyInputs(if returns { check.returns() } else { check })
-    }
-
-    /// What the calls run so far found: ``calls``, ``reads`` (``(pc, address)``),
-    /// ``segments`` (``(pc, address, segment)``), ``depends`` (``(pc, address, call, value,
-    /// change, at, to, was, location)``, ``change`` one of "edge", "access", "ends", "read",
-    /// "state"), ``reached`` (``(pc, address, volatile)``), ``forks``, ``windows``,
-    /// ``alike``, ``exhausted``, ``pending`` (``(pc, address, call, value, registers)``) and
-    /// ``live`` (a register mask).
-    fn checked<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let got = self.0.checked();
-        let depends: Vec<_> = got
-            .depends
-            .iter()
-            .map(|d| {
-                let (change, at, to, was, loc) = match d.change {
-                    Change::Edge { at, to, was } => ("edge", at, to, was, 0),
-                    Change::Access { at } => ("access", at, 0, 0, 0),
-                    Change::Ends { at } => ("ends", at, 0, 0, 0),
-                    Change::Read { at } => ("read", at, 0, 0, 0),
-                    Change::State { loc } => ("state", 0, 0, 0, loc),
-                };
-                (d.pc, d.addr, d.call, d.value, change, at, to, was, loc)
-            })
-            .collect();
-        let d = PyDict::new(py);
-        d.set_item("calls", got.calls)?;
-        d.set_item("reads", got.reads)?;
-        d.set_item("segments", got.segments)?;
-        d.set_item("depends", depends)?;
-        d.set_item("reached", got.reached)?;
-        d.set_item("forks", got.forks)?;
-        d.set_item("windows", got.windows)?;
-        d.set_item("alike", got.alike)?;
-        d.set_item("exhausted", got.exhausted)?;
-        d.set_item("pending", got.pending)?;
-        d.set_item("live", got.live)?;
-        Ok(d)
-    }
-}
-
 #[pyclass(module = "awhbitahl._native", name = "Census")]
 pub struct PyCensus(Census);
 
@@ -1597,9 +1110,9 @@ impl PyCancel {
 }
 
 /// The observers of one pass over calls (`awhbitahl_core::Valued`): the fetches of the cells
-/// of the whole-address-space `mask` from the whole-address-space `held`, read by `length` and `addressing` as
-/// `Core.fetch_calls` reads them, and with `pairs` the pairs placed as `Core.slot_calls`
-/// places them.
+/// of the whole-address-space `mask` from the whole-address-space `held`, operand bytes
+/// counted by `length` and those forming an address or transfer by `addressing`, and with
+/// `pairs` the pairs placed as `Core.slot_calls` places them.
 #[pyclass(module = "awhbitahl._native", name = "Valued")]
 pub struct PyValued(Valued);
 
@@ -1875,118 +1388,12 @@ fn periods_of(
     Ok(got.into_iter().map(|p| (p.first, p.conflict)).collect())
 }
 
-/// ``follow_units(ram, regs, pc, acc, max_cycles, cells, rows, kept, tail, period, units,
-/// volatile, chain, runs, memo=True)``: per ``(own, context)`` column lists of ``units``,
-/// ``(repeated, runs, steps, accesses, edges)`` of following it through the kept cycle of
-/// ``rows`` (bytes, ``len(cells)`` per call) from ``ram`` and ``regs`` ``(a, x, y, sp, p)``
-/// (``docs/memo.md``), its situations run through a memo or, without ``memo``, each alone.
-#[pyfunction]
-#[pyo3(signature = (ram, regs, pc, acc, max_cycles, cells, rows, kept, tail, period, units, volatile, chain, runs, memo=true))]
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn follow_units<'py>(
-    py: Python<'py>,
-    ram: &[u8],
-    regs: (u8, u8, u8, u8, u8),
-    pc: u16,
-    acc: i64,
-    max_cycles: u64,
-    cells: Vec<u32>,
-    rows: &[u8],
-    kept: usize,
-    tail: usize,
-    period: usize,
-    units: Vec<(Vec<usize>, Vec<usize>)>,
-    volatile: Vec<(u32, u32)>,
-    chain: u64,
-    runs: u64,
-    memo: bool,
-) -> PyResult<Vec<(bool, u64, u64, Bound<'py, PyBytes>, Bound<'py, PyBytes>)>> {
-    let width = cells.len();
-    let ram: &[u8; 0x10000] = ram
-        .try_into()
-        .map_err(|_| PyValueError::new_err("ram is 64 KiB"))?;
-    let fits = width > 0 && rows.len().is_multiple_of(width) && rows.len() / width > tail + period;
-    if !fits || period == 0 || kept > width {
-        return Err(PyValueError::new_err("rows do not hold the kept cycle"));
-    }
-    if units
-        .iter()
-        .any(|(o, c)| o.iter().chain(c).any(|&i| i >= width))
-    {
-        return Err(PyValueError::new_err("a column is out of range"));
-    }
-    let mut cpu = Cpu::new();
-    (cpu.a, cpu.x, cpu.y, cpu.sp) = (regs.0, regs.1, regs.2, regs.3);
-    cpu.set_p(regs.4);
-    let mut vol = AddrSet::default();
-    for (lo, hi) in volatile {
-        vol.insert_range(lo, hi);
-    }
-    let units: Vec<KeptUnit> = units
-        .into_iter()
-        .map(|(own, context)| KeptUnit { own, context })
-        .collect();
-    let got = py.detach(|| {
-        let routine = Routine {
-            ram,
-            cpu: &cpu,
-            cells: &cells,
-            pc,
-            acc: acc as u8,
-            max_cycles,
-            volatile: &vol,
-        };
-        let cycle = KeptCycle {
-            rows,
-            width,
-            kept,
-            tail,
-            period,
-        };
-        follow_all(&routine, &cycle, &units, (chain, runs), memo)
-    });
-    let sorted = |s: awhbitahl_core::kept::Events| {
-        let mut v: Vec<u64> = s.into_iter().collect();
-        v.sort_unstable();
-        v.iter().flat_map(|k| k.to_le_bytes()).collect::<Vec<u8>>()
-    };
-    Ok(got
-        .into_iter()
-        .map(|f| {
-            let (a, e) = (sorted(f.accesses), sorted(f.edges));
-            (
-                f.repeated,
-                f.runs,
-                f.steps,
-                PyBytes::new(py, &a),
-                PyBytes::new(py, &e),
-            )
-        })
-        .collect())
-}
-
 /// A CPU with registers ``(a, x, y, sp, p)``.
 fn cpu_of(regs: (u8, u8, u8, u8, u8)) -> Cpu {
     let mut cpu = Cpu::new();
     (cpu.a, cpu.x, cpu.y, cpu.sp) = (regs.0, regs.1, regs.2, regs.3);
     cpu.set_p(regs.4);
     cpu
-}
-
-fn addr_set_of(addrs: &[u16]) -> AddrSet {
-    let mut set = AddrSet::default();
-    for &a in addrs {
-        set.insert(a);
-    }
-    set
-}
-
-fn addr_set(spans: &[(u32, u32)]) -> AddrSet {
-    let mut set = AddrSet::default();
-    for &(lo, hi) in spans {
-        set.insert_range(lo, hi);
-    }
-    set
 }
 
 /// A learner's result as ``Learner.learned`` gives it.
@@ -2017,88 +1424,6 @@ fn learned_dict<'py>(
     Ok(d)
 }
 
-type SegArgs = (u16, bool, Option<u16>, Vec<u8>, Vec<(u16, u8)>);
-type SituationArgs = (usize, Vec<u8>, Vec<u8>);
-type LinkArgs = (
-    usize,
-    u32,
-    u8,
-    Option<usize>,
-    usize,
-    bool,
-    Vec<(usize, usize)>,
-);
-type UnitArgs = (Vec<usize>, Vec<(u32, u8)>, Vec<LinkArgs>, Vec<(u32, u8)>);
-
-/// The segments and units of ``compose_units`` as the core takes them.
-fn specs(
-    segs: Vec<SegArgs>,
-    units: Vec<UnitArgs>,
-) -> PyResult<(
-    Vec<awhbitahl_core::compose::SegSpec>,
-    Vec<awhbitahl_core::compose::UnitSpec>,
-)> {
-    use awhbitahl_core::compose::{Link, SegSpec, UnitSpec};
-    let segs: Vec<SegSpec> = segs
-        .into_iter()
-        .map(|(start, first, end, regs, stack)| {
-            let mut r = [0u8; 16];
-            for (i, v) in regs.into_iter().take(16).enumerate() {
-                r[i] = v;
-            }
-            SegSpec {
-                start,
-                first,
-                end,
-                regs: r,
-                stack,
-            }
-        })
-        .collect();
-    let n = units.len();
-    let units: Vec<UnitSpec> = units
-        .into_iter()
-        .map(|(segs, cells, links, exports)| UnitSpec {
-            segs,
-            cells,
-            exports,
-            links: links
-                .into_iter()
-                .map(|(seg, cell, mask, unit, col, next, over)| Link {
-                    seg,
-                    cell,
-                    mask,
-                    unit,
-                    col,
-                    next,
-                    over,
-                })
-                .collect(),
-        })
-        .collect();
-    let width = |u: &UnitSpec| u.cells.len() + 2 * u.exports.len();
-    let bad = units.iter().any(|u| {
-        u.segs.iter().any(|&s| s >= segs.len())
-            || u.links.iter().any(|l| {
-                let col = match l.unit {
-                    Some(w) => w >= n || l.col >= width(&units[w]),
-                    None => l.col >= u.cells.len(),
-                };
-                l.seg >= segs.len()
-                    || col
-                    || l.over
-                        .iter()
-                        .any(|&(w, k)| w >= n || k >= units[w].exports.len())
-            })
-    });
-    if bad {
-        return Err(PyValueError::new_err(
-            "a unit names a segment, unit, column or export out of range",
-        ));
-    }
-    Ok((segs, units))
-}
-
 fn refusal<'py>(
     py: Python<'py>,
     r: awhbitahl_core::compose::Refusal,
@@ -2110,212 +1435,8 @@ fn refusal<'py>(
     Ok(out)
 }
 
-/// ``(class, unit, node, links, next)`` situation runs as ``compose_units`` gives them.
-type TransitionArgs = (u64, usize, Vec<u8>, Vec<u8>, Vec<u8>);
-
-/// None where each of ``every`` (``compose_units``'s, with ``every``) runs again alike on a
-/// memory whose writable and stack bytes outside the units' cells, links and segments' stack
-/// bytes are changed, else a dict of ``failed`` and ``detail``.
-#[pyfunction]
-#[allow(clippy::too_many_arguments)]
-fn verify_transitions<'py>(
-    py: Python<'py>,
-    ram: &[u8],
-    regs: (u8, u8, u8, u8, u8),
-    pc: u16,
-    acc: i64,
-    max_cycles: u64,
-    cuts: Vec<u16>,
-    segs: Vec<SegArgs>,
-    units: Vec<UnitArgs>,
-    writable: Vec<(u32, u32)>,
-    volatile: Vec<(u32, u32)>,
-    every: Vec<TransitionArgs>,
-) -> PyResult<Option<Bound<'py, PyDict>>> {
-    use awhbitahl_core::compose::{verify_transitions, Program};
-    let ram: &[u8; 0x10000] = ram
-        .try_into()
-        .map_err(|_| PyValueError::new_err("ram is 64 KiB"))?;
-    let cpu = cpu_of(regs);
-    let cut = addr_set_of(&cuts);
-    let (segs, units) = specs(segs, units)?;
-    let (writable, volatile) = (addr_set(&writable), addr_set(&volatile));
-    let every: Vec<_> = every
-        .into_iter()
-        .map(|(k, u, n, l, o)| (k, (u, n, l), o))
-        .collect();
-    let got = py.detach(|| {
-        verify_transitions(
-            &Program {
-                ram,
-                cpu: &cpu,
-                pc,
-                acc: acc as u8,
-                max_cycles,
-                cuts: &cut,
-                segs: &segs,
-                units: &units,
-                writable: &writable,
-                volatile: &volatile,
-                chain: 0,
-                folds: None,
-            },
-            &every,
-        )
-    });
-    match got {
-        Err(r) => Ok(Some(refusal(py, r)?)),
-        Ok(()) => Ok(None),
-    }
-}
-
-/// Follow every unit (``awhbitahl_core::compose``) of the calls of ``pc`` from ``ram`` and
-/// ``regs``, cut at ``cuts`` into segments ``segs`` (``(start, first, end, regs, stack)``,
-/// ``regs`` 16 by ``PcodeVM`` index, ``stack`` ``[(address, value)]``) grouped into ``units`` (``(segments, [(cell, mask)], [(segment,
-/// cell, mask, unit or None for its own, column, next, [(unit, export)])], [(cell, mask)]
-/// exports)``): a dict of ``failed``, ``detail`` and ``at`` where a
-/// run or the composition is refused, else of ``units`` (per unit ``(mu, lam, runs, steps,
-/// folded, closed, nodes, moduli, spent)``), ``mu`` and ``lam`` of all their cells together (``lam``
-/// 0 where a unit is closed), ``probed`` per unit its cells at each call of ``probes`` (for a
-/// closed unit every node it reaches, ascending),
-/// ``accesses`` and ``edges`` (uint64 keys), ``cycles`` and ``live`` per segment, ``feed``
-/// and ``wrote`` per segment, and ``situations`` ``[(unit, node, links)]``. With ``tables``
-/// (``length``, ``addressing``, then the slot tables of ``MPU.slot_calls``) also ``noted``:
-/// ``slots``, ``pairs`` (uint64 keys) and ``open`` as ``slot_calls`` places them, ``fetched``
-/// (instruction bytes) and ``stored`` (writable bytes), each ``(addresses, 32-byte value
-/// bitsets)``, ``kind`` per byte fetched (bit 1 where other than as an operand), and
-/// ``early`` (bytes a run loads before storing). With ``every``, ``every`` holds each situation
-/// run as ``(class, unit, node, links, next node)``. ``folds``, per unit the upstream units
-/// to fold into its state, replaces the choice of them (as ``units``' ``folded`` gives it).
-#[pyfunction]
-#[pyo3(signature = (ram, regs, pc, acc, max_cycles, cuts, segs, units, writable, volatile, chain, probes=Vec::new(), tables=None, every=false, folds=None))]
-#[allow(clippy::too_many_arguments)]
-fn compose_units<'py>(
-    py: Python<'py>,
-    ram: &[u8],
-    regs: (u8, u8, u8, u8, u8),
-    pc: u16,
-    acc: i64,
-    max_cycles: u64,
-    cuts: Vec<u16>,
-    segs: Vec<SegArgs>,
-    units: Vec<UnitArgs>,
-    writable: Vec<(u32, u32)>,
-    volatile: Vec<(u32, u32)>,
-    chain: u64,
-    probes: Vec<u64>,
-    tables: Option<Vec<Bound<'py, PyAny>>>,
-    every: bool,
-    folds: Option<Vec<Vec<usize>>>,
-) -> PyResult<Bound<'py, PyDict>> {
-    use awhbitahl_core::compose::{compose_every, Noted, Program};
-    let ram: &[u8; 0x10000] = ram
-        .try_into()
-        .map_err(|_| PyValueError::new_err("ram is 64 KiB"))?;
-    let cpu = cpu_of(regs);
-    let cut = addr_set_of(&cuts);
-    let (segs, units) = specs(segs, units)?;
-    let (writable, volatile) = (addr_set(&writable), addr_set(&volatile));
-    let noted = match tables {
-        None => None,
-        Some(t) if t.len() == 6 => {
-            let ops = Opcodes {
-                length: table(&t[0])?,
-                addressing: table(&t[1])?.map(|v| v != 0),
-            };
-            let slots = Slots {
-                accesses: table(&t[2])?,
-                indexes: table(&t[3])?.map(|v| v != 0),
-                wrap: t[4]
-                    .extract::<Vec<u16>>()?
-                    .try_into()
-                    .map_err(|_| PyValueError::new_err("wrap has one entry per opcode"))?,
-                points_x: table(&t[5])?.map(|v| v != 0),
-            };
-            Some(Noted::new(ops, slots, &writable))
-        }
-        Some(_) => return Err(PyValueError::new_err("tables are six")),
-    };
-    let got = py.detach(|| {
-        compose_every(
-            &Program {
-                ram,
-                cpu: &cpu,
-                pc,
-                acc: acc as u8,
-                max_cycles,
-                cuts: &cut,
-                segs: &segs,
-                units: &units,
-                writable: &writable,
-                volatile: &volatile,
-                chain,
-                folds: folds.as_deref(),
-            },
-            &probes,
-            noted,
-            every,
-        )
-    });
-    let c = match got {
-        Err(r) => return refusal(py, r),
-        Ok(c) => c,
-    };
-    let out = PyDict::new(py);
-    let words = |v: &[u64]| v.iter().flat_map(|k| k.to_le_bytes()).collect::<Vec<u8>>();
-    let units: Vec<_> = c
-        .units
-        .iter()
-        .map(|f| {
-            (
-                f.mu,
-                f.lam,
-                f.runs,
-                f.steps,
-                f.folded.clone(),
-                f.closed,
-                f.nodes,
-                f.moduli.clone(),
-                f.spent,
-            )
-        })
-        .collect();
-    out.set_item("units", units)?;
-    out.set_item("mu", c.mu)?;
-    out.set_item("lam", c.lam)?;
-    let probed: Vec<_> = c.probed.iter().map(|b| PyBytes::new(py, b)).collect();
-    out.set_item("probed", probed)?;
-    out.set_item("accesses", PyBytes::new(py, &words(&c.accesses)))?;
-    out.set_item("edges", PyBytes::new(py, &words(&c.edges)))?;
-    out.set_item("cycles", c.cycles)?;
-    out.set_item("live", c.live)?;
-    out.set_item("feed", c.feed)?;
-    out.set_item("wrote", c.wrote)?;
-    let sits: Vec<_> = c
-        .situations
-        .iter()
-        .map(|(u, n, l)| (*u, PyBytes::new(py, n), PyBytes::new(py, l)))
-        .collect();
-    out.set_item("situations", sits)?;
-    if every {
-        let all: Vec<_> = c
-            .every
-            .iter()
-            .map(|(k, (u, n, l), o)| {
-                let b = |v: &[u8]| PyBytes::new(py, v);
-                (*k, *u, b(n), b(l), b(o))
-            })
-            .collect();
-        out.set_item("every", all)?;
-    }
-    out.set_item("exits", c.exits.clone())?;
-    if let Some(n) = &c.noted {
-        out.set_item("noted", noted_dict(py, n)?)?;
-    }
-    Ok(out)
-}
-
-/// The dict of [`compose_units`]'s ``noted``.
+/// The dict of an `awhbitahl_core::compose::Noted`: ``slots``, ``pairs`` and ``open``
+/// as ``slot_calls`` places them, ``fetched`` and ``kind`` of each fetched byte, ``stored``.
 fn noted_dict<'py>(
     py: Python<'py>,
     n: &awhbitahl_core::compose::Noted,
@@ -2358,76 +1479,8 @@ fn noted_dict<'py>(
     Ok(out)
 }
 
-/// Per segment, a bit-tracking learner's result (as ``Learner.learned``) with ``control``
-/// (``{pc: branches}``) over the runs of ``compose_units``'s ``situations``, or where None over
-/// ``calls`` calls run whole and cut (``awhbitahl_core::compose::learn_situations``,
-/// ``learn_calls``); a refusal's dict where a run is refused.
-#[pyfunction]
-#[pyo3(signature = (ram, regs, pc, acc, max_cycles, cuts, segs, units, writable, volatile, situations, control, calls=0))]
-#[allow(clippy::too_many_arguments)]
-fn learn_units<'py>(
-    py: Python<'py>,
-    ram: &[u8],
-    regs: (u8, u8, u8, u8, u8),
-    pc: u16,
-    acc: i64,
-    max_cycles: u64,
-    cuts: Vec<u16>,
-    segs: Vec<SegArgs>,
-    units: Vec<UnitArgs>,
-    writable: Vec<(u32, u32)>,
-    volatile: Vec<(u32, u32)>,
-    situations: Option<Vec<SituationArgs>>,
-    control: HashMap<u16, Vec<u16>>,
-    calls: usize,
-) -> PyResult<Bound<'py, PyAny>> {
-    use awhbitahl_core::compose::{learn_calls, learn_situations, Program};
-    let ram: &[u8; 0x10000] = ram
-        .try_into()
-        .map_err(|_| PyValueError::new_err("ram is 64 KiB"))?;
-    let cpu = cpu_of(regs);
-    let cut = addr_set_of(&cuts);
-    let (segs, units) = specs(segs, units)?;
-    if situations.iter().flatten().any(|s| s.0 >= units.len()) {
-        return Err(PyValueError::new_err(
-            "a situation names a unit out of range",
-        ));
-    }
-    let (writable, volatile) = (addr_set(&writable), addr_set(&volatile));
-    let control: Vec<(u16, Vec<u16>)> = control.into_iter().collect();
-    let got = py.detach(|| {
-        let prog = Program {
-            ram,
-            cpu: &cpu,
-            pc,
-            acc: acc as u8,
-            max_cycles,
-            cuts: &cut,
-            segs: &segs,
-            units: &units,
-            writable: &writable,
-            volatile: &volatile,
-            chain: 0,
-            folds: None,
-        };
-        match &situations {
-            Some(sits) => learn_situations(&prog, sits, &control),
-            None => learn_calls(&prog, calls, &control),
-        }
-    });
-    match got {
-        Err(r) => Ok(refusal(py, r)?.into_any()),
-        Ok(ls) => {
-            let dicts = ls
-                .iter()
-                .map(|l| learned_dict(py, l))
-                .collect::<PyResult<Vec<_>>>()?;
-            Ok(PyList::new(py, dicts)?.into_any())
-        }
-    }
-}
-
-/// The six opcode tables of ``compose_units`` as a [`Noted`] of every address.
+/// The six opcode tables (``compose.tables()``) as an `awhbitahl_core::compose::Noted` of every
+/// address.
 fn noted_of(t: &[Bound<'_, PyAny>]) -> PyResult<awhbitahl_core::compose::Noted> {
     if t.len() != 6 {
         return Err(PyValueError::new_err("tables are six"));
@@ -2479,7 +1532,7 @@ type LinkPlanArgs = (usize, u32, u8, Vec<u8>, bool);
 
 /// One run of an entry's calls cut into segments, and units closed over it
 /// (``awhbitahl_core::planned``): ``ram`` 64 KiB, ``regs`` ``(a, x, y, sp, p)``, ``tables``
-/// as ``compose_units`` takes them, the first ``look`` calls run whole.
+/// as ``compose.tables()`` gives them, the first ``look`` calls run whole.
 #[pyclass(module = "awhbitahl._native", name = "Observation")]
 pub struct PyObservation(awhbitahl_core::planned::Observation);
 
@@ -2624,7 +1677,7 @@ impl PyObservation {
         Ok(out)
     }
 
-    /// What the runs showed beside, as ``compose_units``'s ``noted``, with ``"loaded"``: the
+    /// What the runs showed beside (as `noted_dict` gives it), with ``"loaded"``: the
     /// addresses some call loads before storing them.
     fn noted<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let out = noted_dict(py, &self.0.noted)?;
@@ -2771,20 +1824,12 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyCancel>()?;
     m.add_class::<PyValued>()?;
     m.add_class::<PyStored>()?;
-    m.add_class::<PyInputs>()?;
     m.add_class::<PyDigraph>()?;
     m.add_class::<PyObservation>()?;
     m.add_function(wrap_pyfunction!(periods_of, m)?)?;
     m.add_function(wrap_pyfunction!(least_period, m)?)?;
     m.add_function(wrap_pyfunction!(repeat_of, m)?)?;
-    m.add_function(wrap_pyfunction!(follow_units, m)?)?;
-    m.add_function(wrap_pyfunction!(compose_units, m)?)?;
-    m.add_function(wrap_pyfunction!(verify_transitions, m)?)?;
-    m.add_function(wrap_pyfunction!(learn_units, m)?)?;
     m.add("REG", REG)?;
     m.add("CONST", CONST)?;
-    m.add("BASE", BASE)?;
-    m.add("MAX_SEGMENTS", MAX_SEGMENTS)?;
-    m.add("MAX_FORKS", MAX_FORKS)?;
     Ok(())
 }
