@@ -49,6 +49,25 @@ or does not return is refused (`Unproven`). States join as in [one facts type](#
 Each record has `form` and `kind` `"played"`, `calls` and `scope` `{"calls": N}`, and `exact`
 `{"claim": "exact", "by": "play", "checked": {"calls": N}}`; `proven` is unchanged.
 
+## One feed definition
+
+Forever mode (`planned`) gives values by one rule. The *feed* of a start state is the stored
+locations with a needed bit: a bit some branch or address depends on, directly or through a
+value carried to a later call (`compose.needs` over one taint of each class of run), with
+every bit of a byte fetched as an opcode, since it decides which instruction runs.
+
+- Where every tracked byte repeats (determinism), every stored byte, data or code, holds its
+  start value and every value a call stores, unwidened: the facts equal length mode's at the
+  calls to the repeat, cells included.
+- Otherwise (taint, units apart, closed units) a stored byte holds values only where every
+  bit of it is needed; the others are open, and the record's `open` names each reason:
+  `unneeded bits` (some bits needed, others not), `no bit needed` (a data byte outside the
+  feed), `fetched as data` (a code byte fetched other than as an address, outside the feed),
+  `every value` (a data byte that may hold every value).
+
+Every value given is made by some call. `facts_where IN.pkl --cell ADDR` prints an open
+byte's reason.
+
 ## Certificate
 
 `certificate(image, pc, volatile=(), taint=None, *, limit, max_cycles, inputs)` certifies

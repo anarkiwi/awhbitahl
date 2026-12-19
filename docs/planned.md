@@ -249,20 +249,19 @@ outs, follows, leads, patches, long, phased, twins, twins-fetch, mini: all "same
 Every diff is in `cell` or `fetch`; executed, edges, accesses, slots, bases and scratch are
 the same on every tune.
 
-- **Which cells are in the feed.** A cell's values are certified only where the cell is in
-  the feed. Here the feed is the written locations with a needed bit in some segment. The old
-  certificate's feed is cell-level components of a whole-call learner; the segmented route's
-  is per-segment feeds. emomyst-tables: `$107C` and `$107D` are in the old feed and no segment
-  needs any bit of them. The three segmented variants and big_fx differ the same way in both
-  directions. Not resolved: the two definitions should be made one.
-- **Fetched code bytes under a closure.** In the three segmented variants `$1204`, `$120B`
-  and others are fetched as data outside the feed; the closure leaves them open, the old
-  route gave values. `$1202`, the free link, holds more values here.
+- **Cells.** Values follow the [one feed definition](facts.md#one-feed-definition). A whole
+  state repeating by determinism gives every stored byte's values; play over the calls to
+  the repeat gives the same facts in every field (`tools/planned_facts.py --modes`:
+  emomyst-tables, big_fx). Under taint or a closure a byte holds values only where every bit
+  is needed, and the record's `open` names why each other byte is open.
+- **Every difference against play.** `tools/planned_facts.py --ref DIR --explain CALLS`
+  plays the calls and sorts each difference: on tables, big_fx, note_fx,
+  high_pitch_note_fx and track_tempo_fx every value given is made by play within 2,000,000
+  calls, every value the references give and these leave open is under a reason in `open`,
+  and no reference value play does not make is kept.
 
 ## What remains for production
 
-- One feed definition, so cells agree with the old routes or the old tests change.
-- Fetched code bytes under a closure: key them in their unit's state.
 - The model is numpy over whole columns at every doubling: 11 to 50 s of the three
   million-call variants. Incremental periods would remove it.
 - Observation speed: the tiered recording above; a cheaper second run of a new class.

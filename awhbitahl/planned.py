@@ -696,8 +696,14 @@ def _valued(seen, out, noted, early, lone):
     open_ = set(np.flatnonzero(data).tolist()) - set(values)
     got = (values, open_), (fetched, left)
     valued = R.Valued((at, pairs, shut), *got, dead, live, every=not every)
-    unneeded = sorted(part & (valued.cells_open | valued.fetches_open))
-    valued.why = {"unneeded bits": unneeded} if unneeded else {}
+    shut = valued.cells_open | valued.fetches_open
+    why = {
+        "unneeded bits": part & shut,
+        "no bit needed": {a for a in open_ if a not in feed} - part - set(left),
+        "fetched as data": set(left) - part,
+        "every value": valued.cells_open - open_ - part,
+    }
+    valued.why = {k: sorted(v) for k, v in why.items() if v}
     return acc, edges, valued
 
 

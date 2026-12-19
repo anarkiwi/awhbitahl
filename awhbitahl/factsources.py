@@ -167,6 +167,16 @@ class Sources:
             "exact": next((c for c in _CLAIMS if c in claims), None),
         }
 
+    def opened(self, addr):
+        """Records of ``addr`` left open: per start state whose record names it under
+        ``open``, the reason; none where no record does."""
+        out = []
+        for i, rec in enumerate(self.song.certificates):
+            why = [k for k, v in rec.get("open", {}).items() if addr in v]
+            if why:
+                out.append({"kind": "open", "addr": addr, "state": i, "why": why})
+        return out
+
     def where(self, kind, match):
         """Records of every element of ``kind`` held or given whose key ``match`` accepts,
         ascending."""
@@ -268,7 +278,7 @@ def _ask(src, args):
         def match(k):
             return k[0] == got[0] and (len(got) == 1 or k[1] == got[1])
 
-        return src.where("cell", match) + src.where("fetch", match)
+        return src.where("cell", match) + src.where("fetch", match) or src.opened(got[0])
     if args.base is not None:
         pc, base, y = (_num(x) for x in _parts(args.base, 3))
         return src.where("base", lambda k: (k[0], k[3], k[4]) == (pc, base, y))
@@ -281,7 +291,7 @@ def _ask(src, args):
 
 def _text(rec):
     """One line of a record for reading."""
-    if rec["kind"] in ("side", "varied"):
+    if rec["kind"] in ("side", "varied", "open"):
         return json.dumps(rec)
     el = {k: v for k, v in rec["element"].items() if v is not None}
     names = []

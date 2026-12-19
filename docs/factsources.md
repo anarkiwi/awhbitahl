@@ -87,7 +87,7 @@ tools/facts_where.py IN.pkl QUERY [--json]
 | `--pc PC` | `executed` at `PC`, edges from or to it, its accesses, slots and bases |
 | `--access PC:ADDR[:load\|store]` | the access (both kinds where not given) |
 | `--edge A:B` | the edge |
-| `--cell ADDR[:VALUE]` | the byte's cell and fetch values (all where `VALUE` is not given) |
+| `--cell ADDR[:VALUE]` | the byte's cell and fetch values (all where `VALUE` is not given); where it has none, each state that leaves it open and why |
 | `--base PC:BASE:Y` | the base |
 | `--side BRANCH:TARGET` | the side |
 | `--varied ADDR` | the stores and runs that make `ADDR` variable |

@@ -3,12 +3,14 @@
 import json
 import pickle
 
+import fixtures as X
 import progs as W
 import pytest
+import test_oracle as T
 import test_synth as TS
 
 from awhbitahl import factsources as P
-from awhbitahl import runfacts, synth
+from awhbitahl import planned, runfacts, synth
 from awhbitahl.provenance import State
 
 #: Each state takes its own way by ``f``: state 0 loads ``d0``, state 1 ``d1``.
@@ -157,3 +159,15 @@ def test_the_tool_reads_a_synth_result(tmp_path, capsys):
     assert P.main([str(path), "--varied", str(lab["f0"])]) == 0
     assert P.main([str(path), "--pc", str(lab["a0"] + 4)]) == 0
     assert "run 0 side" in capsys.readouterr().out
+
+
+def test_an_open_byte_is_named_with_why(tmp_path, capsys):
+    """A byte forever mode leaves open answers --cell with each state's reason."""
+    ram, pc = T.image(*T.CASES["long"][:2])
+    facts = planned.certify([ram], pc, X.VOLATILE)
+    addr = facts.certificates[0]["open"]["unneeded bits"][0]
+    path = tmp_path / "facts.pkl"
+    path.write_bytes(pickle.dumps(facts))
+    assert P.main([str(path), "--cell", str(addr), "--json"]) == 0
+    got = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert got == [{"kind": "open", "addr": addr, "state": 0, "why": ["unneeded bits"]}]
