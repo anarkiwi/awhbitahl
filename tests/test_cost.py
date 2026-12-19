@@ -107,8 +107,8 @@ def test_the_tool_prints_each_record(short, tmp_path, capsys):
     assert "loads a volatile" in capsys.readouterr().err
 
 
-def test_the_skydive_miniature_counts(capsys, tmp_path):
-    """Skydive's shape: units linked, its closures' situations the only ones run, none
+def test_three_linked_voices_count_their_closures_alone(capsys, tmp_path):
+    """Three linked voices: units linked, their closures' situations the only ones run, none
     discarded, the calls observed once."""
     ram, _ = X.image(X.MINI)
     facts = P.certify([bytes(ram)], X.PLAY, X.VOLATILE)

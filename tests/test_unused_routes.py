@@ -1,4 +1,4 @@
-"""No route of ``facts.certify`` or ``runfacts.certify`` runs a function of the modules of the
+"""No route of ``facts.certify``, ``runfacts.certify`` or ``synth`` runs a function of the modules of the
 routes before :mod:`awhbitahl.planned`, which ship unused (docs/facts.md)."""
 
 import sys
@@ -14,7 +14,7 @@ from awhbitahl import certificate
 from awhbitahl import facts as F
 from awhbitahl import kept, memo, orbit
 from awhbitahl import runfacts as R
-from awhbitahl import segments
+from awhbitahl import segments, synth
 
 #: The source files of the unused modules.
 UNUSED = {str(Path(m.__file__).resolve()) for m in (certificate, segments, memo, orbit, kept)}
@@ -54,4 +54,15 @@ def test_certify_reaches_no_unused_module(name):
         R.certify([ram], pc, X.VOLATILE)
         R.certify([ram], pc, X.VOLATILE, calls=20)
         F.certify([ram], pc, X.VOLATILE, values=True)
+    assert not hit
+
+
+@pytest.mark.parametrize("name", ["MINI", "TWINS_SLOW", None])
+def test_synth_reaches_no_unused_module(name):
+    """Synth from certified facts, of closed units or of calls, runs none of the unused
+    modules."""
+    ram, pc = X.short() if name is None else T.image(getattr(X, name), None)
+    facts = R.certify([ram], pc, X.VOLATILE)
+    with watched() as hit:
+        synth.synth([ram], pc, X.VOLATILE, facts, quiet=True)
     assert not hit

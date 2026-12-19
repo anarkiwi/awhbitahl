@@ -366,7 +366,7 @@ play:   INC n
 n:      .byte 0
 """
 
-#: Skydive's shape with tiny periods: three voices (``a`` period 251, a 16-bit header
+#: Linked voices with tiny periods: three voices (``a`` period 251, a 16-bit header
 #: counter ``b``, ``c`` period 134) and a link from ``b``'s top bit into ``c``'s output, so
 #: that voice 3 is closed over its link's values, keyed on ``c``'s phase (congruence), and
 #: sandwiched.
