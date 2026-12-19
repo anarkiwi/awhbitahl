@@ -250,6 +250,15 @@ class Composed(_Claim):  # pylint: disable=too-many-instance-attributes
         """Whether some unit is closed over its links' values rather than followed."""
         return self.period == 0
 
+    def _kept(self, native):
+        """This, keeping ``native``, the native composition that gave it, beside its fields
+        (not compared, serialised or pickled): :meth:`composition` hands it on."""
+        object.__setattr__(self, "_native", native)
+        return self
+
+    def __getstate__(self):
+        return {k: v for k, v in self.__dict__.items() if k != "_native"}
+
     def composition(self):
         """The :class:`~awhbitahl.compose.Composition` this claims."""
         return K.Composition(
@@ -271,6 +280,7 @@ class Composed(_Claim):  # pylint: disable=too-many-instance-attributes
             volatile=self.volatile,
             stack=self.stack,
             folds=self.folds,
+            native=self.__dict__.get("_native"),
         )
 
 
@@ -326,7 +336,7 @@ def by_composition(state, pc, *, acc=0, max_cycles=C.MAX_CYCLES, exclude=(C.STAC
         edges=_edges(got.edges.astype(np.int64)),
         situations=tuple(zip(got.stats["runs"], got.stats["nodes"])),
         folds=got.folds,
-    )
+    )._kept(got.native)
 
 
 class Segmenting(RuntimeError):
