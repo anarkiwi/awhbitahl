@@ -252,12 +252,15 @@ the same on every tune.
   `python tools/observe_cost.py SID [--calls N] [--song K] [--only MODES]` prints calls/s per
   mode; `--spy PY_SPY --profile OUT` profiles the observation natively, and `--share
   --profile OUT` reads a profile into its parts.
-- **A bound on the link values refinement.** `prove` closes a unit again while its free links
-  gain strays. Without the decide rule for code bytes fetched as data, emomyst-orderlists loops:
-  a unit whose free immediate-operand links gain strays every round is closed again without
-  end. The rule keeps such routines from closure; the loop itself has no bound. Reproduce with
-  `tools/planned_closes.py emomyst-orderlists.sid --no-moving`: unit 3's free links ($1202,
-  $15D6, $15DD, $1211, operand bytes of code another unit stores) gain about one stray value
-  per round, and each round's closure runs more situations than the last. The refinement
-  takes each stray as a new value to close over, where the link is an operand the other unit
-  counts through: the defect is the refinement's, not only its missing bound.
+- **Link values are closed over their needed bits.** A free link a closure leaves another
+  value at is widened, once, to a value of every pattern of the bits its readers need, and the
+  units reading it are closed again: each link is widened at most once, so the closures end, or
+  refuse at the situation ceiling. Taking each stray as one more value instead let a unit that
+  counts through an operand byte it also writes (emomyst-orderlists' unit 3, links $1202, $15D6,
+  $15DD, $1211) gain one value per round, each round closing over more situations than the
+  last. The decide rule for code bytes fetched as data stays: without it emomyst-orderlist_end
+  is proven as units apart by taint with fewer cells than by determinism, and orderlists
+  reaches the ceiling (`tools/planned_closes.py emomyst-orderlists.sid --no-moving`).
+  That refusal comes only after about six minutes: a refusal that slow is a wrong fact to
+  find before the decide rule's removal is considered again, starting from why widening
+  there yields so many situations.
