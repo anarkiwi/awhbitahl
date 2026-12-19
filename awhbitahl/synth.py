@@ -5,22 +5,25 @@ Every frontier side ends closed, unreachable, needing a byte no state reads, or 
 (docs/synth.md)."""
 
 import dataclasses
+import hashlib
 import time
 from contextlib import contextmanager
 from typing import NamedTuple
 
 import numpy as np
 from cloudchaymber import frontier as FR
-from cloudchaymber.isa import OPCODES
+from cloudchaymber import masks
+from cloudchaymber.isa import OPCODES, STATUS_BITS
 from jennings.memory import NativeMemory
 from tqdm import tqdm
 
 from awhbitahl import components as C
-from awhbitahl import compose as K
+from awhbitahl import facts as F
+from awhbitahl import planned as P
 from awhbitahl import runfacts as R
-from awhbitahl.facts import MAX_CYCLES, Facts, kept_scratch, merge
-from awhbitahl.layout import NO_DATA, ROOT_REGS, TAINT_REGS, access_fields, flat
-from awhbitahl.native import REG, Learner, mpu_of
+from awhbitahl.facts import MAX_CYCLES, Facts, Unproven, footprint, kept_scratch, merge
+from awhbitahl.layout import NO_DATA, ROOT_REGS, TAINT_REGS, access_fields, bitsets, flat
+from awhbitahl.native import REG, Learner, Valued, mpu_of
 from awhbitahl.synthcopies import Closing, copy_of, mapped
 from awhbitahl.synthdomain import (
     Domain,
@@ -38,6 +41,7 @@ __all__ = [
     "Run",
     "Side",
     "Synthesized",
+    "certify_call",
     "join",
     "report",
     "synth",
@@ -151,6 +155,100 @@ def _taint(mem, regs, pc, variable):
     return out
 
 
+def certify_call(state, pc, volatile, regs=(0, 0, 0)):  # pylint: disable=too-many-locals
+    """The :class:`~awhbitahl.facts.Facts` of one call of entry ``pc`` with ``A = 0`` from
+    ``state`` and ``regs`` ``(x, y, p)``, its certificate the call run again and seen alike;
+    :class:`~awhbitahl.facts.Unproven` where it does not return, loads a volatile byte or differs.
+    """
+    image = flat(state)
+    pcs, log, returned = _run(image, regs, pc)
+    if not returned:
+        raise Unproven(f"entry ${pc:04X} does not return within {MAX_CYCLES} cycles")
+    again, twice, _ = _run(image, regs, pc)
+    if not (np.array_equal(pcs, again) and np.array_equal(log, twice)):
+        raise Unproven(f"entry ${pc:04X}: the call run again differs")
+    at, store, ea = log >> 17, log >> 16 & 1, log & 0xFFFF
+    vol = masks.mask(volatile)
+    loads = ea[(store == 0) & vol[ea]]
+    if loads.size:
+        raise Unproven(f"entry ${pc:04X} loads a volatile address ${int(loads[0]):04X}")
+    acc = {}
+    for q, w, a in set(zip(at.tolist(), store.astype(bool).tolist(), ea.tolist())):
+        acc.setdefault((q, w), set()).add(a)
+    acc = {k: frozenset(v) for k, v in sorted(acc.items())}
+    edges = frozenset(zip(pcs[:-1].tolist(), pcs[1:].tolist()))
+    _, wrote, code = footprint(Facts(acc, frozenset(pcs.tolist())), image)
+    keep = ~vol
+    keep[C.STACK.start : C.STACK.stop] = False
+    fetched, cells, pairs = _valued(image, regs, pc, code & wrote, wrote & ~code & keep)
+    k, more = _slot_keys(image, regs, pc)
+    bad = {int(q) for q in np.unique(k >> 36) if code[q] and wrote[q]}
+    slots = F._decoded([k], bad, F._address)  # pylint: disable=protected-access
+    bases = F._decoded([pairs, more], bad, F._pair)  # pylint: disable=protected-access
+    first = {}
+    for w, a in zip(store.tolist(), ea.tolist()):
+        first.setdefault(a, w)
+    loaded = {a for a, w in zip(ea.tolist(), store.tolist()) if not w}
+    record = {
+        "how": "call",
+        "state": hashlib.sha256(image + bytes(regs)).hexdigest(),
+        "regs": list(regs),
+        "calls": 1,
+        "ok": True,
+        "accesses": int(sum(len(v) for v in acc.values())),
+        "edges": len(edges),
+    }
+    return Facts(
+        accesses=acc,
+        executed=frozenset(pcs.tolist()) | {pc},
+        edges=edges,
+        proven={pc: "call"},
+        certificates=(record,),
+        states=(acc,),
+        assumed=R.ASSUMED,
+        slots=slots,
+        bases=bases,
+        state_slots=(slots,),
+        state_bases=(bases,),
+        cells=cells,
+        scratch=frozenset(a for a, w in first.items() if w and a in loaded and keep[a]),
+        fetches=fetched,
+    )
+
+
+def _valued(image, regs, pc, code, data):
+    """``(fetches, cells, pairs)`` of the call: each byte of bool ``code`` it fetches with the
+    values it held then and in ``image``, each byte of bool ``data`` with its start value and
+    every value the call stores, and the call's pair keys."""
+    got = Valued(
+        np.asarray(code, np.uint8).tobytes(), image, *F.FETCH_TABLES, image, *F.SLOT_TABLES, True
+    )
+    got.store(np.asarray(data, np.uint8).tobytes(), image)
+    _machine(image, regs).value_calls(got, pc, 0, MAX_CYCLES, 1)
+    addrs, raw, seen, _ = got.cells()
+    addrs = np.frombuffer(addrs, np.uint16).tolist()
+    rows = bitsets(raw) if addrs else np.zeros((0, 256), bool)
+    fetched = {
+        a: tuple(sorted(set(np.flatnonzero(r).tolist()) | {image[a]}))
+        for a, r, s in zip(addrs, rows, seen)
+        if s
+    }
+    cells = {
+        a: tuple(v)
+        for a, v in F._stored_of(got.stored()).items()  # pylint: disable=protected-access
+    }
+    return fetched, cells, np.frombuffer(got.pairs()[0], np.uint64).astype(np.int64)
+
+
+def _slot_keys(image, regs, pc):
+    """``(slots, pairs)``: the keys of the call's data accesses and pairs, as
+    :func:`awhbitahl.facts.slots` has them."""
+    _, keys, pairs, _ = _machine(image, regs).slot_calls(
+        pc, 0, MAX_CYCLES, 1, image, *F.SLOT_TABLES
+    )
+    return tuple(np.frombuffer(b, np.uint64).astype(np.int64) for b in (keys, pairs))
+
+
 def _takes(pcs, branch, target):
     hit = np.flatnonzero(pcs[:-1] == branch)
     return bool(hit.size) and bool((pcs[hit + 1] == target).any())
@@ -243,33 +341,28 @@ class _Source:
 
 
 class _Units(_Source):
-    """A start state certified by a composition with a closed unit, as situations taken from
-    its units: each class's first situation run, its entry the memory after the lead with the
-    unit's cells and links holding the situation's values. Its calls are not replayed."""
+    """A start state certified with a closed unit, as situations taken from the classes of run
+    its one observation and closures met: each class's first run's feed laid on the image as a
+    call's entry, entered with that run's registers where it starts a call. No call is replayed."""
 
-    # pylint: disable-next=super-init-not-called,too-many-arguments,too-many-positional-arguments
-    def __init__(self, label, mem, pc, volatile, folds=None):
+    # pylint: disable-next=super-init-not-called
+    def __init__(self, label, mem, pc, volatile):
         self.label, self.pc = label, pc
-        comp = R.composed(mem, pc, volatile, folds).composition()
-        ram, entry, sits = K.situations(mem, comp, pc, max_cycles=MAX_CYCLES)
-        units = [tuple(u) for u in comp.units]
-        regs = (entry[1], entry[2], entry[4])
-        self.entries, logs, ran = [], [], []
-        seen = set()
-        for u, node, links in tqdm(sits, desc="situations", unit="situation", leave=False):
-            got = K.situation_entry(ram, units[u], node, links)
-            if got in seen:
+        seen = P._one(mem, pc, volatile, P.LIMIT)[1]  # pylint: disable=protected-access
+        self.entries, logs, ran, at = [], [], [], {}
+        for got in tqdm(_entries(seen), desc="situations", unit="situation", leave=False):
+            if got in at:
                 continue
-            seen.add(got)
-            pcs, log, _ = _run(got, regs, pc)
+            at[got] = len(self.entries)
+            pcs, log, _ = _run(*got, pc)
             self.entries.append(got)
             logs.append(log)
             ran.append(pcs)
-        self.state_regs = regs
-        self.regs = {
-            loc: {regs["xyp".index(r)] if bit is None else regs["xyp".index(r)] >> bit & 1}
-            for loc, (r, bit) in REGISTERS.items()
-        }
+        self.regs = {}
+        for _, regs in self.entries:
+            for loc, (r, bit) in REGISTERS.items():
+                v = regs["xyp".index(r)]
+                self.regs.setdefault(loc, set()).add(v if bit is None else v >> bit & 1)
         counts = [log.size for log in logs]
         self.log = np.concatenate(logs) if logs else np.zeros(0, np.int64)
         self.pcs, self.store, self.addr = access_fields(self.log)
@@ -282,10 +375,35 @@ class _Units(_Source):
         self.peeked = {}
 
     def _entry(self, cls):
-        return self.entries[cls], self.state_regs
+        return self.entries[cls]
 
     def situation(self, cls):
-        return self.entries[cls], self.state_regs
+        return self.entries[cls]
+
+
+def _xyp(regs):
+    """``(x, y, p)`` of registers by PcodeVM index."""
+    p = 0x30
+    for i, bit in STATUS_BITS:
+        p |= (regs[i] & 1) << bit
+    return regs[1], regs[2], p
+
+
+def _entries(seen):
+    """``[(mem, (x, y, p))]``: per class of run ``seen`` (an :class:`~awhbitahl.observe.Watched`)
+    met, its image with the class's feed off the stack laid on, entered with the registers of
+    its run where that run starts a call, else with the start state's."""
+    image = np.frombuffer(seen.state, np.uint8)
+    m = C.machine(seen.state)
+    start = (m.x, m.y, m.p)
+    out = []
+    for seg, _, regs, feed in seen.obs.classes():
+        mem = image.copy()
+        for a, v in feed:
+            if not C.STACK.start <= a < C.STACK.stop:
+                mem[a] = v
+        out.append((mem.tobytes(), _xyp(bytes(regs)) if seg == 0 else start))
+    return out
 
 
 class _Call:
@@ -322,7 +440,7 @@ def _source(label, mem, pc, record, volatile):
     """The situations of a start state from its certificate ``record``: taken from the units
     where a closed unit certified it, else from its certified calls."""
     if record.get("closed"):
-        return _Units(label, mem, pc, volatile, record.get("folds"))
+        return _Units(label, mem, pc, volatile)
     return _Source(label, mem, pc, record["calls"])
 
 
@@ -601,8 +719,8 @@ class _Search:
         self.tried["certified"] += 1
         with clock("certification", self.time):
             try:
-                facts = R.certify_call(mem, self.ctx.pc, self.ctx.volatile, regs)
-            except R.Unproven as e:
+                facts = certify_call(mem, self.ctx.pc, self.ctx.volatile, regs)
+            except Unproven as e:
                 self.refuse(f"not certified ({str(e).split(':', maxsplit=1)[0]})")
                 return None
         return mem, regs, facts
@@ -1041,7 +1159,7 @@ def synth(
     states, pc, volatile, facts, *, objects=(), dispatch=(), tables=(), quiet=False
 ):  # pylint: disable=too-many-arguments
     """The :class:`Synthesized` facts of entry ``pc`` for the frontier of ``facts``, the
-    certified facts (:func:`awhbitahl.runfacts.certify`) of the song set ``states`` with
+    certified facts (:func:`awhbitahl.planned.certify`) of the song set ``states`` with
     ``volatile`` ranges, to a fixpoint: each accepted call's new code gives a new frontier.
     ``objects`` are the song set's memory objects (collections of addresses): a run may
     store anywhere in one play stores into; ``dispatch`` darc-cyty's dispatch tables give

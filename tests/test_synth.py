@@ -4,13 +4,13 @@ address no state reads, or reached only in a later frontier."""
 
 import dataclasses
 
+import fixtures as X
+import numpy as np
 import progs as W
 import pytest
-import test_compose as TC
-import test_segments as G
 
 from awhbitahl import facts as F
-from awhbitahl import runfacts, synth, synthcopies, synthdomain
+from awhbitahl import planned, synth, synthcopies, synthdomain
 from awhbitahl.provenance import State
 
 #: A song-data arm: the table's entries never set bit 7, which the store's arm needs.
@@ -111,7 +111,7 @@ def synthesized(src):
     image."""
     img, labels = W.assemble(src, 0x1000)
     states = [bytes(img)]
-    facts = runfacts.certify(states, labels["play"], [W.IO])
+    facts = planned.certify(states, labels["play"], [W.IO])
     return synth.synth(states, labels["play"], [W.IO], facts, quiet=True), labels
 
 
@@ -175,7 +175,7 @@ def test_arm_reading_a_byte_the_states_disagree_on_needs_it():
     other = bytearray(img)
     other[labels["other"]] = 8
     states = [bytes(img), bytes(other)]
-    facts = runfacts.certify(states, labels["play"], [W.IO])
+    facts = planned.certify(states, labels["play"], [W.IO])
     got = synth.synth(states, labels["play"], [W.IO], facts, quiet=True)
     s = side(got, labels["br"], labels["arm"])
     assert s.outcome == "unread"
@@ -199,7 +199,7 @@ def test_domain_kinds(src):
     """Play's stored bytes are stored, its never-stored table song data, and code fixed: no
     value but its own for code, any for song data."""
     img, labels = W.assemble(src, 0x1000)
-    facts = runfacts.certify([bytes(img)], labels["play"], [W.IO])
+    facts = planned.certify([bytes(img)], labels["play"], [W.IO])
     dom = synthdomain.domain([bytes(img)], facts, [W.IO], labels["play"])
     assert dom.kind(labels["cur"]) == "stored"
     assert dom.kind(labels["tab"]) == "song data"
@@ -282,7 +282,7 @@ def voices(objects):
     labels."""
     img, labels = W.assemble(VOICES, 0x1000)
     states = [bytes(img)]
-    facts = runfacts.certify(states, labels["play"], [W.IO])
+    facts = planned.certify(states, labels["play"], [W.IO])
     objs = objects(labels)
     got = synth.synth(states, labels["play"], [W.IO], facts, objects=objs, quiet=True)
     return got, labels
@@ -319,7 +319,7 @@ def test_domain_storable_takes_whole_objects_play_stores_into():
     """``storable`` holds what play stores and every byte of an object holding one of those,
     never an object play leaves alone."""
     img, labels = W.assemble(VOICES, 0x1000)
-    facts = runfacts.certify([bytes(img)], labels["play"], [W.IO])
+    facts = planned.certify([bytes(img)], labels["play"], [W.IO])
     cnt, sel = labels["cnt"], labels["sel"]
     objs = [range(cnt, cnt + 2), [sel, sel + 1]]
     dom = synthdomain.domain([bytes(img)], facts, [W.IO], labels["play"], objs)
@@ -344,7 +344,7 @@ def test_init_only_byte_varies_over_the_states_values():
     other = bytearray(img)
     other[labels["sel"]] = 2
     states = [bytes(img), bytes(other)]
-    facts = runfacts.certify(states, labels["play"], [W.IO])
+    facts = planned.certify(states, labels["play"], [W.IO])
     dom = synthdomain.domain(states, facts, [W.IO], labels["play"])
     assert dom.kind(labels["sel"]) == "init-only"
     assert dom.values(labels["sel"], 1, 0xFF) == [2]
@@ -418,22 +418,22 @@ def test_certify_call_gives_one_calls_facts():
     """One call's facts: its accesses, edges and slots, a record of the call, and the call
     refused where it loads a volatile address."""
     img, labels = W.assemble(SONG_DATA, 0x1000)
-    got = runfacts.certify_call(bytes(img), labels["play"], [W.IO])
+    got = synth.certify_call(bytes(img), labels["play"], [W.IO])
     assert got.certificates[0]["how"] == "call" and got.certificates[0]["ok"]
     assert (labels["rd"], False) in got.accesses
     assert got.slots[(labels["rd"], False, 0)] == frozenset({labels["tab"]})
     assert got.bases[(labels["rd"], False, 0)] == frozenset({(labels["tab"], 0)})
     assert got.cells[labels["cur"]] == (0, 1)
     assert labels["arm"] not in got.executed
-    with pytest.raises(runfacts.Unproven):
-        runfacts.certify_call(bytes(img), labels["play"], [(labels["tab"], labels["tab"] + 1)])
+    with pytest.raises(F.Unproven):
+        synth.certify_call(bytes(img), labels["play"], [(labels["tab"], labels["tab"] + 1)])
 
 
 def test_join_keeps_play_proven_by_the_song_and_adds_the_synthetic_paths():
     """The join of a closed arm: the arm's code and stores are in it, play is still proven by
     the song set's certificate, and the song set's per-state facts and cells stay its own."""
     img, labels = W.assemble(SONG_DATA, 0x1000)
-    facts = runfacts.certify([bytes(img)], labels["play"], [W.IO])
+    facts = planned.certify([bytes(img)], labels["play"], [W.IO])
     got = synth.synth([bytes(img)], labels["play"], [W.IO], facts, quiet=True)
     joined = synth.join(facts, got)
     assert joined.proven == facts.proven == {labels["play"]: "certificate"}
@@ -481,7 +481,7 @@ def dispatched(objects=True, dispatch=True):
     img, lab = W.assemble(DISPATCH, 0x1000)
     tables = tuple(range(lab["tlo"], lab["tlo"] + 6))
     states = [State("song", bytes(img), (), tables)]
-    facts = runfacts.certify([bytes(img)], lab["play"], [W.IO])
+    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
     table = {
         "pc": lab["go"],
         "operands": [lab["go"] + 1, lab["go"] + 2],
@@ -534,7 +534,7 @@ def test_domain_varies_an_unstored_byte_of_a_stored_object_over_its_mates():
     """The counter byte play never stores is variable over the values the other holds, and
     the dispatch tables' targets are the domain's."""
     img, lab = W.assemble(DISPATCH, 0x1000)
-    facts = runfacts.certify([bytes(img)], lab["play"], [W.IO])
+    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
     cnt = lab["cnt"]
     dom = synthdomain.domain([bytes(img)], facts, [W.IO], lab["play"], [range(cnt, cnt + 2)])
     assert cnt + 1 in dom.stored and dom.kind(cnt + 1) == "stored"
@@ -563,7 +563,7 @@ def test_a_table_s_bytes_play_stores_or_runs_are_not_its_song_data():
     """Of a load's table bytes only song data widen its reach, an instruction byte stays
     outside; the byte the song reads stays in."""
     img, lab = W.assemble(UNREAD_ENTRY, 0x1000)
-    facts = runfacts.certify([bytes(img)], lab["play"], [W.IO])
+    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
     given = [(lab["rd"], [lab["play"], *range(lab["tab"], lab["tab"] + 4)])]
     dom = synthdomain.domain([bytes(img)], facts, [W.IO], lab["play"], tables=given)
     reach = dom.reach[synthdomain.base_key(bytes(img), lab["rd"])]
@@ -597,7 +597,7 @@ def test_a_byte_only_an_arm_s_own_store_writes_is_not_song_data():
     assert s.outcome == "open"
     assert got.runs == ()
     img, _ = W.assemble(COUNTDOWN, 0x1000)
-    facts = runfacts.certify([bytes(img)], labels["play"], [W.IO])
+    facts = planned.certify([bytes(img)], labels["play"], [W.IO])
     dom = synthdomain.domain([bytes(img)], facts, [W.IO], labels["play"])
     assert dom.kind(labels["cnt"]) == "song data"
     played = synthdomain.domain([bytes(img)], facts, [W.IO], labels["play"], played=[labels["cnt"]])
@@ -610,7 +610,7 @@ def test_no_store_only_a_synthetic_arm_makes_is_left_to_the_join():
     store, and the join is the certified facts' own."""
     img, labels = W.assemble(COUNTDOWN, 0x1000)
     states = [bytes(img)]
-    facts = runfacts.certify(states, labels["play"], [W.IO])
+    facts = planned.certify(states, labels["play"], [W.IO])
     got = synth.synth(states, labels["play"], [W.IO], facts, quiet=True)
     assert not synth.unproven(facts, got)
     joined = synth.join(facts, got)
@@ -671,7 +671,7 @@ spare:  .byte 0
     img, labels = W.assemble(src, 0x1000)
     img[labels["lo"]] = (labels["spare"] + 1) & 0xFF
     states = [bytes(img)]
-    facts = runfacts.certify(states, labels["play"], [W.IO])
+    facts = planned.certify(states, labels["play"], [W.IO])
     got = synth.synth(states, labels["play"], [W.IO], facts, quiet=True)
     s = side(got, labels["br"], labels["arm"])
     assert s.outcome == "open" and "stores outside play's stores and objects" in s.why
@@ -732,7 +732,7 @@ def test_a_carried_change_stays_within_the_copy_s_values():
     other[m0] = 1
     mems = [bytes(img), bytes(other)]
     states = [State(k, m, (), (m0,)) for k, m in enumerate(mems)]
-    facts = runfacts.certify(mems, labels["play"], [W.IO])
+    facts = planned.certify(mems, labels["play"], [W.IO])
     got = synth.synth(states, labels["play"], [W.IO], facts, quiet=True)
     assert side(got, labels["b1"], labels["a1"]).outcome == "closed"
     assert side(got, labels["b0"], labels["a0"]).outcome == "open"
@@ -758,26 +758,34 @@ def test_mapped_locations_of_a_copy(mode, at, theirs, loc, want):
     assert synthcopies.mapped(loc, {(mode, at): theirs}, range(0x1008, 0x1012), 0x20) == want
 
 
-def test_a_closed_composition_s_situations_come_from_its_units_and_close_alike():
-    """A record whose composition has a closed unit gives situations rebuilt from the units'
-    cells, not replayed calls; the side they meet closes as the calls' own do."""
-    src = TC.LONG.replace("    sta $b404\n", "    sta $b404\n    lda mode\n    beq next\n")
-    src = src.replace("skew !byte 0\n", "skew !byte 0\nmode !byte 0\n")
-    src = src.replace("    beq next\nnext", "    beq next\n    sta $b405\nnext")
-    ram, _ = G.T.image(src)
-    states, vol = [bytes(ram)], [(0xB000, 0xC000)]
-    facts = runfacts.certify(states, TC.PLAY, vol)
-    record = dict(facts.certificates[0], closed=True, folds=[[], [], []])
-    closed = dataclasses.replace(facts, certificates=(record,))
-    units = synth._source("s", states[0], TC.PLAY, record, vol)  # pylint: disable=protected-access
-    assert type(units).__name__ == "_Units" and len(units.entries) == 5
-    assert units.situation(0) == (units.entries[0], units.state_regs)
-    plain = synth.synth(states, TC.PLAY, vol, facts, quiet=True)
-    got = synth.synth(states, TC.PLAY, vol, closed, quiet=True)
-    assert [(s.branch, s.target, s.outcome, s.why) for s in got.sides] == [
-        (s.branch, s.target, s.outcome, s.why) for s in plain.sides
+def test_a_closed_unit_s_situations_come_from_its_observation_s_classes(monkeypatch):
+    """A record with a closed unit gives situations from the classes of run its observation
+    and closures met, each its feed laid on the start state, no call replayed; the sides they
+    meet close as the calls' own do."""
+    ram, _ = X.image(X.TWINS_SLOW)
+    states = [bytes(ram)]
+    facts = planned.certify(states, X.PLAY, X.VOLATILE)
+    record = facts.certificates[0]
+    assert record["kind"] == "units linked" and record["closed"]
+    calls = dataclasses.replace(facts, certificates=(dict(record, closed=False),))
+    plain = synth.synth(states, X.PLAY, X.VOLATILE, calls, quiet=True)
+    seen = planned._one(states[0], X.PLAY, X.VOLATILE, planned.LIMIT)[1]
+    feeds = [{a: v for a, v in feed if not 0x100 <= a < 0x200} for *_, feed in seen.obs.classes()]
+    monkeypatch.setattr(synth.C, "Calls", None)
+    # pylint: disable-next=protected-access
+    units = synth._source("s", states[0], X.PLAY, record, X.VOLATILE)
+    assert type(units).__name__ == "_Units" and 1 < len(units.entries) <= len(feeds)
+    start = np.frombuffer(states[0], np.uint8)
+    for mem, _ in units.entries:
+        moved = np.flatnonzero(np.frombuffer(mem, np.uint8) != start).tolist()
+        assert {a: mem[a] for a in moved} in feeds
+    seg, _, regs, _ = seen.obs.classes()[0]
+    assert seg == 0 and units.situation(0)[1][:2] == tuple(bytes(regs)[1:3])
+    got = synth.synth(states, X.PLAY, X.VOLATILE, facts, quiet=True)
+    assert [(s.branch, s.target, s.outcome) for s in got.sides] == [
+        (s.branch, s.target, s.outcome) for s in plain.sides
     ]
-    assert [s.outcome for s in got.sides] == ["closed"]
+    assert [s.outcome for s in got.sides] == ["closed", "closed"]
 
 
 #: A pointer play builds from a song-data byte: the arm no song takes needs that byte 1,
@@ -905,7 +913,7 @@ def test_a_self_modifying_count_in_three_copies():
     synthesis makes."""
     img, labels = W.assemble(SELF_COUNT, 0x1000)
     states = [State("song", bytes(img), (), (labels["f2"],))]
-    facts = runfacts.certify([bytes(img)], labels["play"], [W.IO])
+    facts = planned.certify([bytes(img)], labels["play"], [W.IO])
     got = synth.synth(states, labels["play"], [W.IO], facts, quiet=True)
     assert side(got, labels["b0"], labels["o0"]).outcome == "closed"
     assert side(got, labels["b1"], labels["i1"]).outcome == "closed"

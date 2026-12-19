@@ -7,9 +7,9 @@ data or header sizes, so the proof of a synthetic path is the one call that take
 facts already cover the rest of every orbit.
 
 ```python
-from awhbitahl import runfacts, synth
+from awhbitahl import planned, synth
 
-facts = runfacts.certify([s.memory for s in states], play, volatile)
+facts = planned.certify([s.memory for s in states], play, volatile)
 got = synth.synth(states, play, volatile, facts, **cells.synth_bounds(layout))
 got.facts                      # facts.Facts: what the accepted calls give
 got.sides                      # Side(branch, target, outcome, why, tried, time) per frontier side
@@ -65,12 +65,13 @@ each class's entry held by the census and restored, never replayed to). One nati
   value root is the same location (a load root's last address read), last stored in the call
   by the same instruction, or not stored and holding the same bits of `need`'s mask.
 - A state accepted in an earlier round is a source of one situation: its one call.
-- A start state whose record is `closed` (a composition with a unit closed over its links'
-  values, [segmentation](segmentation.md#following-a-unit)) has no certified calls to
-  replay. Its situations come from the composition instead, rebuilt with the record's
-  `folds`: the memory after the lead with one unit's cells holding a node and its link
-  cells holding the values that situation read (`compose.situations` and `compose.situation_entry`),
-  one per distinct entry, each run as a whole call.
+- A start state whose record is `closed` (a unit closed over its links' values,
+  [planned](planned.md#proof-of-a-closed-unit)) is not replayed: its calls may be far more
+  than were observed. Its situations come from the one observation instead: per class of
+  segment run the observation and its closures met (`Observation.classes()`), the start state
+  with the bytes that run read before writing (its feed, off the stack page) laid on, entered
+  with that run's registers where it starts a call and the start state's otherwise; one per
+  distinct entry, each run as a whole call.
 
 ## Candidates
 
@@ -133,7 +134,7 @@ The candidate's call is run once and checked in this order:
    stores are variable state; a store through an index or a pointer that no song makes
    stays refused.
 
-Only then is the call certified (`runfacts.certify_call`): run again from the stored state and
+Only then is the call certified (`synth.certify_call`): run again from the stored state and
 seen alike, event for event. A refused candidate is never certified.
 
 ## Copies
@@ -206,7 +207,7 @@ only. The rounds end when one accepts nothing.
 
 ## The facts
 
-`runfacts.certify_call(state, pc, volatile, regs)` gives one call's `facts.Facts`: its accesses,
+`synth.certify_call(state, pc, volatile, regs)` gives one call's `facts.Facts`: its accesses,
 edges, slots and bases, the values its patched code held when fetched, the values the data
 bytes it stores hold, the bytes it stores before loading, and one record (`how` `call`, the
 state's digest, the registers). `Synthesized.facts` is their union:
