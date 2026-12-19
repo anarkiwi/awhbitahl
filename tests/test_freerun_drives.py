@@ -1,5 +1,6 @@
 """awhbitahl.freerun's disk drives: a program opening drive 8's command channel finds the drive
-only when one is attached, in the run, each clone, fork and replay the run makes."""
+only when one is attached, in the run, each clone, fork and replay the run makes; the drive's own
+CPU is traced in its own address space, code uploaded with M-W and run with M-E included."""
 
 import numpy as np
 import pytest
@@ -9,6 +10,7 @@ from vagrant_moses.images.d64 import D64
 from vagrant_moses.images.disks import to_disk
 
 from awhbitahl import freerun, peripherals
+from awhbitahl.trace import Facts
 
 pytestmark = pytest.mark.skipif(
     not vroms.roms_available(tuple(vroms.DEFAULT_ROMS) + ("dos1541",)),
@@ -55,8 +57,47 @@ body:
   .byte {body}
 end:
 """
+# Drive code at $0500: a store to $0580, then back to the DOS.
+DRIVE = """
+.org $0500
+upload:
+  LDA #$A5
+  STA $0580
+stored:
+  RTS
+"""
+# OPEN 15,8,15,"M-W"+the drive code, CLOSE 15, OPEN 15,8,15,"M-E"+$0500, CLOSE 15.
+UPLOAD = """
+.org $C000
+start:
+  LDX #lo(mw)
+  LDY #hi(mw)
+  LDA #{mw_len}
+  JSR command
+  LDX #lo(me)
+  LDY #hi(me)
+  LDA #5
+  JSR command
+done:
+  JMP done
+command:
+  JSR $FFBD
+  LDA #15
+  LDX #8
+  LDY #15
+  JSR $FFBA
+  JSR $FFC0
+  LDA #15
+  JMP $FFC3
+mw:
+  .byte $4D, $2D, $57, $00, $05, {n}, {code}
+me:
+  .byte $4D, $2D, $45, $00, $05
+end:
+"""
 FRAMES = 60
 NOT_PRESENT = 0x80
+DRIVE_ROM = 0xC000
 
 
 @pytest.fixture(name="roms", scope="module")
@@ -78,14 +119,54 @@ def _open():
     return img, dict(labels, **run_at), [(0xC000, labels["end"])]
 
 
+def _upload():
+    drive, labels = assemble(DRIVE, 0x0500)
+    code = drive[0x0500 : labels["stored"] + 1]
+    src = UPLOAD.format(
+        mw_len=6 + len(code), n=len(code), code=", ".join("$%02X" % b for b in code)
+    )
+    img, c64 = assemble(src, 0xC000)
+    return img, labels, [(0xC000, c64["end"])]
+
+
 def test_open_finds_the_drive_only_when_attached(roms, drives):
     img, _, segments = _open()
     f = freerun.run(img, 0xC000, FRAMES, segments, roms, drives=drives)
     assert f.writes[0xC100] == [0] and f.writes[0xC103] == [0]
     bare = freerun.run(img, 0xC000, FRAMES, segments, roms)
     assert bare.writes[0xC100] == [NOT_PRESENT] and bare.writes[0xC103] == [NOT_PRESENT]
+    assert not bare.drives and list(f.drives) == [8]
+    d = f.drives[8]
+    assert d.starts and all(s >= DRIVE_ROM for s in d.starts)
+    assert all(p >= DRIVE_ROM for p, _ in d.edges) and set(d.fetches) == set(d.starts)
+    assert set(d.entries.values()) == {"irq"} and all(p >= DRIVE_ROM for p in d.entries)
+    assert any(a < 0x100 for a in d.writes) and any(0x200 <= a < 0x300 for a in d.writes)
+    assert not (d.heights or d.banks or d.entry_beams or d.io_beams or d.drives)
     again = freerun.run(img, 0xC000, FRAMES, segments, roms, drives=drives)
     assert again.to_dict() == f.to_dict() and again.io_beams == f.io_beams
+
+
+def test_uploaded_drive_code_is_traced_in_the_drive_space(roms, drives):
+    img, labels, segments = _upload()
+    f = freerun.run(img, 0xC000, FRAMES, segments, roms, drives=drives)
+    d = f.drives[8]
+    ran = [labels["upload"], labels["upload"] + 2, labels["stored"]]
+    assert set(ran) <= set(d.starts) and set(ran) <= set(d.fetches)
+    assert d.fetches[labels["upload"]] == [0xA9] and 0xA5 in d.writes[0x0580]
+    assert d.accesses[(labels["upload"] + 2, True)] == [0x0580]
+    assert any(p == labels["stored"] and q >= DRIVE_ROM for p, q in d.edges)
+    assert not any(labels["upload"] <= s <= labels["stored"] for s in f.starts)
+
+
+def test_drive_facts_round_trip_and_union():
+    a = Facts(starts=[1], drives={8: Facts(starts=[0xC000], writes={2: [1]})})
+    b = Facts(starts=[2], drives={8: Facts(starts=[0xC001], writes={2: [3]}), 9: Facts([5])})
+    assert Facts.from_dict(a.to_dict()) == a and "drives" not in Facts([1]).to_dict()
+    assert not Facts.from_dict(Facts([1]).to_dict()).drives
+    u = a.union(b)
+    assert u.drives[8].starts == [0xC000, 0xC001] and u.drives[8].writes == {2: [1, 3]}
+    assert u.drives[9].starts == [5] and b.union(a).drives == u.drives
+    assert Facts.from_dict(u.to_dict()) == u
 
 
 def test_stages_fork_the_drive_mid_conversation(roms, drives):

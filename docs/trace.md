@@ -51,11 +51,13 @@ native core over a copy of an image.
 | `fetches` | from `freerun`, `{pc: [opcode, ...]}` the opcodes fetched at each start |
 | `accesses` | from `freerun`, `{(pc, store): [address, ...]}` the data addresses each site read or stored |
 | `entries` | from `freerun`, `{pc: kind}` the interrupt handlers entered (`irq`, `nmi`) |
+| `drives` | from `freerun` with drives, `{unit: Facts}` of each drive's CPU ([Drive facts](#drive-facts)) |
 
 `collect` fills every field but `banks`, `entry_port`, `fetches`, `accesses` and `entries`.
-`Facts.to_dict` / `from_dict` and `dumps` / `loads` keep every field; `ea`, `fetches`, `accesses`
-and `entries` are absent from the dict when empty. `a.union(b)` holds the facts of both runs
-(sets merged, page-1 ranges widened; `ea` only where one side has none).
+`Facts.to_dict` / `from_dict` and `dumps` / `loads` keep every field; `ea`, `fetches`, `accesses`,
+`entries` and `drives` are absent from the dict when empty. `a.union(b)` holds the facts of both
+runs (sets merged, page-1 ranges widened; `ea` only where one side has none; `drives` joined per
+unit, a unit on one side only kept).
 [jennings-handler](https://github.com/anarkiwi/jennings-handler)'s `listing.facts_oracle(facts)`
 makes them a `dejennings.Oracle`.
 
@@ -188,6 +190,32 @@ a drive on a unit, the KERNAL's serial routines find no device there (`ST` `$80`
 The drives live in `awhbitahl.peripherals`, with the input schedule: `peripherals.attach(m,
 drives)`, `peripherals.schedule(m, inputs)` and `peripherals.prepare(m, inputs, drives)` for
 both.
+
+#### Drive facts
+
+```python
+f = freerun.run(image, entry, frames, segments, drives=[(8, "1541", disk)])
+f.drives[8].starts                                 # the 1541's own instruction starts
+```
+
+`Facts.drives` holds, per attached unit, the `Facts` of that drive's CPU over the observing pass
+(`run`, `resume`, `play`, `observe` and each stage of `stages`), in the drive's own address
+space: a 1541's DOS ROM at `$C000-$FFFF`, its RAM at `$0000-$07FF`. Code a program uploads with
+`M-W` and runs with `M-E` or a `U` command shows up at its drive RAM addresses. Each drive is
+traced by vagrant-moses' `smc.DriveTracer` (vagrant-moses `docs/drives.md`, *Drive smc trace*),
+armed on the machine that runs, for every instruction the drive starts over the whole pass,
+whatever the C64's calls and idle time; a drive attached at the run's start boots inside it, so
+its DOS start-up is traced too. Its facts are lifted as the C64's are (`peripherals.lift`):
+
+- `starts`, `edges`, `writes`, `page1`, `fetches` and `accesses` mean what they mean for the
+  C64. A store to a VIA, CIA or disk controller register is a write valued by the register.
+- `entries` names each handler the drive's interrupts entered `irq` (a chip's IRQ or `BRK`).
+- `heights` and `banks` are empty: a drive's CPU has no call to measure heights from and no
+  bank bits. `entry_sp`, `entry_port`, `entry_beams`, `io_beams` and `ea` are empty: the host
+  makes no calls on a drive, there is no raster or I/O window and no recorder watches it.
+- A drive's own `drives` is empty.
+
+`states`, `who_writes` and the candidate pass of `stages` do not trace the drives.
 
 ### Run states and stages
 

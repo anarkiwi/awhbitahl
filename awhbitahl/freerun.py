@@ -17,7 +17,7 @@ from vagrant_moses.machine import Machine
 from vagrant_moses.program import Program
 
 from .cuts import Cut, cut
-from .peripherals import prepare
+from .peripherals import drive_facts, lift, prepare, trace_drives
 from .trace import Facts
 
 __all__ = [
@@ -53,7 +53,6 @@ WINDOW = (mm.IO_BASE, mm.IO_LAST + 1)
 _PLACES = ((0, 1), (mm.CPU_NMI_VECTOR, 0xFFFF))
 _ROMS = ("basic", "chargen", "kernal")
 _BASES = {mm.BASIC: mm.BASIC_BASE, mm.KERNAL: mm.KERNAL_BASE, mm.CHARGEN: mm.CHARGEN_BASE}
-_NMI = smc.SOURCES.index("nmi") if "nmi" in smc.SOURCES else 0
 _LOG = 1 << 16
 _I = 0x04
 _CHIPS = frozenset(smc.TARGETS) - {"ram"}
@@ -141,7 +140,7 @@ class _Host:
         self.entry_port = defaultdict(set)
         self.sites, self.idling = set(), idle is not None
         self.phased, self.hosted, self.tick, self.step = [], [], None, 0
-        self.watch = None
+        self.watch, self.drives = None, {}
 
     def arm(self, sites=()):
         """Trap at ``sites`` and the idle loop."""
@@ -421,12 +420,14 @@ def _trace(m, end, proto, desc=None, roms=None):
         entries = _Entries(m, rec, roms)
         one.tick, one.step = entries.take, frame_cycles(m.ntsc)
         one.watch = _Watched(m)
+        one.drives = trace_drives(m)
     one.arm()
     one.go(end, desc)
     if one.watch is not None:
         one.watch.close()
     rec.finish()
     facts = tr.facts()
+    one.drives = drive_facts(one.drives)
     if entries is not None:
         entries.take()
     rec.disarm()
@@ -434,30 +435,18 @@ def _trace(m, end, proto, desc=None, roms=None):
     return facts, one, entries
 
 
-def _kind(kinds):
-    """An entry's name from its ``smc.SOURCES`` kinds (4: BRK, through the IRQ vector)."""
-    return "irq" if any(k != _NMI for k in kinds) else "nmi"
-
-
 def _observe(m, roms, cycles, proto, progress):
     """:func:`observe` of ``m`` run ``cycles`` cycles by a fork of the host ``proto``."""
     f, one, seen = _trace(m, m.cycle + cycles, proto, "trace" if progress else None, roms)
-    entries = {pc: _kind(k) for pc, k in sorted(f.entries)}
-    return Facts(
-        starts=list(f.starts),
-        edges=[tuple(e) for e in f.edges],
-        writes={a: list(v) for a, v in f.writes},
-        page1={p: [lo, hi] for p, lo, hi in f.page1},
-        heights={a: list(v) for a, v in f.heights},
+    out = lift(
+        f,
         entry_sp={a: sorted(v) for a, v in one.entry_sp.items()},
-        banks={a: list(v) for a, v in f.banks},
         entry_port={a: sorted(map(list, v)) for a, v in one.entry_port.items()},
-        fetches={s: sorted(v) for s, v in f.fetches},
-        accesses={(p, bool(st)): sorted(v) for (p, st), v in sorted(f.accesses)},
-        entries=entries,
-        entry_beams=seen.beams(one, entries),
         io_beams=one.watch.beams(one),
+        drives=one.drives,
     )
+    out.entry_beams = seen.beams(one, out.entries)
+    return out
 
 
 def _placed(image, segments, roms, ntsc):
