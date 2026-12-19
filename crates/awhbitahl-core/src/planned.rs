@@ -56,6 +56,7 @@ struct Hashed {
     first: FxMap<u64, u32>,
     from: u32,
     repeat: Option<(u32, u32)>,
+    armed: bool,
     stop: bool,
 }
 
@@ -77,6 +78,7 @@ impl Hashed {
             first: FxMap::default(),
             from: 0,
             repeat: None,
+            armed: false,
             stop: false,
         }
     }
@@ -85,7 +87,7 @@ impl Hashed {
     fn meet(&mut self, h: u64, call: u32) {
         match self.first.entry(h & self.mask) {
             std::collections::hash_map::Entry::Occupied(e) => {
-                if self.repeat.is_none() && call >= self.from {
+                if self.armed && self.repeat.is_none() && call >= self.from {
                     self.repeat = Some((*e.get(), call));
                     self.stop = true;
                 }
@@ -509,8 +511,9 @@ impl Observation {
         out
     }
 
-    /// Run `calls` more calls, or up to the call after the first entry whose state's hash
-    /// an earlier entry had; why the run ended early, where it did.
+    /// Run `calls` more calls, or, once [`Observation::hint_from`] is asked, up to the call
+    /// after the first entry whose state's hash an earlier entry had; why the run ended
+    /// early, where it did.
     pub fn run(&mut self, calls: usize) -> Result<(), Ended> {
         for _ in 0..calls {
             self.call()?;
@@ -540,6 +543,7 @@ impl Observation {
 
     /// Meet a repeat of the state hash again, from call `from` on, its hash cut to `mask`.
     pub fn hint_from(&mut self, from: u32, mask: u64) {
+        self.hashed.armed = true;
         self.hashed.repeat = None;
         self.hashed.from = from;
         if mask != self.hashed.mask {
@@ -1849,6 +1853,31 @@ mod tests {
         assert_eq!(ob.shapes(), vec![vec![], vec![0x1002, 0x1002]]);
         assert!(ob.segs[1].wrote.contains(&0x21));
         assert!(ob.segs[2].read.contains(&0x21));
+    }
+
+    #[test]
+    fn a_run_asked_to_ends_after_the_first_state_met_again() {
+        let mut cpu = Cpu::new();
+        cpu.sp = 0xFF;
+        let mut ob = Observation::new(voices(), cpu, 0x1000, 0, 100_000, 8, noted());
+        ob.hint_from(0, u64::MAX);
+        ob.run(64).unwrap();
+        let (m, t) = ob.repeat().unwrap();
+        assert!(m < t && ob.calls == t + 1);
+        let (cols, at) = (&ob.at_call.columns, |c: &Vec<u8>, k: u32| c[k as usize]);
+        let from = |i: usize| ob.at_call.from[i];
+        for (i, c) in cols.iter().enumerate() {
+            if ob.at_call.tracked[i] != SP && from(i) <= m {
+                assert_eq!(at(c, m - from(i)), at(c, t - from(i)));
+            }
+        }
+        ob.hint_from(0, 0);
+        ob.run(64).unwrap();
+        assert_eq!(
+            ob.repeat(),
+            Some((t + 1, t + 2)),
+            "every state hashed alike"
+        );
     }
 
     #[test]

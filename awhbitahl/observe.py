@@ -37,6 +37,7 @@ class Watched:
         regs = (m.a, m.x, m.y, m.sp, m.p)
         self.obs = Observation(self.state, regs, pc, 0, F.MAX_CYCLES, list(K.tables()), LOOK)
         self.obs.skip([a for a in range(0x10000) if self.excluded(a)])
+        self.obs.hint_from(0)
         self.seconds = 0.0
         self.hints = 0
 
