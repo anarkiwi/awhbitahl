@@ -7,6 +7,7 @@ import progs as W
 import pytest
 import test_compose as TC
 import test_inputs as TI
+import test_segments as TS
 
 from awhbitahl import certificate as V
 from awhbitahl import cost, costreport
@@ -195,3 +196,21 @@ def test_the_skydive_miniature_counts(monkeypatch):
         "values_calls": 1 << 20,
     }
     assert not any(exact["only_claimed"].values())
+
+
+def test_the_linked_miniature_s_unforced_route_counts():
+    """Two voices, each reading the other's position, with a joint period past the limit: the
+    unforced route meets skydive's refusals before composition proves it, in counts."""
+    ram, _ = TS.image(TS.PEER, 151, 157)
+    facts = R.certify([bytes(ram)], TS.PLAY, [TC.IO], 20000)
+    rec = facts.certificates[0]
+    assert (rec["form"], rec["closed"], rec["calls"]) == ("composed", False, 151 * 157)
+    got = rec["cost"]
+    tried = [(a["route"], a["outcome"], a["calls"], a["situations"]) for a in got["attempts"]]
+    assert tried == [
+        ("segments", "refused: links", 7713, 0),
+        ("cover point", "refused: no cover point", 0, 0),
+        ("composition", "proved", 4096, 151 * 157 + 1),
+    ], "the feed's probe runs to the limit inside segments' budget"
+    assert (got["compositions"], got["repeated"]["situations"]) == (1, 0)
+    assert got["discarded"]["situations"] == 0
