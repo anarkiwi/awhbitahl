@@ -178,8 +178,7 @@ model, disk)`: `unit` 8 to 11, `model` `"1541"`, `"1571"` or `"1581"` and `disk`
 the machine's serial bus with vagrant-moses' `Machine.attach_drive` (vagrant-moses
 `docs/drives.md`) before the run starts, once per machine (per song for `play`); the DOS ROMs
 come from `vagrant_moses.roms.drive_rom`. A drive runs as from the machine's cycle 0, so it has
-booted by the time the run starts; with `resume` and `chips`, it starts at power-on, not with
-any drive state of the snapshot. `clone()` copies the bus with its drives, their disks and the
+booted by the time the run starts. `clone()` copies the bus with its drives, their disks and the
 lines, so the passes of `states`, `stages` and `who_writes` and each stage's fork see the same
 drives in the same state at the same cycles, mid-transfer included. A `RunState` holds the
 C64 alone, not the drives. An entry that is not `(unit, model, disk)`, an unknown model, a
