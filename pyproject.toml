@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "awhbitahl"
-version = "0.8.5"
+version = "0.8.6"
 description = "Orbits and certificates of repeatedly called 6502/6510 routines: memoised orbits, components, segments, run facts and their verification over the jennings core."
 readme = "README.md"
 requires-python = ">=3.12"
