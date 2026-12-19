@@ -629,13 +629,14 @@ class _Search:
     def _selects(self, mem, regs, site, a, s):
         """The byte ``a`` load ``site`` reads set to ``s``, then with the call rerun so changed,
         the next byte it reads after ``a`` set too, and so on: one candidate per run length up to
-        :data:`SELECTS`, each change one the domain allows."""
+        :data:`SELECTS`, each change one the domain allows, or any value of a byte only init
+        varies (:meth:`_admits`)."""
         out, changes = [], ()
         for _ in range(SELECTS):
             if any(loc == a for loc, _, _ in changes):
                 break
             if mem[a] != s:
-                if not self.ctx.dom.holds(a, s):
+                if not self._admits(a, s):
                     break
                 changes += ((a, 0xFF, s),)
                 out.append(changes)
@@ -648,6 +649,12 @@ class _Search:
                 break
             a = int(ea[later[0]])
         return out
+
+    def _admits(self, a, v):
+        """Whether selector byte ``a`` may be set to ``v``: where the domain allows it, or ``a``
+        is a byte play never stores that only the states' inits vary, which a selector may set
+        to any command."""
+        return a in self.ctx.dom.init or self.ctx.dom.holds(a, v)
 
     def _passed_cubes(self, mem, regs, bits):
         """Each tainted location set to each cube of a single value root whose mask its

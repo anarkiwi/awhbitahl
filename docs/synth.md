@@ -33,7 +33,7 @@ itself stores and reads.
 | Kind | Bytes | Values |
 |---|---|---|
 | stored | bytes play stores, outside the stack page and the volatile ranges, patched operand bytes among them; and the other bytes of an object play stores into that are not song data | `cloudchaymber.frontier.stored_bits`; an object's other bytes the union of its stored bytes' values too |
-| init-only | bytes init writes, or the states disagree on, that play never stores and does not execute | the values the states hold |
+| init-only | bytes init writes, or the states disagree on, that play never stores and does not execute | the values the states hold; any, for a dispatch's selector byte in the selector tier (*Selector bytes*) |
 | song data | bytes play reads, never stores, never executes and init leaves alone | any |
 | fixed | everything else: code, init-only bytes every state holds alike, and bytes only a synthetic run's store names | none |
 
@@ -118,13 +118,16 @@ an instruction's immediate or direct operand, may be stored only by a command ha
 byte selects through a dispatch table (`dispatch`, *Objects and dispatch tables*). For each
 table, the handlers are the targets whose straight-line code (up to the first branch,
 transfer or patched instruction) stores that byte by a direct operand; inverting the table's
-split bytes, as the situation holds them, gives the entries that reach them. The selector is the latest load before a table
-load of the call whose byte, unstored in the call, holds the index the table load takes. Each
-candidate sets that byte to an entry, reruns the call, and sets the next byte the same load
-reads (its data, not an indirect load's pointer) to it too, up to `SELECTS` bytes in a row: commands chained in one call, each run's
-handler storing the byte again. Each change is one the domain allows; the run is accepted or
-refused as any other. `Side.tried["selectors"]` counts the candidates this tier
-proposed.
+split bytes, as the situation holds them, gives the entries that reach them. The selector is
+the latest load before a table load of the call whose byte, unstored in the call, holds the
+index the table load takes. Each candidate sets that byte to an entry, reruns the call, and
+sets the next byte the same load reads (its data, not an indirect load's pointer) to it too,
+up to `SELECTS` bytes in a row: commands chained in one call, each run's handler storing the
+byte again. Each change is one the domain allows, except that a byte the selector reads that
+only init varies (`init-only`, play never stores it) may take any command: a song's command
+stream differs from song to song, so the states' values bound it no better than any other
+value. Only this tier widens it; elsewhere it holds the states' values. The run is accepted
+or refused as any other. `Side.tried["selectors"]` counts the candidates this tier proposed.
 
 ### Not yet tried: control-dependent changes
 
@@ -299,7 +302,7 @@ the outcome; `--out` pickles the result for `tools/facts_where.py`.
 ## Known open questions
 
 These answers of gravity-inversion's synth check (every song of each tune) stay after the
-copy-asymmetry and varied-unproven causes in synth were fixed; none is a synth defect:
+copy-asymmetry and varied-unproven causes in synth were fixed; neither is a synth defect:
 
 - incoherent, copy-asymmetry: the `$0A65->$084B` side is `unread`. The handler indexes a
   table by `A`, which `$0A65`'s caller loads from per-voice state where `$0C49`'s loads a
@@ -307,12 +310,3 @@ copy-asymmetry and varied-unproven causes in synth were fixed; none is a synth d
 - emomyst, copy-asymmetry: `$1A13->$1A15` is `unreachable`. `CLC` makes the branch always
   taken, and its patched offset comes from a dispatch table with no zero entry, so its
   targets never include `$1A15`; `$1951`'s table holds a zero entry and its side closes.
-- ghouls, copy-asymmetry: `$6388->$638A` and `$6575->$6577` are `open` in synth's last pass,
-  while copy 2's `$6764->$6766` closes by setting its operand `$675E`, which play stores. The
-  operands `$6382` and `$656F` are stored only by synthetic runs, so they hold the states'
-  value at entry, and the sides need two `$93` commands in one call. The selector tier finds
-  the handler and the selector load `LDA ($21),Y`, but the pattern bytes that load reads in
-  the situations reaching the sides are init-only, each varying only over the states' values,
-  none of which selects the handler, so no change the domain allows sets a second command
-  (*Selector bytes*). In the first pass both close, carried from `$6764->$6766` onto the
-  operands, which the fixpoint then holds.

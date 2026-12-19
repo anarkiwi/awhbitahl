@@ -1138,6 +1138,7 @@ def test_two_commands_in_one_call_reach_the_arm_with_the_operand_at_its_states_v
 #: A command stream like :data:`TWO_COMMANDS`, read through a pointer, its commands dispatched
 #: through split tables patching a ``JMP``: ``hd1`` steps ``CELL`` down and reads the next byte in the same call, as
 #: does ``dec`` for a byte of $C0 and up, which steps the note's operand down where it stands.
+#: A second arm needs bit 2 of ``gate``.
 SELECTOR = """
 play:   LDA #lo(stream)
         STA $FB
@@ -1166,7 +1167,11 @@ skip:   BEQ done
         INC op+1
 br:     BEQ done
 arm:    STA $C000
-done:   LDY cur
+done:   LDA gate
+        AND #$04
+gt:     BEQ fin
+        STA $C001
+fin:    LDY cur
         INY
         CPY #$03
         BNE keep
@@ -1175,18 +1180,27 @@ keep:   STY cur
         RTS
 cur:    .byte 0
 spare:  .byte 0
+gate:   .byte 1
 stream: .byte $80,$01,$01,$01,$01
 tlo:    .byte lo(hd0),lo(hd1)
 thi:    .byte hi(hd0),hi(hd1)
 """
 
 
-def selector(cell):
+def selector(cell, varied=False):
     """``(got, labels)`` of :data:`SELECTOR` with ``hd1`` stepping ``cell``, its commands $80
-    and $81 a dispatch table."""
-    img, lab = W.assemble(SELECTOR.replace("CELL", cell), 0x1000)
+    and $81 a dispatch table; ``varied``, with no inline command, and a second state whose init
+    leaves the stream's notes 2 and ``gate`` 2, which makes those bytes init-only."""
+    src = SELECTOR.replace("CELL", cell)
+    img, lab = W.assemble(src.replace("BCS dec", "BCS hd0") if varied else src, 0x1000)
     tables = tuple(range(lab["tlo"], lab["tlo"] + 4))
-    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
+    mems = [bytes(img)]
+    if varied:
+        other = bytearray(img)
+        other[lab["stream"] + 1 : lab["stream"] + 5] = bytes((2, 2, 2, 2))
+        other[lab["gate"]] = 2
+        mems.append(bytes(other))
+    facts = planned.certify(mems, lab["play"], [W.IO])
     table = {
         "pc": lab["go"],
         "operands": [lab["go"] + 1, lab["go"] + 2],
@@ -1196,7 +1210,7 @@ def selector(cell):
         "targets": [lab["hd0"], lab["hd1"]],
     }
     got = synth.synth(
-        [State("song", bytes(img), (), tables)],
+        [State(f"song{k}", m, (), tables) for k, m in enumerate(mems)],
         lab["play"],
         [W.IO],
         facts,
@@ -1263,3 +1277,30 @@ def test_an_indirect_selector_s_data_reads_are_not_its_pointer_s():
     _, log, _ = synth._run(bytes(img), (0, 0, 0), lab["play"])
     at = synth._data_reads(img, log, lab["next"])
     assert (log[at] & 0xFFFF).tolist() == [lab["stream"] + k for k in range(3)]
+
+
+def test_a_selector_may_set_a_byte_only_init_varies_to_any_command(monkeypatch):
+    """With the stream's notes init-only (1 or 2), the arm closes only where the selector sets
+    the note after the command to the command, a value no state holds; refused that, it
+    stays open."""
+    got, lab = selector("op+1", varied=True)
+    s = side(got, lab["br"], lab["arm"])
+    assert s.outcome == "closed"
+    (run,) = [r for r in got.runs if r.side == (lab["br"], lab["arm"])]
+    assert run.changed == ((lab["stream"] + 1, 0xFF, 0x81),) and run.kinds == ("init-only",)
+    monkeypatch.setattr(synth._Search, "_admits", lambda self, a, v: self.ctx.dom.holds(a, v))
+    got, lab = selector("op+1", varied=True)
+    assert side(got, lab["br"], lab["arm"]).outcome == "open"
+
+
+def test_an_init_only_byte_no_selector_reads_varies_over_the_states_values():
+    """``gate`` is init-only (1 or 2) and read by no selector: no tier sets bit 2, so its arm
+    stays open, and no run sets an init-only byte to a value no state holds but the
+    selector's."""
+    got, lab = selector("op+1", varied=True)
+    assert side(got, lab["gt"], lab["gt"] + 2).outcome == "open"
+    assert all(loc != lab["gate"] for r in got.runs for loc, _, _ in r.changed)
+    others = [r for r in got.runs if r.side != (lab["br"], lab["arm"])]
+    assert others and all(
+        k != "init-only" or v in (1, 2) for r in others for (_, _, v), k in zip(r.changed, r.kinds)
+    )
