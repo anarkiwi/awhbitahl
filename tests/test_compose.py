@@ -311,10 +311,14 @@ def test_a_composition_s_nodes_are_compared_with_the_calls_run_whole():
     """The units' cells of the calls run whole, at sampled calls, are the composed nodes."""
     ram, comp, _run, _units, got = _transitions(G.PEER, 7, 11)
     probes = K._probes(comp)
-    how = (PLAY, 0, C.MAX_CYCLES)
+    how = (PLAY, 0, C.MAX_CYCLES, None)
     assert K._probed_alike(ram, comp, how, probes, got["probed"])
     bad = [bytes(v ^ 0xFF for v in b) for b in got["probed"]]
     assert not K._probed_alike(ram, comp, how, probes, bad)
+    cells = [c for cs in comp.cells for c in cs]
+    census = (PLAY, 0, C.MAX_CYCLES, C.Calls(ram, PLAY, cells))
+    assert K._probed_alike(ram, comp, census, probes, got["probed"])
+    assert not K._probed_alike(ram, comp, census, probes, bad)
     assert K._probed_alike(
         ram, dataclasses.replace(comp, cells=((),) * len(comp.cells)), how, [0], []
     )

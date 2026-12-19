@@ -183,8 +183,8 @@ def test_the_skydive_miniature_counts(monkeypatch):
     got = rec["cost"]
     assert [(a["route"], a["used"]) for a in got["attempts"]] == [("composition", True)]
     assert got["compositions"] == 1, "verify and values read certify's composition"
-    whole = [p["by"] for p in got["passes"] if p["calls"] == 1 << 20]
-    assert whole == ["trajectory", "orbit", "value_calls"]
+    whole = [p["by"] for p in got["passes"] if p["calls"] >= 1 << 20]
+    assert whole == ["value_calls"], "the prefix is played from the start once"
     assert (got["situations"], got["repeated"]["situations"]) == (66324, 0)
     assert got["discarded"]["situations"] == 268, "voice 3 closed again keyed on its phase"
     exact = rec["exact"]

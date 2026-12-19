@@ -427,14 +427,21 @@ def closed(comp):
 
 def _probed_alike(state, comp, how, probes, probed):
     """Whether the cells of ``comp``'s units, under their masks, of the calls ``how``
-    ``(pc, acc, max_cycles)`` run whole from ``state`` are as ``probed``: a followed unit's
-    at each call of ``probes``, a closed unit's at every call after the lead up to the last of
-    them among the nodes it reaches."""
+    ``(pc, acc, max_cycles, ran)`` run whole from ``state`` (read from the census of ``ran``, a
+    :class:`~.components.Calls`, where given) are as ``probed``: a followed unit's at each call
+    of ``probes``, a closed unit's at every call after the lead up to the last of them among
+    the nodes it reaches."""
     cells = [c for cs in comp.cells for c in cs]
     if not cells:
         return True
-    pc, acc, max_cycles = how
-    rows = C.trajectory(state, pc, cells, comp.lead + probes[-1], acc=acc, max_cycles=max_cycles)
+    pc, acc, max_cycles, ran = how
+    if ran is not None:
+        n = comp.lead + probes[-1] + 1
+        rows = ran.run(n).rows(n, cells)
+    else:
+        rows = C.trajectory(
+            state, pc, cells, comp.lead + probes[-1], acc=acc, max_cycles=max_cycles
+        )
     rows = rows & np.array([comp.masks[c] for c in cells], np.uint8)
     at, col = [comp.lead + t for t in probes], 0
     for cs, shut, got in zip(comp.cells, closed(comp), probed):
@@ -666,12 +673,14 @@ def _rerun(state, comp, pc, acc, max_cycles):
     return run, lead_acc, lead_edges, m
 
 
-def check(state, comp, pc, *, acc=0, max_cycles=C.MAX_CYCLES, notes=None):
+def check(state, comp, pc, *, acc=0, max_cycles=C.MAX_CYCLES, notes=None, calls=None):
     """``(failed, detail)`` where ``comp`` (a :class:`Composition`) is not what the calls of
     ``pc`` from ``state`` do, None where every run it names is as it claims, runs alike with
     the writable memory outside its state changed, its units' cells at sampled calls are those
     of the calls run whole, and its masks and units are the fixed point its own runs' taint
-    gives; ``notes``, a dict where given, takes what its runs show (:func:`noted`)."""
+    gives; ``notes``, a dict where given, takes what its runs show (:func:`noted`); ``calls``
+    a :class:`~.components.Calls` of the calls whose census records the units' cells, read in
+    place of running them again."""
     run, lead_acc, lead_edges, m = _rerun(state, comp, pc, acc, max_cycles)
     core, units = _core(), [tuple(u) for u in comp.units]
     if comp.native is not None:
@@ -690,7 +699,7 @@ def check(state, comp, pc, *, acc=0, max_cycles=C.MAX_CYCLES, notes=None):
     wrong = core.verify_transitions(*run.args(units), got["every"])
     if wrong is not None:
         return wrong["failed"], wrong["detail"]
-    if not _probed_alike(state, comp, (pc, acc, max_cycles), probes, probed):
+    if not _probed_alike(state, comp, (pc, acc, max_cycles, calls), probes, probed):
         return "probes", "the units' cells run whole differ from the composed nodes"
     orbits = tuple((u[0], u[1]) for u in got["units"])
     if (orbits, comp.lead + got["mu"], got["lam"]) != (comp.orbits, comp.preperiod, comp.period):
