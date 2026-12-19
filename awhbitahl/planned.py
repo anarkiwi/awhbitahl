@@ -380,7 +380,8 @@ def decide(out):
     kind, whole = "undecided", None
     if out.repeat is not None:
         mu, lam, by = out.repeat
-        kind, strategy = "whole state repeats", f"follow to the repeat, by {by}"
+        kind = "whole state repeats" if by == "determinism" else "needed state repeats"
+        strategy = f"follow to the repeat, by {by}"
         cost = {"calls": mu + lam, "situations": 0}
         if by == "determinism":
             out.kind, out.strategy, out.cost = kind, strategy, cost
@@ -554,7 +555,7 @@ def _exact(seen, out, closed, limit, base):
     """A record's ``exact`` for model ``out``: the check that makes the facts exact. Where
     the calls cannot be followed through a closure they are run on until they have made
     everything its situations hold; a bound, with what no call made, where they do not."""
-    if out.kind == "whole state repeats":
+    if out.kind in REPEATS:
         return F.exactness(out.repeat[2], out.calls)
     if out.kind == "units apart, each repeating":
         return F.exactness("taint", out.calls)
@@ -700,7 +701,7 @@ def _one(state, pc, volatile, limit):
     """``(model, seen, closed, noted, early, exact, seconds)`` of one start state: observed
     until its model chooses a proof, and proven by it."""
     seen = Watched(state, pc, volatile)
-    calls, spent = FIRST, {}
+    calls, spent = min(FIRST, limit), {}
     while True:
         seen.run(calls, hint=True)
         t = time.perf_counter()
@@ -713,7 +714,8 @@ def _one(state, pc, volatile, limit):
             seen.obs.hint_from(2 * seen.calls)
             continue
         if calls >= limit:
-            raise Unproven(f"entry ${pc:04X}: no proof chosen within {limit} calls: {out.why}")
+            why = out.why or "no repeat among them"
+            raise Unproven(f"entry ${pc:04X}: no proof chosen within {limit} calls: {why}")
         calls = min(2 * calls, limit)
     before = _noted(seen)
     early = set(before["loaded"])
@@ -734,9 +736,13 @@ def _one(state, pc, volatile, limit):
     return out, seen, closed, noted, early, exact, spent
 
 
+#: The kinds of a state whose calls repeat: every tracked byte, or the bits the calls need.
+REPEATS = ("whole state repeats", "needed state repeats")
+
 #: The forms of certificate a record names, by the kind of its model.
 FORMS = {
     "whole state repeats": "certificate",
+    "needed state repeats": "certificate",
     "units apart, each repeating": "segmented",
     "units linked": "composed",
 }

@@ -3,6 +3,7 @@ chooses, against play (:mod:`oracle`) and the routes; each proof's work in count
 
 import fixtures as X
 import oracle as O
+import progs as W
 import pytest
 import test_oracle as T
 
@@ -263,3 +264,46 @@ def test_a_later_repeat_proves_the_facts_the_first_repeat_gives():
         played = R.certify([ram], pc, X.VOLATILE, calls=calls)
         for field in FIELDS:
             assert getattr(played, field) == getattr(facts, field), (calls, field)
+
+
+#: A 16-bit counter: ``hi`` steers nothing, ``lo`` repeats every 256 calls.
+COUNTER = """
+play:   INC lo
+        BNE done
+        INC hi
+done:   RTS
+lo:     .byte 0
+hi:     .byte 0
+"""
+
+
+def counter():
+    """``(ram, labels)`` of :data:`COUNTER` at :data:`fixtures.PLAY`."""
+    img, labels = W.assemble(COUNTER, X.PLAY)
+    return bytes(img), labels
+
+
+def test_a_limit_below_the_first_window_bounds_the_calls_observed():
+    """No more calls are observed than ``limit``: within 100 the low byte never repeats, so
+    the entry is refused; within 300 its needed state repeats and is proven from 300 calls."""
+    ram, labels = counter()
+    pc = labels["play"]
+    with pytest.raises(P.Unproven, match="within 100 calls: no repeat"):
+        R.certify([ram], pc, X.VOLATILE, limit=100)
+    rec = R.certify([ram], pc, X.VOLATILE, limit=300).certificates[0]
+    assert rec["cost"]["calls"] <= 300 and rec["exact"]["checked"]["prefix_calls"] <= 300
+
+
+def test_the_kind_says_which_state_repeats():
+    """Only the needed bits of the counter repeat (``hi`` does not within 65,536 calls), so
+    the kind is the needed state's, by taint; a state whose every byte repeats is whole."""
+    ram, labels = counter()
+    rec = R.certify([ram], labels["play"], X.VOLATILE).certificates[0]
+    assert (rec["kind"], rec["form"], rec["exact"]["by"]) == (
+        "needed state repeats",
+        "certificate",
+        "taint",
+    )
+    assert rec["open"]["no bit needed"] == [labels["hi"]]
+    ram, pc = X.short()
+    assert R.certify([ram], pc, X.VOLATILE).certificates[0]["kind"] == "whole state repeats"
