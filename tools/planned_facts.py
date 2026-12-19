@@ -3,6 +3,7 @@
 python tools/planned_facts.py SID... [--ref DIR] [--out DIR] [--kinds] [--songs N] [--record]
 python tools/planned_facts.py SID... --played CALLS [--songs N] [--out DIR]
 python tools/planned_facts.py SID... --modes [--songs N]
+python tools/planned_facts.py SID... --ref DIR --explain CALLS
 """
 
 import argparse
@@ -95,6 +96,42 @@ def modes(path, songs):
         print(json.dumps(got), flush=True)
 
 
+def explain(path, ref, calls):
+    """One line of ``path``'s first song: each element its reference in ``ref`` and forever
+    mode differ in, by kind, as playing ``calls`` calls makes it or not, the first few values
+    play makes that the new facts leave open, and any the new facts give that play does not."""
+    name = pathlib.Path(path).stem
+    play, states = states_of(path)
+    with open(pathlib.Path(ref) / f"{name}.pkl", "rb") as f:
+        old = pickle.load(f)["facts"]
+    new = P.certify(states[:1], play, volatile())
+    made = F.elements(R.certify(states[:1], play, volatile(), calls=calls))
+    got, wrong = {}, {}
+    for kind, d in F.diff(old, new).items():
+        for side, items in d.items():
+            seen = [x in made[kind] for x in map(tuple, items)]
+            got[f"{kind} {side}"] = {"played": sum(seen), "not played": len(seen) - sum(seen)}
+            if side == "removed" and any(seen):
+                wrong[kind] = [x for x, s in zip(items, seen) if s][:4]
+    unmade = {k: [x for x in F.elements(new)[k] if x not in made[k]][:4] for k in ("cell", "fetch")}
+    opened = sorted(set(old.cells) - set(new.cells))
+    print(
+        json.dumps(
+            {
+                "tune": name,
+                "calls": calls,
+                "diff": got,
+                "old_values_now_open": wrong,
+                "given_not_played": unmade,
+                "cells_given_to_open": len(opened),
+                "opened": opened,
+                "why": new.certificates[0].get("open", {}),
+            }
+        ),
+        flush=True,
+    )
+
+
 def row(path, ref, out, record=False):
     """One result line of ``path`` certified, compared with its reference in ``ref``."""
     name = pathlib.Path(path).stem
@@ -157,10 +194,13 @@ def main(argv=None):
     ap.add_argument("--record", action="store_true", help="print the first song's record")
     ap.add_argument("--played", type=int, help="length mode: the facts of this many calls")
     ap.add_argument("--modes", action="store_true", help="forever against length mode")
+    ap.add_argument("--explain", type=int, help="with --ref, each difference against play")
     ap.add_argument("--songs", type=int, default=1, help="with --kinds, the songs modelled")
     args = ap.parse_args(argv)
     for path in args.sids:
-        if args.modes:
+        if args.explain:
+            explain(path, args.ref, args.explain)
+        elif args.modes:
             modes(path, args.songs)
         elif args.played:
             played(path, args.played, args.songs, args.out)

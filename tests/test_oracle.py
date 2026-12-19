@@ -148,3 +148,23 @@ def test_length_mode_takes_a_count_per_state_and_joins_them():
         assert set(values) == set(a.cells.get(at, (one[at],))) | set(b.cells.get(at, (two[at],)))
     with pytest.raises(ValueError):
         R.certify([one, two], pc, X.VOLATILE, calls=[40])
+
+
+def test_a_state_with_no_count_is_certified_for_every_call_and_joined():
+    """Two start states of PEER, one played 40 calls and one certified forever, join as the
+    two certified alone do; facts.certify takes the same counts."""
+    one, pc = image(X.PEER, (7, 11))
+    two = bytearray(one)
+    two[0x20] ^= 1
+    two = bytes(two)
+    both = R.certify([one, two], pc, X.VOLATILE, calls=[40, None])
+    a = R.certify([one], pc, X.VOLATILE, calls=40)
+    b = R.certify([two], pc, X.VOLATILE)
+    assert [c["scope"] if "scope" in c else None for c in both.certificates] == [
+        {"calls": 40},
+        None,
+    ]
+    joined = F.joined([a, b], [one, two])
+    for field in ("accesses", "edges", "states", "slots", "bases", "cells", "fetches", "scratch"):
+        assert getattr(both, field) == getattr(joined, field), field
+    assert F.certify([one, two], pc, X.VOLATILE, calls=[40, None]).cells == both.cells

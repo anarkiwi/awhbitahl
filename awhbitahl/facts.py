@@ -541,6 +541,7 @@ def certify(
     workers=None,
     machine=None,
     entry=None,
+    calls=None,
 ):
     """The :class:`Facts` of entry `pc` from each of `states` (flat images, in order), each
     proven by its :func:`closure` within `memo_limit` calls (0: none), by its flow
@@ -552,7 +553,13 @@ def certify(
     closure's reads (docs/devices.md). With `entry`, ``((A, X, Y, P), address)``, every call
     enters `pc` with those registers by the :func:`stub` at ``address`` of each state, which no
     call may load or store (docs/facts.md#entry-registers); not with a `machine`, which gives
-    its own."""
+    its own. With `calls`, one count or one per state (None: every call), the facts are
+    :func:`~awhbitahl.runfacts.certify`'s of that many calls (docs/facts.md#length-mode)."""
+    if calls is not None:
+        # pylint: disable-next=import-outside-toplevel,cyclic-import
+        from awhbitahl import runfacts
+
+        return runfacts.certify(states, pc, volatile, limit, calls=calls)
     run = {"limit": limit, "max_cycles": max_cycles, "inputs": inputs}
     if machine is not None:
         run["machine"] = machine

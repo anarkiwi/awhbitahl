@@ -27,16 +27,30 @@ def test_the_facts_are_what_playing_the_calls_shows(name):
 
 
 @pytest.mark.parametrize("name", sorted(T.CASES))
-def test_the_facts_are_the_routes_but_cells_they_leave_open_that_play_binds(name):
-    """Every fact the routes certify, and beside them only cells they leave open, each
-    holding the values playing the calls stores there."""
+def test_the_facts_are_the_routes_but_cells_whose_values_only_play_makes(name):
+    """Every fact the routes certify but the cells with bits no proof needs, which are open
+    and say so; beside them only cells the routes leave open; every value given one that
+    playing the calls stores or fetches there."""
     facts, ram, pc = certified(name)
+    rec = facts.certificates[0]
+    unneeded = set(rec["open"].get("unneeded bits", ()))
+    assert not unneeded & (set(facts.cells) | set(facts.fetches))
     diff = F.diff(R.certify([ram], pc, X.VOLATILE), facts)
-    added = diff.pop("cell", {"added": [], "removed": []})
-    assert not diff and not added["removed"]
-    played = O.played(ram, pc, T.CASES[name][2] or max(1 << 13, facts.certificates[0]["calls"]))
-    for a, v in added["added"]:
-        assert v in played.stored[a], f"${a:04X} {v}"
+    cells = diff.pop("cell", {"added": [], "removed": []})
+    assert not diff and {a for a, _ in cells["removed"]} <= unneeded
+    played = O.played(ram, pc, T.CASES[name][2] or max(1 << 13, rec["calls"]))
+    for a, values in facts.cells.items():
+        assert set(values) <= played.stored.get(a, set()) | {ram[a]}, f"${a:04X}"
+    for a, values in facts.fetches.items():
+        assert set(values) <= played.fetched.get(a, set()) | {ram[a]}, f"${a:04X}"
+
+
+@pytest.mark.parametrize("name", ["long", "phased"])
+def test_a_cell_with_bits_no_proof_needs_is_open_not_widened(name):
+    """Under taint, a cell only some of whose bits decide anything holds no values."""
+    facts, _, _ = certified(name)
+    unneeded = facts.certificates[0]["open"]["unneeded bits"]
+    assert unneeded and not set(unneeded) & (set(facts.cells) | set(facts.fetches))
 
 
 @pytest.mark.parametrize("name", sorted(T.REFUSED) + ["late-io"])

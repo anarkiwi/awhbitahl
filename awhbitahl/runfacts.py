@@ -50,9 +50,9 @@ def certify(states, pc, volatile, limit=LIMIT, *, calls=None):
     """The :class:`~awhbitahl.facts.Facts` of entry ``pc`` called with ``A = 0`` from each of
     ``states`` (images of the whole address space): of every call, each state certified and
     verified with the values its certified calls give (:func:`valued`), or with ``calls``, one
-    count or one per state, of that many calls played (:func:`played`)."""
+    count or one per state (None: every call), of that many calls (:func:`played`)."""
     if calls is not None:
-        return played(states, pc, volatile, calls)
+        return played(states, pc, volatile, calls, limit)
     vol, states = masks.mask(volatile), [bytes(s) for s in states]
     edges, certs, own, got = set(), {}, {}, {}
     for state in tqdm(sorted(set(states)), desc="certify", unit="state"):
@@ -140,16 +140,22 @@ def _form(cert):
     return {"form": form}
 
 
-def played(states, pc, volatile, calls):
+def played(states, pc, volatile, calls, limit=LIMIT):
     """The :class:`~awhbitahl.facts.Facts` of ``calls`` calls of ``pc`` from each of
-    ``states``, one count or one per state: what those calls do (docs/facts.md#length-mode)."""
+    ``states``, one count or one per state, what those calls do (docs/facts.md#length-mode);
+    a state whose count is None certified for every call, and all of them joined."""
     states = [bytes(s) for s in states]
     counts = [calls] * len(states) if isinstance(calls, int) else list(calls)
     if len(counts) != len(states):
         raise ValueError(f"{len(counts)} call counts for {len(states)} states")
     got = {}
-    for key in tqdm(sorted(set(zip(states, counts))), desc="play", unit="state"):
-        got[key] = observe.played(key[0], pc, volatile, key[1])
+    keys = sorted(set(zip(states, counts)), key=lambda k: (k[0], -1 if k[1] is None else k[1]))
+    for state, n in tqdm(keys, desc="play", unit="state"):
+        if n is None:
+            part = certify([state], pc, volatile, limit)
+            got[(state, n)] = (part, part.certificates[0]["own"]["live"])
+        else:
+            got[(state, n)] = observe.played(state, pc, volatile, n)
     keys = list(zip(states, counts))
     facts = F.joined([got[k][0] for k in keys], states)
     joined = {"cells": facts.cells, "fetches": facts.fetches}
@@ -163,7 +169,8 @@ def played(states, pc, volatile, calls):
             "dead": sorted(map(int, part.scratch)),
             "live": sorted(map(int, live)),
         }
-        certs.append({**part.certificates[0], "own": own})
+        rec = part.certificates[0]
+        certs.append({**rec, "own": {**rec.get("own", {}), **own}})
     return dataclasses.replace(
         facts,
         certificates=tuple(certs),

@@ -674,22 +674,24 @@ def _valued(seen, out, noted, early, lone):
     seen_at, _ = R._seen(noted)  # pylint: disable=protected-access
     cells = np.flatnonzero(code & stores).tolist()
     every = out.repeat is not None and out.repeat[2] == "determinism"
-    left = set() if every else _moving(out, noted, masks)
-    wide = () if every else tuple(sorted(out.masks.items()))
-    fetched = {a: sorted({int(image[a])} | seen_at.get(a, set())) for a in cells}
-    fetched = {a: tuple(v) for a, v in F.widened(fetched, wide).items() if a not in left}
+    part = set() if every else {a for a, m in out.masks.items() if m != 0xFF}
+    left = set() if every else _moving(out, noted, masks) | (part & set(cells))
+    fetched = {a: tuple(sorted({int(image[a])} | seen_at.get(a, set()))) for a in cells}
+    fetched = {a: v for a, v in fetched.items() if a not in left}
     held = dict(zip(noted["stored"][0], byte_sets(noted["stored"][1])))
     values = {
         a: tuple(sorted({int(image[a])} | held.get(a, set()) - lone.get(a, set())))
         for a in np.flatnonzero(data).tolist()
-        if every or a in feed or a not in held
+        if (every or a in feed or a not in held) and a not in part
     }
-    values = F.widened(values, wide)
     spots = np.flatnonzero(cand).tolist()
     dead, live = [a for a in spots if a not in early], [a for a in spots if a in early]
     open_ = set(np.flatnonzero(data).tolist()) - set(values)
     got = (values, open_), (fetched, left)
-    return acc, edges, R.Valued((at, pairs, shut), *got, dead, live, every=not every)
+    valued = R.Valued((at, pairs, shut), *got, dead, live, every=not every)
+    unneeded = sorted(part & (valued.cells_open | valued.fetches_open))
+    valued.why = {"unneeded bits": unneeded} if unneeded else {}
+    return acc, edges, valued
 
 
 def _one(state, pc, volatile, limit):
@@ -794,7 +796,9 @@ def certify(states, pc, volatile, limit=LIMIT):
             executed=frozenset({pc} | {q for e in edges for q in e}),
             edges=frozenset(edges),
             proven={pc: "certificate"},
-            certificates=({**_record(pc, out, seen, closed, exact), **got.record()},),
+            certificates=(
+                {**_record(pc, out, seen, closed, exact), **got.record(), "open": got.why},
+            ),
             states=(acc,),
             assumed=R.ASSUMED,
             slots=got.slots,
