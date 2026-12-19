@@ -1,8 +1,10 @@
 # Planned certification: one observation, a model, one proof
 
-A prototype (`awhbitahl/planned.py`, `crates/awhbitahl-core/src/planned.rs`) of certifying a
-play routine's run facts without routes, budgets or re-checks. `planned.certify(states, pc,
-volatile)` returns the same `Facts` type as `runfacts.certify`.
+How `runfacts.certify` and `facts.certify` prove every call of a play routine (forever mode,
+[facts.md](facts.md#forever-mode)): `awhbitahl/planned.py`, `awhbitahl/observe.py` and the
+native `Observation` of `crates/awhbitahl-core/src/planned.rs`. `planned.certify(states, pc,
+volatile)` gives the one `Facts` type; the records are those of
+[facts.md](facts.md#records).
 
 ## Principle
 
@@ -29,32 +31,20 @@ any time; it is never restarted. It emits:
   only its stores, fetch values and columns are recorded. A run of a new class is undone and
   run again with everything noted.
 
-### Speed
+### Where it stops
 
-Measured on fogbank under load (load average 8 to 30), 262,144 calls:
+The observation runs in chunks to the calls the model asks for. With a hint it stops early at
+the first call whose entry state hashes as an earlier entry's did; the model then confirms the
+repeat on the columns (`native.repeat_of`, `native.least_period`) before taking it, and a
+repeat it does not take is a rejected hint (`cost.hints`), the observation running on.
 
-| tune | observation | stored-values pass alone |
-|---|---|---|
-| skydive | 131,000 calls/s | 364,000 calls/s |
-| automatas | 47,000 calls/s | 436,000 calls/s |
+### Cost
 
 Per call the observation does, beyond playing: one hash step per instruction and per data
 access; an undo-log entry and a bitset update per store; per segment a copy of the registers,
 a push per tracked column, and a pass over the class's first-access list for the
-loaded-before-stored bytes; per new class a second, fully noted run. The split between these
-was not measured. Automatas is slow because 137,434 of its first 129,000 calls are a new
-class of its first segment (the sequencer reads a new address of song data), and each is run
-twice.
-
-"Facts in under a second" holds for a tune's playing length (4,096 to 65,536 calls). It does
-not hold for the calls some tunes need before a repeat can be seen: the observation's length
-is a property of the tune.
-
-Tiering the recording within the one run (full emission while facts are new, columns and
-stores only once they stop changing, back to full on a new class) is not implemented. The
-class hash is what detects "something new", so it cannot be dropped; the first-access pass
-and the per-segment column pushes can be. Whether that recovers most of the factor of three
-on skydive is not measured.
+loaded-before-stored bytes; per new class a second, fully noted run. The observation's length
+is a property of the tune: some need many calls before a repeat can be seen.
 
 ## Needed bits
 
@@ -71,18 +61,18 @@ set of written locations (the taint sources) and control dependence over the com
 set. It is therefore a pass over classes, not over calls. Two things made it cheap:
 
 - classes that run the same instructions and access the same written memory taint alike, so
-  one of each is learned (automatas: 6.5 s to 0.85 s, the needs identical);
+  one of each is learned;
 - each segment's learner runs on its own thread.
 
-One round is used; a second gave identical needs on automatas and skydive. Its cost is inside
-"model" in the tables. This is the one place a second native pass exists.
+One round is used (`ROUNDS`). This is the one place a second native pass exists.
 
 ## Model
 
 Computed by `planned.model` from the observation alone.
 
 - **Whole state**: the first repeat of every tracked byte at the calls' entries
-  (determinism), else of the needed bits of the feed (taint).
+  (determinism), else of the needed bits of the feed (taint), found natively over the columns
+  (`repeat_of`, `least_period`).
 - **Boundary constants**: a location with one value at every start of a segment in the
   window.
 - **Keys** of a segment: locations it reads before writing that vary and have needed bits.
@@ -112,16 +102,10 @@ Computed by `planned.model` from the observation alone.
 
 One further rule: stored code bytes fetched other than as an address, outside the feed, are
 bounded only by every byte repeating. Where the model shows such bytes and a whole repeat is
-not known to lie past the limit, the observation runs on to that repeat (emomyst-orderlist_end).
+not known to lie past the limit, the observation runs on to that repeat.
 
-Kinds seen: all five curated tunes and 14 variants are whole-state repeats (ghouls has no cut
-at all; automatas is one unit that holds a stack byte, `$01FC`; both are simply repeats within
-the calls observed, which is why they need no composition). Skydive and three variants are
-units linked. `VOICES` is units apart.
-
-Composition costs two to five times more than the certificate on a tune whose whole state
-repeats soon because it runs every unit's situations, restoring and keying each, to prove a
-repeat the observation already contains. Here such a tune runs no situation.
+A routine whose whole state repeats within the calls observed runs no situation, whatever its
+units: the observation already contains its repeat.
 
 ## Proof of a closed unit
 
@@ -185,10 +169,8 @@ result exact:
    because the walk starts at a real state and each step is the system's own. Situations
    outside it are U's alone: the facts are those noted before the closure, with the values
    the situations reached store and fetch and what each class they run first noted.
-   Cost on skydive: two units, 8 and about 4 sweeps of 112,582 and 397,222 situations over
-   657 phases, and walks of 657 and 4,599 steps: inside the 2.0 s of "close". The walks give
-   each unit's true orbit, 657 x 11,808 = 7,757,856 and 4,599 x 11,808 = 54,304,992 calls, the
-   known whole-state orbit, without playing it.
+   The walk's steps are the record's `closure_laps`; times the core's period they give each
+   unit's true orbit in calls without playing it.
 3. **Sandwich**. Where the calls cannot be followed (free links, a refinement), the facts of
    every run made are compared with the facts of the calls alone; while they differ the same
    observation runs on, to the limit. Equal: exact. A call that makes a fact the closures
@@ -196,9 +178,9 @@ result exact:
 
 Calls before the closure's start are covered by L.
 
-## What each existing route, check and pass becomes
+## What the earlier routes became
 
-| existing | here |
+| earlier | here |
 |---|---|
 | route order in `certificate._joint` | the decision table |
 | learn over 4,096 calls, probe, budgets | none; the observation runs on until the model decides |
@@ -214,35 +196,11 @@ Calls before the closure's start are covered by L.
 
 ## Results
 
-Fogbank, 8 CPUs, load average 5 to 17 during the run; one process, tunes in turn. "Old" is
-`runfacts.certify` at 5f617b1, measured once with six tunes in parallel, so its seconds are
-inflated; the figures quoted in the brief for a quiet machine are commando 5.3, emomyst 3.4,
-incoherent 2.9, skydive 80 to 99.
-
-| tune | kind | calls observed | situations | exact by | seconds | old | facts |
-|---|---|---|---|---|---|---|---|
-| skydive | units linked | 65,536 | 509,804 | congruence | 3.2 | 59.0 | same |
-| commando | whole state repeats | 131,072 | 0 | taint | 1.7 | 5.3 | same |
-| emomyst | whole state repeats | 8,192 | 0 | determinism | 0.5 | 3.3 | same |
-| ghouls (32 songs) | whole state repeats | 339,968 | 0 | determinism | 5.3 | 9.2 | same |
-| automatas | whole state repeats | 262,144 | 0 | determinism | 9.8 | 20.0 | same |
-| incoherent | whole state repeats | 16,384 | 0 | determinism | 0.5 | 2.9 | same |
-| 10 emomyst variants (fast_slides, filter_switch, gate_off_pointers, high_pitch, hr_gate_off, keep_tables, moved_table, small_fx, vibrato_types, orderlist_end) | whole state repeats | 8,192 to 16,384 | 0 | determinism | 0.5 to 0.7 | 3.2 to 4.7 | same |
-| emomyst-tables | whole state repeats | 8,192 | 0 | determinism | 0.5 | 3.5 | cell: 9 values fewer |
-| emomyst-orderlists | whole state repeats | 1,048,576 | 0 | determinism | 24.5 | 120.4 | same |
-| emomyst-tempo_fx | whole state repeats | 1,048,576 | 0 | determinism | 65.7 | 203.1 | same |
-| emomyst-big_fx | whole state repeats | 2,000,000 | 0 | determinism | 48.2 | 127.6 | cell: 2 values more |
-| emomyst-note_fx | units linked (free link `$1202`) | 16,384 | 15,054 | sandwich | 1.4 | 16.3 | cell +49 -168, fetch +6 -24 |
-| emomyst-high_pitch_note_fx | units linked | 16,384 | 9,621 | sandwich | 1.2 | 20.3 | cell +64 -79, fetch +6 -21 |
-| emomyst-track_tempo_fx | units linked | 32,768 | 22,632 | sandwich | 2.4 | 21.6 | cell +64 -408, fetch +5 -20 |
-
-Skydive by stage: observe 0.62 s, model 0.54, close 2.00, facts 0.02. Repeated calls 0,
-repeated situations 0, discarded 0, refinements 0. Earlier runs under heavier load: 3.9 to
-7.7 s.
-
-Small routines (`tools/planned_fixtures.py`): short, voices, peer, peer-long, leans, once,
-outs, follows, leads, patches, long, phased, twins, twins-fetch, mini: all "same". Mini
-(skydive's shape) takes 0.15 s against 60 s; peer-long is closed and exact by sandwich.
+Measured once at the prototype's end, against `runfacts.certify`'s earlier routes, and not kept
+up to date: every curated tune and variant gave the same facts but in `cell` and `fetch`, where
+the values follow the
+[one feed definition](facts.md#one-feed-definition). The tests compare with
+`tests/planned_oracle.py`, which only plays calls.
 
 ### The diffs
 
@@ -260,21 +218,24 @@ the same on every tune.
   calls, every value the references give and these leave open is under a reason in `open`,
   and no reference value play does not make is kept.
 
-## What remains for production
+## Limits
 
-- The model is numpy over whole columns at every doubling: 11 to 50 s of the three
-  million-call variants. Incremental periods would remove it.
-- Observation speed: the tiered recording above; a cheaper second run of a new class.
-- The record: this prototype keeps the existing keys (`form` certificate / segmented /
-  composed, `closed` a bool, `calls`, `cost` as counts, `exact`) and adds `planned` (kind,
-  strategy, units, per-closure counts, predicted cost). `exact.by` gains `congruence`;
-  `exact.claim` can be `bound` only when asked for. Seconds are in `planned.TIMINGS`, not the
-  record. `cost` holds one attempt, one pass ("observation"), `refined` for named
-  refinements.
-- `planned.certify`'s join of states is a copy of `runfacts.certify`'s.
-- `synth` reads compositions; `Observation.classes()` exposes each class's start (segment,
-  pc, registers, feed), calls' and situations', but synth is not ported and was not run.
-- Tests compare with `runfacts.certify` and with `tests/planned_oracle.py`, which only plays
-  calls (it cannot play skydive's 54 million; for mini and peer-long it plays 2^17 and 47,414
-  calls). The fixtures are imported from test files of the old routes.
-- Inputs (`inputs.py`), remaps and driven segments are not handled.
+- Loads of a volatile byte (inputs), remapped addresses and segments driven by a host between
+  calls are refused, not modelled: `facts.certify`'s `inputs` and `machine` keywords are removed.
+- A closure past `SITUATIONS` situations is refused (`ceiling`); an observation past `LIMIT`
+  calls with no proof chosen is refused.
+
+## After 0.8.0
+
+- **Incremental model.** The model is computed afresh over whole columns at every doubling of
+  the calls; incremental periods would make each model cost the new calls alone.
+- **A cheaper new-class path.** A run of a new class is run twice, the second time fully
+  noted. On a routine where nearly every call is a new class (automatas, whose sequencer reads
+  a new address of song data each call) the observation runs about 35,000 calls/s against
+  68,000 for plain play. Tiering the recording (full emission while facts are new, columns and
+  stores only once they stop changing) is the other half of it; the class hash cannot be
+  dropped, as it is what detects something new.
+- **A bound on the link values refinement.** `prove` closes a unit again while its free links
+  gain strays. Without the decide rule for code bytes fetched as data, emomyst-orderlists loops:
+  a unit whose free immediate-operand links gain strays every round is closed again without
+  end. The rule keeps such routines from closure; the loop itself has no bound.

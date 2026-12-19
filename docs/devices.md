@@ -1,5 +1,9 @@
 # Proofs with devices
 
+> `facts.certify`'s `machine` keyword is removed in 0.8.0, and `memo.orbit` and
+> `certificate.certify` are unused by any certify or synth route and removed in 0.8.1
+> ([removed-0.8.md](removed-0.8.md)). `MPU.orbit` with `machine=` stays.
+
 A machine's devices (jennings' docs/devices.md: the parts, the C ABI, the call schedule and the
 bus cycles) answer the reads of the orbits and proofs here when given as `machine=`:
 `memo.orbit`, `MPU.orbit`, `facts.certify` and `certificate.certify`. With no

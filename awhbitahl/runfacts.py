@@ -326,7 +326,7 @@ def valued(state, pc, cert, acc, volatile, limit=LIMIT, sandwich=0, noted=None, 
     """The :class:`Valued` of certificate ``cert`` of entry ``pc`` from ``state``, an
     image of the whole address space,
     ``acc`` its accesses ``{(pc, store): addresses}``: its calls replayed once each
-    (jennings' :mod:`~awhbitahl.facts` stages, each class's first call where a value
+    (the :mod:`~awhbitahl.facts` stages, each class's first call where a value
     is not asked for), the slots and pairs where they join to the certified accesses, the
     values each code cell held when fetched where the certificate bounds them, the values each
     data cell of the feed held, and the bytes dead at entry; ``sandwich`` the calls whose
@@ -591,9 +591,9 @@ def _spans(volatile):
 
 
 def stored(state, pc, cert, facts, volatile, passes):
-    """``(cells, open)``: jennings' ``data_values`` of the bytes ``facts`` stores outside the
+    """``(cells, open)``: ``facts.data_values`` of the bytes ``facts`` stores outside the
     stack page, ``volatile`` and the code run: each of the certificate's feed with every value
-    it holds over its calls, in the first of ``passes`` (jennings' ``Passes``), and the
+    it holds over its calls, in the first of ``passes`` (``facts.Passes``), and the
     others."""
     cells, left = F.data_values(
         state, pc, cert, facts, volatile, max_cycles=MAX_CYCLES, passes=passes

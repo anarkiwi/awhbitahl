@@ -1,5 +1,8 @@
 # Composed orbits
 
+> The composition below is unused by any certify or synth route since 0.8.0 and removed in
+> 0.8.1 ([removed-0.8.md](removed-0.8.md)); its successor is [planned.md](planned.md).
+
 `awhbitahl.compose` certifies a routine called again and again whose joint orbit is far
 longer than any of its parts: three voices that each repeat within a few thousand calls can
 repeat together only millions of calls away. [Segments](coverage.md#segments) cut calls at a

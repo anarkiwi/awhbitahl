@@ -1,5 +1,8 @@
 # Memoising orbit
 
+> `awhbitahl.memo` and the flow and kept routes are unused by any certify or synth route since
+> 0.8.0 and removed in 0.8.1 ([removed-0.8.md](removed-0.8.md)); `MPU.orbit` stays.
+
 `awhbitahl.memo.orbit(mpu, pc, acc, max_cycles, limit, grain="split", fibre=None, keep=None,
 volatile=None, remap=None, cells=None)` returns what `NativeMPU.orbit` returns for the same
 arguments ([native.md](native.md#drivers)), `(end, states, accesses, edges)`, plus a dict of
