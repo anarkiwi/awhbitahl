@@ -29,7 +29,11 @@ def row(name):
     try:
         mine = P.certify([ram], pc, [T.TC.IO], bound=True)
     except P.Unproven as e:
-        return {"case": name, "unproven": str(e)[:300], "model": P.table(P.model(seen.run(P.FIRST)))}
+        return {
+            "case": name,
+            "unproven": str(e)[:300],
+            "model": P.table(P.model(seen.run(P.FIRST))),
+        }
     took = time.perf_counter() - t
     rec, diff = mine.certificates[0], F.diff(theirs, mine)
     return {

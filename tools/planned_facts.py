@@ -57,7 +57,11 @@ def row(path, ref, out, record=False):
     try:
         facts = P.certify(states, play, volatile(), bound=True)
     except P.Unproven as e:
-        return {"tune": name, "unproven": str(e)[:300], "seconds": round(time.perf_counter() - t, 2)}
+        return {
+            "tune": name,
+            "unproven": str(e)[:300],
+            "seconds": round(time.perf_counter() - t, 2),
+        }
     took = time.perf_counter() - t
     if out is not None:
         with open(pathlib.Path(out) / f"{name}.pkl", "wb") as f:

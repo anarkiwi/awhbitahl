@@ -2373,6 +2373,8 @@ fn columns_out<'py>(py: Python<'py>, c: &awhbitahl_core::planned::Columns) -> Co
     (c.tracked.clone(), c.from.clone(), cols)
 }
 
+/// ``(segment, pc, registers, feed)`` of the first run of a class of run.
+type ClassOut<'py> = (u32, u16, Bound<'py, PyBytes>, Vec<(u16, u8)>);
 /// ``(seg, start, end, pre, post, loose, must, reads, writes)`` of one segment of a unit to
 /// close.
 type SegPlanArgs = (
@@ -2521,6 +2523,32 @@ impl PyObservation {
         let loaded: Vec<u16> = (0..=0xFFFFu16).filter(|&a| early[a as usize]).collect();
         out.set_item("loaded", loaded)?;
         Ok(out)
+    }
+
+    /// ``(stored, fetched)`` as ``noted()`` gives them, of the same addresses, holding what the
+    /// calls alone stored and fetched; None before a unit is closed.
+    fn real<'py>(&self, py: Python<'py>) -> Option<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
+        let (stored, fetched) = self.0.real()?;
+        let n = &self.0.noted;
+        let bits = |v: &[[u64; 4]], keep: &dyn Fn(usize) -> bool| {
+            (0..0x10000usize)
+                .filter(|&a| keep(a))
+                .flat_map(|a| v[a].iter().flat_map(|w| w.to_le_bytes()))
+                .collect::<Vec<u8>>()
+        };
+        Some((
+            PyBytes::new(py, &bits(stored, &|a| n.stored[a] != [0; 4])),
+            PyBytes::new(py, &bits(fetched, &|a| n.kind[a] != 0)),
+        ))
+    }
+
+    /// ``(segment, pc, registers, feed)`` of the first run of each class of run, calls' and
+    /// situations': ``feed`` the ``(address, value)`` it read before writing that the image
+    /// holds otherwise, enough to run it again.
+    fn classes<'py>(&self, py: Python<'py>) -> Vec<ClassOut<'py>> {
+        let all = self.0.classes.iter();
+        all.map(|c| (c.seg, c.pc, PyBytes::new(py, &c.regs), c.feed.clone()))
+            .collect()
     }
 
     /// ``(stored, fetched, classes)``: the values and classes of run that situations hold and

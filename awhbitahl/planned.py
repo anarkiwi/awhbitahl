@@ -141,14 +141,14 @@ class Watched:
         """Run on to ``calls`` calls; :class:`Unproven` where one does not return."""
         more = calls - self.obs.calls
         t = time.perf_counter()
-        with _Bar(total=more, desc="observe", unit="call", disable=more <= FIRST << 6) as bar:
+        with _Bar(total=more, desc="observe", unit="call", disable=more <= FIRST << 6) as progress:
             while self.obs.calls < calls:
                 n = min(C.CHUNK * 8, calls - self.obs.calls)
                 try:
                     self.obs.run(n)
                 except RuntimeError as e:
                     raise Unproven(f"entry ${self.pc:04X}: {e}") from e
-                bar.update(n)
+                progress.update(n)
         self.seconds += time.perf_counter() - t
         return self
 
@@ -233,12 +233,16 @@ def model(seen, last=False):
     obs, calls = seen.obs, seen.calls
     firsts, learned = obs.firsts(), _learned(seen)
     w = firsts["written"]
-    written = dict(zip(np.frombuffer(w[0], np.uint32).tolist(), np.frombuffer(w[1], np.uint32).tolist()))
+    written = dict(
+        zip(np.frombuffer(w[0], np.uint32).tolist(), np.frombuffer(w[1], np.uint32).tolist())
+    )
     image = np.frombuffer(seen.state, np.uint8)
     cols = _columns(obs.at_call(), calls, image, written)
     out = Model(calls, obs.cut, last=_last(firsts), final=last)
     if obs.cut is None:
-        comps = C._components(learned[0], calls, R._exclude(seen.volatile))  # pylint: disable=protected-access
+        comps = C._components(
+            learned[0], calls, R._exclude(seen.volatile)
+        )  # pylint: disable=protected-access
         out.masks = {c: comps.masks.get(c, 0xFF) for c in comps.feed}
         out.feed = tuple(sorted(comps.feed))
         out.need = (dict(out.masks),)
@@ -266,7 +270,9 @@ def _window(seen, segs):
     return start if start < seen.calls else None
 
 
-def _units(seen, out, cols):  # pylint: disable=too-many-locals,too-many-branches,too-many-statements
+def _units(
+    seen, out, cols
+):  # pylint: disable=too-many-locals,too-many-branches,too-many-statements
     """Fill ``out`` with the units of the cut calls of ``seen`` and what each one's columns
     show; ``out.why`` says what keeps them from a model where something does."""
     segs = seen.obs.segments()
@@ -321,15 +327,15 @@ def _units(seen, out, cols):  # pylint: disable=too-many-locals,too-many-branche
     }
 
 
-def _unit(seen, out, given, units, unit_of, mine, above):  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
+def _unit(
+    seen, out, given, units, unit_of, mine, above
+):  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     """The :class:`Unit` of segments ``mine`` below the units ``above``, with what its
     columns show: its state the cells only it writes, every other cell it reads a link, free
     where a writer's values show no period."""
     keys, wrote, cols, at, start = given
     others = set().union(*(w for j, w in enumerate(wrote) if j not in mine))
-    state = {
-        c: out.masks.get(c, 0) | keys[s][c] for s in mine for c in keys[s] if c not in others
-    }
+    state = {c: out.masks.get(c, 0) | keys[s][c] for s in mine for c in keys[s] if c not in others}
     links = tuple((s, c, keys[s][c]) for s in mine for c in sorted(keys[s]) if c in others)
     unit = Unit(mine, state, links, above)
     cells = sorted(set(state).union(*(units[a].state for a in above)))
@@ -347,9 +353,7 @@ def _unit(seen, out, given, units, unit_of, mine, above):  # pylint: disable=too
         unit.lam = None
     periods = []
     for s, c, mask in links:
-        known = [
-            _known(units[unit_of[j]], c) if j in unit_of else None for j in _writers(wrote, c)
-        ]
+        known = [_known(units[unit_of[j]], c) if j in unit_of else None for j in _writers(wrote, c)]
         period = None if None in known else _divisor(at[s][c] & mask, math.lcm(*known))
         periods.append(FREE if period is None else period)
     unit.periods = tuple(periods)
@@ -474,9 +478,17 @@ def table(out):
     ]
     for k, u in enumerate(out.units):
         cells = " ".join(f"${c:04X}" for c in sorted(u.state))
-        links = " ".join(f"${c:04X}@{s}/{p}" for (s, c, _), p in zip(u.links, u.periods or [None] * len(u.links)))
-        how = f"orbit {u.orbit}" if u.kind == "run" else f"core {len(u.core)} lam {u.lam} rest {len(u.rest)}"
-        lines.append(f"  unit {k} segs {list(u.segs)} {u.kind}: {how}; cells [{cells}]; links [{links}]")
+        links = " ".join(
+            f"${c:04X}@{s}/{p}" for (s, c, _), p in zip(u.links, u.periods or [None] * len(u.links))
+        )
+        how = (
+            f"orbit {u.orbit}"
+            if u.kind == "run"
+            else f"core {len(u.core)} lam {u.lam} rest {len(u.rest)}"
+        )
+        lines.append(
+            f"  unit {k} segs {list(u.segs)} {u.kind}: {how}; cells [{cells}]; links [{links}]"
+        )
     return lines
 
 
@@ -505,14 +517,18 @@ def _plan(seen, out, unit):  # pylint: disable=too-many-locals
         keyed = set(unit.state) | {c for j, c, _ in unit.links if j == s}
         pre = sorted((c, v) for c, v in out.inv[s].items() if c not in keyed)
         reads = sorted(c for c in out.columns[s] if c not in out.inv[s] and c not in keyed)
-        loose = [
-            (c, _loose_mask(out, c), v) for c, v in out.loose.items() if c in segs[s]["wrote"]
-        ]
+        loose = [(c, _loose_mask(out, c), v) for c, v in out.loose.items() if c in segs[s]["wrote"]]
         end = None if end[0] < 0 else end[0]
         held = (pre, sorted(set(post[s])), loose)
-        plans.append((s, segs[s]["starts"][0], end, *held, segs[s]["must"], reads, segs[s]["wrote"]))
+        plans.append(
+            (s, segs[s]["starts"][0], end, *held, segs[s]["must"], reads, segs[s]["wrote"])
+        )
     core = [(c, unit.state[c]) for c in unit.core]
-    rows = np.stack([cols[c][1][-unit.lam :] for c in unit.core], axis=1) if core else np.zeros((0, 0), np.uint8)
+    rows = (
+        np.stack([cols[c][1][-unit.lam :] for c in unit.core], axis=1)
+        if core
+        else np.zeros((0, 0), np.uint8)
+    )
     links = [
         (
             unit.segs.index(s),
@@ -590,7 +606,7 @@ def _followed(closed):
     )
 
 
-def _exact(seen, out, closed, limit):
+def _exact(seen, out, closed, limit, base):
     """A record's ``exact`` for model ``out``: the check that makes the facts exact. Where
     the calls cannot be followed through a closure they are run on until they have made
     everything its situations hold; a bound, with what no call made, where they do not."""
@@ -601,17 +617,54 @@ def _exact(seen, out, closed, limit):
     if _followed(closed):
         laps = [c["laps"] for c in closed]
         return F.exactness("congruence", out.calls, closure_laps=laps)
-    held = _sizes(_noted(seen))
-    while any(seen.obs.claimed()) and seen.calls < limit:
+    held = _claimed(seen, out, None)
+    while _claimed(seen, out, base) != held and seen.calls < limit:
         seen.run(min(2 * seen.calls, limit))
-    if _sizes(_noted(seen)) != held:
-        raise Unproven(f"entry ${seen.pc:04X}: a call makes what its units closed do not hold")
-    stored, fetched, classes = seen.obs.claimed()
-    if not stored + fetched + classes:
-        return F.exactness("sandwich", seen.calls)
+        now = _claimed(seen, out, None)
+        if now != held:
+            lack = [
+                f"${a:04X}"
+                for was, new in zip(held[:2], now[:2])
+                for a in new
+                if new[a] != was.get(a)
+            ]
+            raise Unproven(
+                f"entry ${seen.pc:04X}: by call {seen.calls} a call makes what its closed units "
+                f"lack: {held[2]} placed accesses and edges now {now[2]}, values of {lack[:8]}"
+            )
+    real = _claimed(seen, out, base)
     got = F.exactness("sandwich", seen.calls)
-    only = {**got["only_claimed"], "cells": stored, "fetches": fetched, "classes": classes}
-    return {**got, "claim": "bound", "by": "closure", "only_claimed": only}
+    if real == held:
+        return got
+    only = {
+        "cells": sum(len(held[0][a]) - len(real[0].get(a, ())) for a in held[0]),
+        "fetches": sum(len(held[1][a]) - len(real[1].get(a, ())) for a in held[1]),
+        "accesses": held[2][0] - real[2][0],
+        "edges": held[2][1] - real[2][1],
+        "placed": sum(held[2][2:]) - sum(real[2][2:]),
+    }
+    return {
+        **got,
+        "claim": "bound",
+        "by": "closure",
+        "only_claimed": {**got["only_claimed"], **only},
+    }
+
+
+def _claimed(seen, out, base):
+    """``(cells, fetches, sizes)`` the facts hold of every run made, or with ``base`` of the
+    calls alone: the values of each cell and fetch, and how many accesses, edges, slots and
+    pairs; ``base`` those the calls had made before a unit was closed, which stand for the
+    calls' where some class of run is still a situation's alone."""
+    noted = _noted(seen)
+    sizes = tuple(_sizes(noted)[k] for k in ("accesses", "edges", "slots", "pairs"))
+    if base is not None:
+        stored, fetched = seen.obs.real()
+        noted["stored"] = (noted["stored"][0], stored)
+        noted["fetched"] = (noted["fetched"][0], fetched)
+        sizes = base if seen.obs.claimed()[2] else sizes
+    got = _valued(seen, out, noted, set(), {})[2]
+    return got.cells, got.fetches, sizes
 
 
 def _noted(seen):
@@ -654,7 +707,12 @@ def _frame(seen, noted):
     e = noted["edges"]
     edges = set(zip((e >> 16).tolist(), (e & 0xFFFF).tolist()))
     mine = F.Facts(acc, frozenset({pc} | {q for x in edges for q in x}))
-    return acc, edges, mine, R._masks(state, mine, seen.volatile)  # pylint: disable=protected-access
+    return (
+        acc,
+        edges,
+        mine,
+        R._masks(state, mine, seen.volatile),
+    )  # pylint: disable=protected-access
 
 
 def _moving(out, noted, masks):
@@ -683,7 +741,7 @@ def _valued(seen, out, noted, early, lone):
     """``(accesses, edges, Valued)`` of the facts ``noted`` holds, as
     :func:`~awhbitahl.runfacts.composed_valued` builds them from a composition's runs;
     ``early`` the bytes loaded before stored, ``lone`` the values no call stores."""
-    acc, edges, mine, masks = _frame(seen, noted)
+    acc, edges, _, masks = _frame(seen, noted)
     state = seen.state
     data, cand, stores, code = masks
     slots = np.frombuffer(noted["slots"], np.uint64).astype(np.int64)
@@ -695,7 +753,7 @@ def _valued(seen, out, noted, early, lone):
     at = {q: v for q, v in at.items() if q[0] not in shut}
     pairs = {q: v for q, v in pairs.items() if q[0] not in shut}
     image, feed = np.frombuffer(state, np.uint8), set(out.feed)
-    seen_at, kind = R._seen(noted)  # pylint: disable=protected-access
+    seen_at, _ = R._seen(noted)  # pylint: disable=protected-access
     cells = np.flatnonzero(code & stores).tolist()
     left = _moving(out, noted, masks)
     fetch_wide = wide = tuple(sorted(out.masks.items()))
@@ -703,7 +761,9 @@ def _valued(seen, out, noted, early, lone):
         fetch_wide, left = (() if left else wide), set()
     fetched = {a: sorted({int(image[a])} | seen_at.get(a, set())) for a in cells}
     fetched = {a: tuple(v) for a, v in F.widened(fetched, fetch_wide).items() if a not in left}
-    held = dict(zip(noted["stored"][0], R._bits(noted["stored"][1], len(noted["stored"][0]))))  # pylint: disable=protected-access
+    held = dict(
+        zip(noted["stored"][0], R._bits(noted["stored"][1], len(noted["stored"][0])))
+    )  # pylint: disable=protected-access
     values = {
         a: tuple(sorted({int(image[a])} | held.get(a, set()) - lone.get(a, set())))
         for a in np.flatnonzero(data).tolist()
@@ -740,7 +800,8 @@ def _one(state, pc, volatile, limit):
     noted = _noted(seen) if closed else before
     early |= set(noted["early"]) - set(before["early"])
     t = time.perf_counter()
-    exact = _exact(seen, out, closed, limit)
+    base = tuple(_sizes(before)[k] for k in ("accesses", "edges", "slots", "pairs"))
+    exact = _exact(seen, out, closed, limit, base)
     spent["exact"] = time.perf_counter() - t
     if closed:
         noted = _noted(seen)

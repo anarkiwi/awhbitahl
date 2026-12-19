@@ -47,6 +47,9 @@ struct Fast<'a> {
     at: u16,
 }
 
+/// Per byte, a set of values.
+pub type Values = [[u64; 4]];
+
 /// The values stores left and fetches met in the calls observed, per byte.
 struct Floor {
     stored: Vec<[u64; 4]>,
@@ -896,6 +899,12 @@ impl Observation {
             past(&self.noted.fetched, &f.fetched),
             classes as u64 - self.met.len() as u64,
         )
+    }
+
+    /// `(stored, fetched)`: per byte, the values the calls alone stored and fetched, once a
+    /// unit has been closed.
+    pub fn real(&self) -> Option<(&Values, &Values)> {
+        self.floor.as_ref().map(|f| (&f.stored[..], &f.fetched[..]))
     }
 
     fn closed(&mut self, unit: &UnitPlan) -> Result<Closed, Refusal> {
