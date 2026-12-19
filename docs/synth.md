@@ -34,8 +34,8 @@ itself stores and reads.
 |---|---|---|
 | stored | bytes play stores, outside the stack page and the volatile ranges, patched operand bytes among them; and the other bytes of an object play stores into that are not song data | `cloudchaymber.frontier.stored_bits`; an object's other bytes the union of its stored bytes' values too |
 | init-only | bytes init writes, or the states disagree on, that play never stores and does not execute | the values the states hold; any, for a dispatch's selector byte in the selector tier (*Selector bytes*) |
-| song data | bytes play reads, never stores, never executes and init leaves alone | any |
-| fixed | everything else: code, init-only bytes every state holds alike, and bytes only a synthetic run's store names | none |
+| song data | bytes play reads, never stores, never executes and init leaves alone, but a dispatch's handler tables | any |
+| fixed | everything else: code, a dispatch's handler tables, init-only bytes every state holds alike, and bytes only a synthetic run's store names | none |
 
 A byte play's own code stores is play state, not song data, even where only a synthetic run
 reaches that store: no certified call stores it, so it holds the states' value. `synth` finds
@@ -105,7 +105,8 @@ side the side's chain is a copy of (*Copies*):
    is in the cover they give.
 5. For a single value root, each tainted location set to each cube of its cover where its
    tainted bits hold the cube's mask: a value the call carries to the root unchanged, such as
-   a table entry play stores to a patched operand before a join ends the chain.
+   a table entry play stores to an operand before a join ends the chain (never a dispatch's
+   handler table, which is fixed).
 6. Selector bytes of a resolved dispatch (*Selector bytes*), only where the tiers above give
    no accepted run.
 Each set is bounded by the roots, the cubes and the song set's accesses. Nothing is
@@ -113,21 +114,26 @@ enumerated past these sets.
 
 ### Selector bytes
 
-A byte play alone stores (not song data) that the side's chain reads, as a value root or by
-an instruction's immediate or direct operand, may be stored only by a command handler a song
-byte selects through a dispatch table (`dispatch`, *Objects and dispatch tables*). For each
-table, the handlers are the targets whose straight-line code (up to the first branch,
-transfer or patched instruction) stores that byte by a direct operand; inverting the table's
-split bytes, as the situation holds them, gives the entries that reach them. The selector is
-the latest load before a table load of the call whose byte, unstored in the call, holds the
-index the table load takes. Each candidate sets that byte to an entry, reruns the call, and
-sets the next byte the same load reads (its data, not an indirect load's pointer) to it too,
-up to `SELECTS` bytes in a row: commands chained in one call, each run's handler storing the
-byte again. Each change is one the domain allows, except that a byte the selector reads that
-only init varies (`init-only`, play never stores it) may take any command: a song's command
-stream differs from song to song, so the states' values bound it no better than any other
-value. Only this tier widens it; elsewhere it holds the states' values. The run is accepted
-or refused as any other. `Side.tried["selectors"]` counts the candidates this tier proposed.
+A byte play alone stores (not song data) that the side's chain reads, as a value root or by an
+instruction's immediate or direct operand, may be stored only by a command handler a song byte
+selects through a dispatch table (`dispatch`, *Objects and dispatch tables*). For each table,
+the handlers are the targets whose straight-line code (up to the first branch, transfer or
+patched instruction) stores that byte by a direct operand; inverting the table's split bytes,
+as the situation holds them, gives the entries that reach them. The selector is the latest load
+before a table load of the call whose byte, unstored in the call, holds the index the table
+load takes. Besides the situations of the side's chain, the tier takes the song calls that read
+a selector byte before such a dispatch: the selector loads are those the first call dispatching
+there in a start state shows, and each selector load and byte it reads gives one situation, the
+first call reading it. A side whose chain only a handler's store reaches is then tried from the
+songs' own commands, with the stock tables. Each candidate sets that byte to an entry, reruns
+the call, and sets the next byte the same load reads (its data, not an indirect load's pointer)
+to it too, up to `SELECTS` bytes in a row: commands chained in one call, each run's handler
+storing the byte again. Each change is one the domain allows, except that a byte the selector
+reads that only init varies (`init-only`, play never stores it) may take any command: a song's
+command stream differs from song to song, so the states' values bound it no better than any
+other value. Only this tier widens it; elsewhere it holds the states' values. The run is
+accepted or refused as any other. `Side.tried["selectors"]` counts the candidates this tier
+proposed.
 
 ### Not yet tried: control-dependent changes
 
@@ -140,7 +146,7 @@ together with the song byte's bit 6 or 7.
 The same holds where a side needs a store repeated in one call. A byte only synthetic runs
 store holds the states' value at entry. Where a command byte steps it, and a later `INC`
 counts it back, only two commands in one call take the other way. Where a dispatch table
-selects the command, the selector tier sets the second command byte (*Selector bytes*,
+selects the command, the selector tier sets a song call's command bytes (*Selector bytes*,
 `test_two_commands_a_dispatch_table_selects_in_one_call_reach_the_arm`). Where a branch
 selects it, nothing roots or taints the second command byte, so the side stays `open`; it is
 not `unreachable` (`test_an_arm_two_commands_in_one_call_reach_is_closed`).
@@ -214,7 +220,9 @@ reach those copies, never other memory:
   `Layout.dispatch`). Its `targets` the runs never took are frontier sides
   (`cloudchaymber.frontier.frontier`'s `targets`), and a run may read every entry of the
   tables' extents. The search sets the index the tables share (`need`'s related value roots of
-  the operand bytes) to the entry giving the target.
+  the operand bytes) to the entry giving the target. The tables' bytes (each load's entries
+  and extent, and the `tables` bytes of a dispatch's load) are code pointers: never song data,
+  init-only or an object's varied bytes, so no run rewrites a handler table.
 
 Results still shape code only: objects, dispatch tables and tables come from the song facts,
 and no synthetic fact changes them, the extents, song data or header sizes.

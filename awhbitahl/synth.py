@@ -562,6 +562,7 @@ class _Search:
         )
         self.refused, self.unread, self.keys, self.sources = {}, set(), set(), 0
         self.time, self.carried = {}, set()
+        self.seeds, self.site_pcs = set(), {}
 
     def refuse(self, why, addrs=()):
         self.refused[why] = self.refused.get(why, 0) + 1
@@ -602,17 +603,16 @@ class _Search:
             return self._selected(mem, regs, log)
         return self._passed_cubes(mem, regs, taint().get(self.side[0], {}))
 
-    def _selected(self, mem, regs, log):
-        """Per resolved dispatch whose handler's straight-line code stores a byte the side's
-        chain reads by name, not song data (:func:`_named_reads`), each entry giving that
-        handler where the situation's tables hold it, set at each selector byte of the call
-        (:meth:`_sites`) and the next ones its load reads (:meth:`_selects`)."""
+    def _handlers(self, mem):
+        """``[(loads, entries)]``: per resolved dispatch whose handler's straight-line code
+        stores a byte the side's chain reads by name, not song data (:func:`_named_reads`),
+        its loads and the entries giving those handlers where ``mem``'s tables hold them."""
         dom, image = self.ctx.dom, self.ctx.image
         cells = {
             r.at for r in self.need.roots if "value" in r.uses and r.kind in ("cell", "operand")
         } | _named_reads(image, self.need.path)
         cells = {a for a in cells if not dom.song[a]}
-        out = {}
+        out = []
         for loads, by in selected(self.ctx.dispatch, mem) if cells else ():
             values = sorted(
                 i
@@ -620,11 +620,47 @@ class _Search:
                 if cells & _handler_stores(image, dom.written, t)
                 for i in ix
             )
-            for site, a in sorted(_sites(mem, log, loads)) if values else ():
+            if values:
+                out.append((loads, values))
+        return out
+
+    def _selected(self, mem, regs, log):
+        """Per dispatch of :meth:`_handlers`, each entry giving a handler set at each selector
+        byte of the call (:meth:`_sites`) and the next ones its load reads
+        (:meth:`_selects`)."""
+        out = {}
+        for loads, values in self._handlers(mem):
+            for site, a in sorted(_sites(mem, log, loads)):
                 for s in values:
                     out.update(dict.fromkeys(self._selects(mem, regs, site, a, s)))
         self.tried["selectors"] += len(out)
         return list(out)
+
+    def seeded(self, src):
+        """``[(cls, mem, regs, log)]``: for the selector tier, the classes of ``src`` whose call
+        reads a selector byte before a dispatch of :meth:`_handlers`, one per selector load and
+        byte not seen before; the selector loads are those of the first class dispatching."""
+        out, image = {}, self.ctx.image
+        pos = np.arange(src.log.size)
+        for loads, _ in self._handlers(image):
+            q = loads[0][0]
+            hits = np.flatnonzero((src.pcs == q) & (src.store == 0))
+            hits = hits[hits > 0]
+            if not hits.size:
+                continue
+            if q not in self.site_pcs:
+                cls = int(src.owner[hits[0]])
+                mem, _ = src.situation(cls)
+                self.site_pcs[q] = {pc for pc, _ in _sites(mem, src.accesses(cls), loads)}
+            reads = np.isin(src.pcs, sorted(self.site_pcs[q])) & (src.store == 0)
+            prev = np.maximum.accumulate(np.where(reads, pos, -1))[hits - 1]
+            prev = prev[(prev >= 0) & (src.owner[np.maximum(prev, 0)] == src.owner[hits])]
+            for j in prev.tolist():
+                key = (int(src.pcs[j]), int(src.addr[j]))
+                if key not in self.seeds:
+                    self.seeds.add(key)
+                    out.setdefault(int(src.owner[j]), None)
+        return [(cls, *src.situation(cls), src.accesses(cls)) for cls in out]
 
     def _selects(self, mem, regs, site, a, s):
         """The byte ``a`` load ``site`` reads set to ``s``, then with the call rerun so changed,
@@ -1088,6 +1124,10 @@ def _search(search, sources, ctx, taints, clock):
         seen = set()
         for k in range(TIERS):
             tries = []
+            if k == 4:
+                with clock("situations", search.time):
+                    have = {s[0] for s in sits}
+                    sits += [s for s in search.seeded(src) if s[0] not in have]
             for cls, mem, regs, log in sits:
                 with clock("candidates", search.time):
                     cands = search.tier(

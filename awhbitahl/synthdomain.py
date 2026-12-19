@@ -179,6 +179,22 @@ def selected(dispatch, image):
     return out
 
 
+def _pointers(dispatch, tables):
+    """The mask of the handler tables' bytes: each dispatch load's entries and extent, and the
+    table bytes (``tables``) of a load that is a dispatch's."""
+    out = np.zeros(0x10000, bool)
+    _, reads = dispatched(dispatch)
+    for base, entries in reads.values():
+        out[[(base + i) & 0xFFFF for i in entries]] = True
+    for d in dispatch:
+        for _, _, lo, hi in d["loads"]:
+            out[np.arange(lo, hi) & 0xFFFF] = True
+    for q, at in tables:
+        if q in reads:
+            out[np.asarray(at, np.int64) & 0xFFFF] = True
+    return out
+
+
 def domain(
     states, facts, volatile, pc, objects=(), dispatch=(), tables=(), played=()
 ):  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
@@ -188,9 +204,9 @@ def domain(
     bytes play never stores variable over the values of those it does; ``dispatch``
     darc-cyty's dispatch tables; ``tables`` ``[(pc, addresses)]`` each load's table bytes,
     those of them that are song data loads there may read (docs/synth.md, *Objects and
-    dispatch tables*); ``played`` bytes some run of play stores, certified or not, which are
-    then neither song data nor an object's varied bytes: where no certified call stores one,
-    it holds the states' values."""
+    dispatch tables*), a dispatch's handler tables never song data nor varied; ``played`` bytes
+    some run of play stores, certified or not, which are then neither song data nor an object's
+    varied bytes: where no certified call stores one, it holds the states' values."""
     mems, played = [memory(s) for s in states], frozenset(played)
     loaded, written, code = footprint(facts, mems[0])
     vol = masks.mask(volatile)
@@ -201,14 +217,21 @@ def domain(
     by_init = set(np.flatnonzero(differ).tolist())
     for s in states:
         by_init.update(getattr(s, "stored", None) or ())
-    song = loaded & ~written & ~code & keep
+    pointers = _pointers(dispatch, tables)
+    song = loaded & ~written & ~code & keep & ~pointers
     song[sorted(by_init)] = False
     song[sorted(played)] = False
     mates = {
-        a: m for a, m in _mates(written, keep, objects).items() if not song[a] and a not in played
+        a: m
+        for a, m in _mates(written, keep, objects).items()
+        if not song[a] and a not in played and not pointers[a]
     }
     stored = frozenset(np.flatnonzero(written & keep).tolist()) | frozenset(mates)
-    init_only = [a for a in sorted(by_init) if keep[a] and a not in stored and not code[a]]
+    init_only = [
+        a
+        for a in sorted(by_init)
+        if keep[a] and a not in stored and not code[a] and not pointers[a]
+    ]
     init = {a: tuple(sorted(set(at[:, a].tolist()))) for a in init_only if differ[a]}
     fixed = frozenset(a for a in init_only if not differ[a])
     targets, reads = dispatched(dispatch)

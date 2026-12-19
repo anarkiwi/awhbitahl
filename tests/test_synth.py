@@ -533,6 +533,49 @@ def test_a_dispatch_needs_its_table_and_the_counters_object(objects, dispatch):
         assert all(s.branch != lab["go"] for s in got.sides)
 
 
+#: :data:`DISPATCH` with ``hd2`` one bit of ``hd0``'s low byte away.
+REWRITE = DISPATCH.replace(
+    "hd1:    RTS\nhd2:    LDX #$01\nst:     INC cnt,X\n        RTS\n",
+    "hd2:    LDX #$01\nst:     INC cnt,X\n        RTS\nhd1:    RTS\n",
+)
+
+
+def test_a_handler_only_a_rewritten_table_reaches_stays_open():
+    """Two songs' inits disagree on both commands, so the index takes only 0 or 1; the entry
+    whose low byte one bit gives ``hd2`` is a handler table's, never song data, so the side stays
+    open and no run changes the tables."""
+    img, lab = W.assemble(REWRITE, 0x1000)
+    assert lab["hd2"] == lab["hd0"] + 4
+    other = bytearray(img)
+    other[lab["song"] : lab["song"] + 2] = bytes((1, 0))
+    mems = [bytes(img), bytes(other)]
+    facts = planned.certify(mems, lab["play"], [W.IO])
+    table = {
+        "pc": lab["go"],
+        "operands": [lab["go"] + 1, lab["go"] + 2],
+        "loads": [(lab["ld"], lab["tlo"], lab["tlo"], lab["tlo"] + 3)]
+        + [(lab["lh"], lab["thi"], lab["thi"], lab["thi"] + 3)],
+        "entries": [0, 1, 2],
+        "targets": [lab["hd0"], lab["hd1"], lab["hd2"]],
+    }
+    got = synth.synth(
+        [State(f"s{k}", m, ()) for k, m in enumerate(mems)],
+        lab["play"],
+        [W.IO],
+        facts,
+        objects=[range(lab["cnt"], lab["cnt"] + 2)],
+        dispatch=[table],
+        quiet=True,
+    )
+    assert side(got, lab["go"], lab["hd2"]).outcome == "open"
+    assert not any(lab["tlo"] <= loc < lab["thi"] + 3 for r in got.runs for loc, _, _ in r.changed)
+    dom = synthdomain.domain(mems, facts, [W.IO], lab["play"], dispatch=[table])
+    assert dom.kind(lab["tlo"]) == "fixed" and not dom.song[lab["tlo"] : lab["thi"] + 3].any()
+    assert synthdomain.domain(mems, facts, [W.IO], lab["play"]).kind(lab["tlo"]) == "song data"
+    marked = synthdomain._pointers([table], [(lab["ld"], [0x2000]), (lab["play"], [0x2001])])
+    assert marked[0x2000] and not marked[0x2001]
+
+
 def test_domain_varies_an_unstored_byte_of_a_stored_object_over_its_mates():
     """The counter byte play never stores is variable over the values the other holds, and
     the dispatch tables' targets are the domain's."""
@@ -953,9 +996,9 @@ hd2:    STA $C000
 """
 
 
-def test_a_patched_operand_stored_before_a_join_takes_its_entry_s_cube():
-    """The handler no table entry names closes by the entry the call reads set to its low
-    byte, which differs from every entry in more than one bit."""
+def test_a_handler_no_table_entry_names_stays_open():
+    """The handler no table entry names stays open: the table is a dispatch's, so no run sets
+    an entry to its low byte."""
     img, lab = W.assemble(PATCHED_JOIN, 0x1000)
     facts = planned.certify([bytes(img)], lab["play"], [W.IO])
     table = {
@@ -973,9 +1016,8 @@ def test_a_patched_operand_stored_before_a_join_takes_its_entry_s_cube():
         dispatch=[table],
         quiet=True,
     )
-    assert side(got, lab["go"], lab["hd2"]).outcome == "closed"
-    (run,) = [r for r in got.runs if r.side == (lab["go"], lab["hd2"])]
-    assert run.changed == ((lab["tab"], 0xFF, lab["hd2"] & 0xFF),)
+    assert side(got, lab["go"], lab["hd2"]).outcome == "open"
+    assert all(loc not in (lab["tab"], lab["tab"] + 1) for r in got.runs for loc, _, _ in r.changed)
 
 
 #: A handler a patched ``JMP`` reaches in one of two calls; its branch tests a byte both
@@ -1189,17 +1231,18 @@ thi:    .byte hi(hd0),hi(hd1)
 
 def selector(cell, varied=False):
     """``(got, labels)`` of :data:`SELECTOR` with ``hd1`` stepping ``cell``, its commands $80
-    and $81 a dispatch table; ``varied``, with no inline command, and a second state whose init
-    leaves the stream's notes 2 and ``gate`` 2, which makes those bytes init-only."""
-    src = SELECTOR.replace("CELL", cell)
-    img, lab = W.assemble(src.replace("BCS dec", "BCS hd0") if varied else src, 0x1000)
+    and $81 a dispatch table; ``varied``, two states whose inits disagree on every stream byte
+    and on ``gate``, which makes them init-only: one gives two $80 commands before the first
+    note, the other notes alone, and ``gate`` 2."""
+    img, lab = W.assemble(SELECTOR.replace("CELL", cell), 0x1000)
     tables = tuple(range(lab["tlo"], lab["tlo"] + 4))
     mems = [bytes(img)]
     if varied:
-        other = bytearray(img)
-        other[lab["stream"] + 1 : lab["stream"] + 5] = bytes((2, 2, 2, 2))
-        other[lab["gate"]] = 2
-        mems.append(bytes(other))
+        two, notes = bytearray(img), bytearray(img)
+        two[lab["stream"] + 1] = 0x80
+        notes[lab["stream"] : lab["stream"] + 5] = bytes((1, 2, 2, 2, 2))
+        notes[lab["gate"]] = 2
+        mems = [bytes(two), bytes(notes)]
     facts = planned.certify(mems, lab["play"], [W.IO])
     table = {
         "pc": lab["go"],
@@ -1222,8 +1265,8 @@ def selector(cell, varied=False):
 
 def test_two_commands_a_dispatch_table_selects_in_one_call_reach_the_arm(monkeypatch):
     """The handler that steps the note's operand is reached by its command; the arm, which
-    needs it stepped twice in one call, closes from that run with the selector byte before
-    set to the same command, and without the selector tier stays open."""
+    needs it stepped twice in one call, closes from a song call with its command and the note
+    after it set to that command, and without the selector tier stays open."""
     monkeypatch.setattr(synth, "TIERS", synth.TIERS - 1)
     got, lab = selector("op+1")
     assert side(got, lab["br"], lab["arm"]).outcome == "open"
@@ -1233,8 +1276,8 @@ def test_two_commands_a_dispatch_table_selects_in_one_call_reach_the_arm(monkeyp
     s = side(got, lab["br"], lab["arm"])
     assert s.outcome == "closed" and s.tried["selectors"] > 0
     (run,) = [r for r in got.runs if r.side == (lab["br"], lab["arm"])]
-    assert run.source[0] == "synthetic"
-    assert run.changed == ((lab["stream"], 0xFF, 0x81),)
+    assert run.source == "song0"
+    assert run.changed == ((lab["stream"], 0xFF, 0x81), (lab["stream"] + 1, 0xFF, 0x81))
     assert got.provenance("edges", (lab["br"], lab["arm"])) == "synthetic"
 
 
@@ -1280,27 +1323,29 @@ def test_an_indirect_selector_s_data_reads_are_not_its_pointer_s():
 
 
 def test_a_selector_may_set_a_byte_only_init_varies_to_any_command(monkeypatch):
-    """With the stream's notes init-only (1 or 2), the arm closes only where the selector sets
-    the note after the command to the command, a value no state holds; refused that, it
-    stays open."""
+    """With every stream byte init-only and the table stock, the song call's two commands set to
+    the handler's take the note's arm, its first command alone the note's other side; refused
+    values no state holds there, both stay open."""
     got, lab = selector("op+1", varied=True)
-    s = side(got, lab["br"], lab["arm"])
-    assert s.outcome == "closed"
-    (run,) = [r for r in got.runs if r.side == (lab["br"], lab["arm"])]
-    assert run.changed == ((lab["stream"] + 1, 0xFF, 0x81),) and run.kinds == ("init-only",)
+    one = ((lab["stream"], 0xFF, 0x81),)
+    two = one + ((lab["stream"] + 1, 0xFF, 0x81),)
+    for (branch, target), want in (
+        ((lab["skip"], lab["skip"] + 2), one),
+        ((lab["br"], lab["arm"]), two),
+    ):
+        assert side(got, branch, target).outcome == "closed"
+        (run,) = [r for r in got.runs if r.side == (branch, target)]
+        assert run.source == "song0" and run.changed == want
+        assert set(run.kinds) == {"init-only"}
+    assert side(got, lab["go"], lab["hd1"]).outcome == "closed"
     monkeypatch.setattr(synth._Search, "_admits", lambda self, a, v: self.ctx.dom.holds(a, v))
     got, lab = selector("op+1", varied=True)
-    assert side(got, lab["br"], lab["arm"]).outcome == "open"
+    assert side(got, lab["skip"], lab["skip"] + 2).outcome == "open" and not got.runs
 
 
 def test_an_init_only_byte_no_selector_reads_varies_over_the_states_values():
     """``gate`` is init-only (1 or 2) and read by no selector: no tier sets bit 2, so its arm
-    stays open, and no run sets an init-only byte to a value no state holds but the
-    selector's."""
+    stays open and no run changes it."""
     got, lab = selector("op+1", varied=True)
     assert side(got, lab["gt"], lab["gt"] + 2).outcome == "open"
-    assert all(loc != lab["gate"] for r in got.runs for loc, _, _ in r.changed)
-    others = [r for r in got.runs if r.side != (lab["br"], lab["arm"])]
-    assert others and all(
-        k != "init-only" or v in (1, 2) for r in others for (_, _, v), k in zip(r.changed, r.kinds)
-    )
+    assert got.runs and all(loc != lab["gate"] for r in got.runs for loc, _, _ in r.changed)
