@@ -179,11 +179,11 @@ def _stack(trace):
     return out
 
 
-def needs(per_segment):
+def needs(per_segment, sinks=None):
     """``(masks, entry)`` of per-segment learner results (a list of results per segment, in
-    call order): ``{cell: bits}`` of the memory some control transfer or address of a later
-    call depends on, and per segment ``{loc: bits}`` its runs' such entry bits, to a fixed
-    point; the bits a segment's end values need are those any later segment or call needs."""
+    call order): ``{cell: bits}`` of the memory some control transfer, address or ``sinks``
+    cell of a later call depends on, and per segment ``{loc: bits}`` its runs' such entry
+    bits, to a fixed point; a segment's end values need what any later one or call needs."""
     facts = []
     for results in per_segment:
         sites, deps = collections.Counter(), collections.defaultdict(list)
@@ -196,7 +196,7 @@ def needs(per_segment):
         facts.append((sites, deps))
     n = len(facts)
     entry = [collections.Counter() for _ in range(n)]
-    masks = collections.Counter()
+    masks = collections.Counter(sinks or {})
     grew = True
     while grew:
         grew = False

@@ -313,6 +313,49 @@ tog !byte 0
 #: :data:`TWINS` without the store: the difference reaches only an operand fetched.
 TWINS_FETCH = TWINS.replace("    beq next\n    sta $b406\n", "")
 
+#: Two voices stepping counters of periods 251 and 241 that nothing else reads.
+_APART = """    ldx #3
+loop cpx #3
+    bne v2
+    ldy p
+    iny
+    cpy #251
+    bne +
+    ldy #0
++   sty p
+    jmp next
+v2  cpx #2
+    bne v1
+    ldy q
+    iny
+    cpy #241
+    bne +
+    ldy #0
++   sty q
+    jmp next
+v1  cpx #1
+"""
+
+
+def _slow(src):
+    """Routine ``src`` of :data:`TWINS`'s shape beside :data:`_APART`, its counters 16 bits
+    wide and a branch on ``cnt``'s top bit: voice 1's state repeats only every 65,536 calls,
+    so voice 0 is closed over the counters' low bytes."""
+    wide = "    inc cnt\n    bne +\n    inc cnt+1\n+   inc twin\n    bne +\n    inc twin+1\n"
+    wide += "+   lda cnt+1\n    bpl +\n    nop\n+\n"
+    src = src.replace("    ldx #1\nloop cpx #1\n", _APART).replace(
+        "    inc cnt\n    inc twin\n", wide
+    )
+    return src.replace("cnt !byte 0\ntwin !byte 0\n", "cnt !byte 0, 0\ntwin !byte 0, 0\n") + (
+        "p !byte 0\nq !byte 0\n"
+    )
+
+
+#: :data:`TWINS` closed over its links (:func:`_slow`).
+TWINS_SLOW = _slow(TWINS)
+#: :data:`TWINS_FETCH` closed over its links (:func:`_slow`).
+TWINS_FETCH_SLOW = _slow(TWINS_FETCH)
+
 #: A two-voice counter whose state repeats within a few calls.
 SHORT = """
 play:   INC n
@@ -468,4 +511,22 @@ LATE_IO = """
 c   !byte 0
 f   !byte 0
 tab !byte 1, 2, 3, 4
+"""
+
+#: Beside :data:`_APART`, a voice that steps a 16-bit counter nothing branches on and plays
+#: its high byte as an operand it writes and then fetches: every value only by call 65,280.
+HIGH_OPERAND = _APART + """    bne next
+    inc ctr
+    bne +
+    inc ctr+1
++   lda ctr+1
+    sta imm+1
+imm lda #0
+    sta $b407
+next dex
+    bpl loop
+    rts
+ctr !byte 0, 0
+p !byte 0
+q !byte 0
 """

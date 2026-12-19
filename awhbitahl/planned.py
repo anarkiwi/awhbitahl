@@ -196,7 +196,7 @@ def model(seen, last=False):
         out.feed = tuple(sorted(comps.feed))
         out.need = (dict(out.masks),)
     else:
-        needs, entry = K.needs([[r] for r in learned])
+        needs, entry = K.needs([[r] for r in learned], _played_code(seen))
         out.masks = {c: b for c, b in needs.items() if c in written and not seen.excluded(c)}
         out.feed, out.need = tuple(sorted(out.masks)), tuple(entry)
     regs = {c: b for c, b in out.need[0].items() if c >= REG and c != _SP}
@@ -542,17 +542,16 @@ def _closed(seen, out, k):
         unit.core = tuple(x for x in unit.core if x != c["at"])
 
 
+def _walked(c):
+    """Whether the calls were followed through closure ``c``: walked from the state they
+    reached, it closed once."""
+    return bool(c["witnesses"] and c["start_reached"] and not c["refined"])
+
+
 def _followed(closed):
-    """Whether the calls were followed through every closure, each closed once, and meet no
-    class of run and no fetched value that only a situation no call reaches holds."""
-    return all(
-        c["witnesses"]
-        and c["start_reached"]
-        and not c["refined"]
-        and not c["only_classes"]
-        and not c["only_fetched"]
-        for c in closed
-    )
+    """Whether the calls were followed through every closure and meet no class of run and
+    no fetched value that only a situation no call reaches holds."""
+    return all(_walked(c) and not c["only_classes"] and not c["only_fetched"] for c in closed)
 
 
 def _exact(seen, out, closed, limit, base):
@@ -566,6 +565,13 @@ def _exact(seen, out, closed, limit, base):
     if _followed(closed):
         laps = [c["laps"] for c in closed]
         return F.exactness("congruence", out.calls, closure_laps=laps)
+    lone = [c for c in closed if _walked(c) and (c["only_classes"] or c["only_fetched"])]
+    if lone:
+        got = lone[0]
+        raise Unproven(
+            f"entry ${seen.pc:04X}: situations no call reaches hold {got['only_classes']} "
+            f"classes of run and {len(got['only_fetched'])} fetched values"
+        )
     held = _claimed(seen, out, None)
     while _claimed(seen, out, base) != held and seen.calls < limit:
         seen.run(min(2 * seen.calls, limit))
@@ -622,6 +628,16 @@ def _sizes(noted):
         "fetches": int(np.unpackbits(np.frombuffer(noted["fetched"][1], np.uint8)).sum()),
         "early": len(noted["early"]),
     }
+
+
+def _played_code(seen):
+    """``{addr: 0xFF}`` of the stored code bytes fetched other than only as an address:
+    each is needed whole, so the unit that writes or reads it is keyed on every bit of it."""
+    noted = _noted(seen)
+    _, kind = R._seen(noted)  # pylint: disable=protected-access
+    masks = _frame(seen, noted)[3]
+    cells = np.flatnonzero(masks[3] & masks[2]).tolist()
+    return {a: 0xFF for a in cells if kind.get(a, 0) != 1}
 
 
 def _moving(out, noted, masks):

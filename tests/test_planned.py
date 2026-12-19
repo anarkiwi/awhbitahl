@@ -25,10 +25,18 @@ def test_the_facts_are_what_playing_the_calls_shows(name):
     T.same_as_played(facts, ram, pc, T.CASES[name][2] or max(1 << 13, rec["calls"]))
 
 
+#: Per case, the cells the routes leave open that a stored code byte fetched other than as an
+#: address puts in the feed, each bound to the values the calls store there.
+KEYED = {"patches": {0x100C}}
+
+
 @pytest.mark.parametrize("name", sorted(T.CASES))
 def test_the_facts_are_those_the_routes_certify(name):
+    """The same facts, but cells the routes leave open where a fetched code byte is keyed."""
     facts, ram, pc = certified(name)
-    assert not F.diff(R.certify([ram], pc, X.VOLATILE), facts)
+    diff = F.diff(R.certify([ram], pc, X.VOLATILE), facts)
+    added = {a for a, _ in diff.pop("cell", {}).get("added", ())}
+    assert not diff and added == KEYED.get(name, set())
 
 
 @pytest.mark.parametrize("name", sorted(T.REFUSED) + ["late-io"])
