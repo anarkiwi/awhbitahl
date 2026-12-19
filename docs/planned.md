@@ -238,4 +238,9 @@ the same on every tune.
 - **A bound on the link values refinement.** `prove` closes a unit again while its free links
   gain strays. Without the decide rule for code bytes fetched as data, emomyst-orderlists loops:
   a unit whose free immediate-operand links gain strays every round is closed again without
-  end. The rule keeps such routines from closure; the loop itself has no bound.
+  end. The rule keeps such routines from closure; the loop itself has no bound. Reproduce with
+  `tools/planned_closes.py emomyst-orderlists.sid --no-moving`: unit 3's free links ($1202,
+  $15D6, $15DD, $1211, operand bytes of code another unit stores) gain about one stray value
+  per round, and each round's closure runs more situations than the last. The refinement
+  takes each stray as a new value to close over, where the link is an operand the other unit
+  counts through: the defect is the refinement's, not only its missing bound.
