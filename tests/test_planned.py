@@ -228,3 +228,15 @@ def test_a_state_hash_that_meets_a_different_state_is_rejected_and_observing_goe
     assert want.certificates[0]["cost"]["hints"]["rejected"] == 0
     for field in ("accesses", "edges", "slots", "bases", "cells", "fetches", "scratch"):
         assert getattr(got, field) == getattr(want, field), field
+
+
+def test_a_later_repeat_proves_the_facts_the_first_repeat_gives():
+    """SHORT's state first repeats at call 4, the repeat proven is at call 5: playing the
+    calls to either gives the facts certified."""
+    facts, ram, pc = certified("short")
+    rec = facts.certificates[0]
+    assert rec["calls"] == 5
+    for calls in (4, rec["calls"]):
+        played = R.certify([ram], pc, X.VOLATILE, calls=calls)
+        for field in FIELDS:
+            assert getattr(played, field) == getattr(facts, field), (calls, field)
