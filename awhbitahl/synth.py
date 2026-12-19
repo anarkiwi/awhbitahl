@@ -56,7 +56,7 @@ ASSUMED = R.ASSUMED + (
 )
 #: Per register location of the taint that a state may change, ``(register, bit of P)``.
 REGISTERS = TAINT_REGS
-TIERS = 3
+TIERS = 4
 #: The modes whose operand alone names the byte accessed, with their instructions' sizes.
 _DIRECT = {"zp": 2, "abs": 3}
 #: Per opcode, whether its operand names the address it accesses.
@@ -467,13 +467,23 @@ def _apply(mem, regs, changes):
     return bytes(mem), tuple(regs)
 
 
+def _chooses(image, q, nxt):
+    """Whether the chain's instruction at ``q``, followed in it by ``nxt``, chooses its way by
+    data: a branch, an indirect ``JMP``, or a ``JMP`` or ``JSR`` its operand does not send
+    to ``nxt`` (a patched transfer)."""
+    op = image[q]
+    if OPCODES[op][1] == "rel" or op == 0x6C:
+        return True
+    return op in (0x4C, 0x20) and nxt != image[(q + 1) & 0xFFFF] | image[(q + 2) & 0xFFFF] << 8
+
+
 def _reach_pcs(image, need):
-    """The instructions of the side's chain that access data after its last branch whose way
-    the side does not need: a call that makes one of their accesses reaches the branch, or
-    takes a branch of the chain the other way, which the side's cubes then take its way."""
+    """The instructions of the side's chain that access data after its last branch or
+    patched transfer whose way the side does not need: a call that makes one of their
+    accesses reaches the branch, or takes a way of the chain the side's cubes then take."""
     path, ways = list(need.path[:-1]), {c[0] for c in need.conditions}
     for k in range(len(path) - 1, -1, -1):
-        if OPCODES[image[path[k]]][1] == "rel" and path[k] not in ways:
+        if _chooses(image, path[k], need.path[k + 1]) and path[k] not in ways:
             path = path[k + 1 :]
             break
     return {q for q in path if OPCODES[image[q]][1] not in NO_DATA}
@@ -512,7 +522,8 @@ class _Search:
         """Tier ``k`` of the changes to try from a situation, fewest bits first: 0, the side's
         value roots set to their covers (:meth:`_solved`) and a load root's index and entry
         together (:meth:`_indexed`); 1, each location ``taint()`` gives with its tainted bits
-        flipped one at a time and together; 2, a relation's other roots over their values."""
+        flipped one at a time and together; 2, a relation's other roots over their values; 3,
+        each tainted location with a cube's bits where its tainted bits hold the cube's mask."""
         if k == 0:
             return self._solved(mem, regs, log) + self._indexed(mem, regs, log)
         if k == 1:
@@ -520,7 +531,24 @@ class _Search:
             if not bits:
                 self.tried["untainted"] += 1
             return [c for loc, b in sorted(bits.items()) for c in self._flips(loc, mem, regs, b)]
-        return self._related(mem, regs, log)
+        if k == 2:
+            return self._related(mem, regs, log)
+        return self._passed_cubes(mem, regs, taint().get(self.side[0], {}))
+
+    def _passed_cubes(self, mem, regs, bits):
+        """Each tainted location set to each cube of a single value root whose mask its
+        tainted bits hold: a value the call passes to the root unchanged, such as a table
+        entry it stores to a patched operand."""
+        if self.need.relation is not None:
+            return []
+        cubes = self.need.cubes or ()
+        return [
+            c
+            for loc, b in sorted(bits.items())
+            for m, v in cubes
+            if m and b & m == m
+            for c in self._set(loc, mem, regs, m, v)
+        ]
 
     def _locs(self, log):
         """The value roots' entry locations in this situation (:meth:`_entry`)."""
@@ -1194,7 +1222,7 @@ def synth(
         )
         rounds += more
         stores = accesses_of(_facts(pc, runs, synthetic), True).values()
-        song = frozenset(a for addrs in stores for a in addrs if dom.song[a]) - played
+        song = frozenset(a for addrs in stores for a in addrs if _varied_unstored(dom, a)) - played
         if not song:
             break
         played |= song
@@ -1207,6 +1235,12 @@ def synth(
         {k: round(v, 3) for k, v in clock.total.items()},
         tuple((lo, hi) for lo, hi in volatile),
     )
+
+
+def _varied_unstored(dom, a):
+    """Whether byte ``a``, which an accepted run stores, is one no certified call stores that
+    the domain varies: song data, or a byte of an object play stores into."""
+    return bool(dom.song[a]) or (a in dom.held and not dom.written[a])
 
 
 def _rounds(ctx, facts, mems, sources, clock, quiet):  # pylint: disable=too-many-locals

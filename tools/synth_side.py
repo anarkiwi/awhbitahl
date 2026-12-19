@@ -1,0 +1,124 @@
+"""Trace synth's search of chosen frontier sides of a saved song set (docs/synth.md).
+
+python tools/synth_side.py SAVED.pkl [BRANCH[:TARGET]...] [--most N] [--out SYNTH.pkl]: per
+side its need per round, each candidate with its refusal and the ways its call took at the
+branch, its outcome; ``--out`` pickles the ``Synthesized`` for ``tools/facts_where.py``.
+"""
+
+import argparse
+import pathlib
+import pickle
+import sys
+
+import numpy as np
+from synth_report import load
+
+from awhbitahl import synth
+from awhbitahl.native import REG
+
+
+def parse_side(text):
+    """``(branch, target)`` of ``BRANCH:TARGET``, target None where not given."""
+    parts = [int(p.replace("$", "0x"), 0) for p in text.split(":")]
+    return parts[0], parts[1] if len(parts) > 1 else None
+
+
+def loc_name(loc):
+    """A change location as ``$XXXX`` or its register."""
+    return f"${loc:04X}" if loc < REG else synth.REGISTERS.get(loc, (str(loc), None))[0]
+
+
+def changes_text(changes):
+    """Changes ``((loc, mask, value), ...)`` for reading."""
+    return " ".join(f"{loc_name(loc)}&{m:02X}={v:02X}" for loc, m, v in changes) or "-"
+
+
+def need_text(need):
+    """The parts of a ``frontier.need`` that decide the candidates, for reading."""
+    roots = ", ".join(
+        f"{r.kind}@{hex(r.at) if isinstance(r.at, int) else r.at}"
+        f" pc={hex(r.pc) if isinstance(r.pc, int) else r.pc} {'/'.join(sorted(r.uses))}"
+        for r in need.roots
+    )
+    path = " ".join(f"${q:04X}" for q in need.path)
+    cubes = " ".join(f"{m:02X}:{b:02X}" for m, b in need.cubes or ())
+    rel = None if need.relation is None else len(need.relation)
+    return (
+        f"  path {path}\n  roots {roots}\n  mask {need.mask} cubes {cubes or '-'}"
+        f" relation {rel} conditions {need.conditions}"
+    )
+
+
+class Tracer:
+    """Wraps synth's need and attempt to print what the named sides try."""
+
+    def __init__(self, wanted, most):
+        self.wanted, self.most, self.count = wanted, most, {}
+
+    def named(self, side):
+        """Whether ``side`` is traced."""
+        return any(b == side[0] and t in (None, side[1]) for b, t in self.wanted)
+
+    def install(self):
+        """Patch synth's search so every traced side's need and candidates print."""
+        need, attempt = synth.FR.need, synth._Search.attempt  # pylint: disable=protected-access
+        tracer = self
+
+        def traced_need(image, executed, edges, f, **kw):
+            got = need(image, executed, edges, f, **kw)
+            if tracer.named((f.branch, f.target)):
+                print(f"${f.branch:04X}->${f.target:04X} need:\n{need_text(got)}", flush=True)
+            return got
+
+        def traced_attempt(search, mem, regs, changes, clock):
+            got = attempt(search, mem, regs, changes, clock)
+            if tracer.named(search.side):
+                n = tracer.count.get(search.side, 0)
+                tracer.count[search.side] = n + 1
+                if n < tracer.most:
+                    tracer.show(search, mem, regs, changes, got)
+            return got
+
+        synth.FR.need = traced_need
+        synth._Search.attempt = traced_attempt  # pylint: disable=protected-access
+
+    @staticmethod
+    def show(search, mem, regs, changes, got):
+        """One candidate's line: its changes, outcome and the ways taken at the branch."""
+        mem2, regs2 = synth._apply(mem, regs, changes)  # pylint: disable=protected-access
+        pcs, _, _ = synth._run(mem2, regs2, search.ctx.pc)  # pylint: disable=protected-access
+        hit = np.flatnonzero(pcs[:-1] == search.side[0])
+        ways = sorted({f"${int(t):04X}" for t in pcs[hit + 1]})
+        print(
+            f"  regs {regs} {changes_text(changes)}: "
+            f"{'accepted' if got else 'refused'} (refusals so far {dict(search.refused)});"
+            f" ways at branch {' '.join(ways) or 'not executed'}",
+            flush=True,
+        )
+
+
+def main(argv=None):
+    """Run synth on the saved song set tracing the named sides; the exit status."""
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("saved")
+    p.add_argument("sides", nargs="*", type=parse_side)
+    p.add_argument("--most", type=int, default=40, help="candidates shown per side")
+    p.add_argument("--out", type=pathlib.Path, help="pickle the synth result here")
+    args = p.parse_args(argv)
+    states, play, volatile, facts, bounds = load(args.saved)
+    tracer = Tracer(args.sides, args.most)
+    tracer.install()
+    got = synth.synth(states, play, volatile, facts, quiet=True, **bounds)
+    if args.out:
+        args.out.write_bytes(pickle.dumps(got))
+    for s in got.sides:
+        if tracer.named((s.branch, s.target)):
+            print(f"${s.branch:04X}->${s.target:04X} {s.outcome}: {s.why}")
+    for k, run in enumerate(got.runs):
+        if tracer.named(run.side):
+            print(f"run {k} {run.side} from {run.source}#{run.call} {changes_text(run.changed)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
