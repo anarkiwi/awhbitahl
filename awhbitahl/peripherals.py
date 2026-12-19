@@ -1,17 +1,40 @@
 """What a free run's machine holds from its start (docs/trace.md, *Free-running*): the input
-events scheduled for it and the disk drives on its serial bus, which every clone keeps, and the
-trace of each drive's CPU."""
+events scheduled for it and the disk drives on its serial bus, which every clone keeps, the
+trace of each drive's CPU and each drive's RAM and registers at a point of the run."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import NamedTuple
+
+import numpy as np
+from vagrant_moses import memmap as mm
 from vagrant_moses import smc
 
 from .trace import Facts
 
-__all__ = ["MODELS", "attach", "drive_facts", "lift", "prepare", "schedule", "trace_drives"]
+__all__ = [
+    "MODELS",
+    "NO_DRIVES",
+    "RAM",
+    "DriveState",
+    "RunState",
+    "attach",
+    "drive_facts",
+    "drive_states",
+    "lift",
+    "prepare",
+    "schedule",
+    "snapshot",
+    "trace_drives",
+    "u8",
+]
 
 #: The drive models vagrant-moses runs on the serial bus.
 MODELS = ("1541", "1571", "1581")
+#: Each model's RAM in bytes, from the drive's address 0 (vagrant-moses ``docs/drives.md``).
+RAM = {"1541": 0x800, "1571": 0x800, "1581": 0x2000}
+_REGS = ("pc", "a", "x", "y", "sp", "p", "port_dir", "port_data")
 _NMI = smc.SOURCES.index("nmi") if "nmi" in smc.SOURCES else 0
 
 
@@ -81,3 +104,128 @@ def drive_facts(tracers):
         out[unit].heights, out[unit].banks = {}, {}
         tr.disarm()
     return out
+
+
+class DriveState(NamedTuple):
+    """A drive at a point of a run: its RAM (:data:`RAM` bytes from address 0, a ``uint8``
+    array) and its CPU's registers."""
+
+    ram: np.ndarray
+    pc: int
+    a: int
+    x: int
+    y: int
+    sp: int
+    p: int
+
+
+def drive_states(m, drives):
+    """``{unit: DriveState}`` of each of ``drives`` (as :func:`attach` takes them) on ``m`` now,
+    read through ``Machine.drive_read`` and ``Machine.drive_cpu``; none: :data:`NO_DRIVES`."""
+    out = {}
+    for d in drives:
+        unit, model = int(d[0]), str(d[1])
+        regs = (int(v) for v in m.drive_cpu(unit)[:6])
+        out[unit] = DriveState(u8(m.drive_read(unit, 0, RAM[model])), *regs)
+    return out or NO_DRIVES
+
+
+def last_writes(hits, lo, last, stride):
+    """The last value written to each of the ``stride`` registers at ``[lo, last]``, mirrored
+    every ``stride`` bytes, by the I/O accesses ``hits``, ``(pc, addr, write, cycle, value)`` in
+    order (none: 0), as a ``uint8`` array."""
+    h = np.array(hits, np.int64).reshape(-1, 5)[::-1]
+    h = h[(h[:, 2] != 0) & (h[:, 1] >= lo) & (h[:, 1] <= last)]
+    reg = (h[:, 1] - lo) % stride
+    _, first = np.unique(reg, return_index=True)
+    out = np.zeros(stride, np.uint8)
+    out[reg[first]] = h[first, 4]
+    return out
+
+
+class _Empty(Mapping):
+    """An empty mapping that refuses changes, shared as the default :attr:`RunState.drives`."""
+
+    def __getitem__(self, key):
+        raise KeyError(key)
+
+    def __iter__(self):
+        return iter(())
+
+    def __len__(self):
+        return 0
+
+    def __repr__(self):
+        return "{}"
+
+
+#: The drives of a run without any.
+NO_DRIVES = _Empty()
+
+
+class RunState(NamedTuple):
+    """The machine at a point of a run, ``cycle`` cycles from its start, before the instruction
+    at ``pc`` (with ``jammed``, the ``JAM`` the CPU stopped at): the CPU registers, the CPU
+    port's direction and data (``$00``/``$01``), the 64 KiB RAM, the colour RAM's nybbles,
+    the VIC-II's and CIAs' registers as the machine holds them and the last value the run
+    wrote to each SID register (none: 0), all ``uint8`` arrays; the raster ``line`` and
+    ``line_cycle`` of the VIC-II's beam then (``vagrant_moses`` ``machine.beam``); and each
+    attached drive's :class:`DriveState`, ``{unit: DriveState}`` (none: ``{}``)."""
+
+    cycle: int
+    pc: int
+    a: int
+    x: int
+    y: int
+    sp: int
+    p: int
+    port_dir: int
+    port_data: int
+    jammed: bool
+    ram: np.ndarray
+    colour: np.ndarray
+    vic: np.ndarray
+    sid: np.ndarray
+    cia1: np.ndarray
+    cia2: np.ndarray
+    line: int = -1
+    line_cycle: int = -1
+    drives: Mapping = NO_DRIVES
+
+    def regs(self):
+        """The registers as :func:`resume` takes them."""
+        return {k: getattr(self, k) for k in _REGS}
+
+
+def u8(buf):
+    """A copy of the machine's ``buf`` (RAM, colour RAM or a chip's registers)."""
+    return np.frombuffer(buf, np.uint8).copy()
+
+
+def snapshot(m, t0=0, sid=None, drives=()):
+    """The :class:`RunState` of the machine ``m`` now, its cycle counted from ``t0``, with the
+    SID registers ``sid`` (default all 0) and the state of ``drives``, the drives attached to
+    ``m`` as :func:`attach` takes them."""
+    r = m.mpu
+    _, line, line_cycle = m.beam(m.cycle)
+    return RunState(
+        cycle=m.cycle - t0,
+        pc=r.pc,
+        a=r.a,
+        x=r.x,
+        y=r.y,
+        sp=r.sp,
+        p=r.p,
+        port_dir=m.port_dir,
+        port_data=m.port_data,
+        jammed=bool(m.jammed),
+        ram=u8(m.ram),
+        colour=u8(m.colour) & 0x0F,
+        vic=u8(m.vic.regs),
+        sid=np.zeros(mm.SID_STRIDE, np.uint8) if sid is None else np.array(sid, np.uint8),
+        cia1=u8(m.cia1.regs),
+        cia2=u8(m.cia2.regs),
+        line=int(line),
+        line_cycle=int(line_cycle),
+        drives=drive_states(m, drives),
+    )

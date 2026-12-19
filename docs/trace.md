@@ -185,8 +185,8 @@ the machine's serial bus with vagrant-moses' `Machine.attach_drive` (vagrant-mos
 come from `vagrant_moses.roms.drive_rom`. A drive runs as from the machine's cycle 0, so it has
 booted by the time the run starts. `clone()` copies the bus with its drives, their disks and the
 lines, so the passes of `states`, `stages` and `who_writes` and each stage's fork see the same
-drives in the same state at the same cycles, mid-transfer included. A `RunState` holds the
-C64 alone, not the drives. An entry that is not `(unit, model, disk)`, an unknown model, a
+drives in the same state at the same cycles, mid-transfer included. A `RunState` holds each
+drive's RAM and registers too ([Drive state](#drive-state)). An entry that is not `(unit, model, disk)`, an unknown model, a
 unit outside 8 to 11 or attached twice, or a disk of the wrong kind is a `ValueError`. Without
 a drive on a unit, the KERNAL's serial routines find no device there (`ST` `$80`).
 
@@ -219,6 +219,41 @@ its DOS start-up is traced too. Its facts are lifted as the C64's are (`peripher
 - A drive's own `drives` and `copies` are empty.
 
 `states`, `who_writes` and the candidate pass of `stages` do not trace the drives.
+
+#### Drive state
+
+```python
+f, end = freerun.run(image, entry, frames, segments, drives=[(8, "1541", disk)], end=True)
+end.drives[8].ram[0x0500:0x0506]                   # drive code uploaded with M-W
+end.drives[8].pc, end.drives[8].sp                 # the drive CPU's registers
+```
+
+`RunState.drives` is `{unit: DriveState}`, one per attached drive: `ram`, a `uint8` array of the
+drive's RAM from its address 0 (`peripherals.RAM`: 2 KiB for a 1541 or 1571, 8 KiB for a
+1581), read with vagrant-moses' `Machine.drive_read`, and the CPU's `pc a x y sp p` from
+`Machine.drive_cpu`. Without drives it is `{}` (`peripherals.NO_DRIVES`, which refuses changes).
+`states`, each `Stage.state` of `stages` and an end state carry it. `Facts.drives[u].writes`
+holds every value a drive address took, the DOS RAM test's included, so the bytes there at a
+point of the run come from the drive state, not the facts.
+
+`snapshot(machine, t0, sid, drives)` reads the `drives` given (as `run` takes them): the machine
+does not say which model a unit is, and the model sets the RAM's size. `peripherals.DriveState`,
+`peripherals.drive_states(machine, drives)` and `peripherals.snapshot` live with the drives;
+`freerun.RunState` and `freerun.snapshot` are the same objects.
+
+### End state
+
+`run`, `resume` and `play` take `end`: with `end=True` they give `(facts, state)`, the `Facts`
+as without it and the `RunState` where the observing pass stopped, `cycle` counted from its
+start, its drives, and its `sid` from the CPU's SID writes over the pass. `play` gives
+`(facts, {song: state})`, one per song's machine. `observe` takes `end` as the drives attached
+to its machine (`()` for none) and gives the same pair. The default `end=False` returns `Facts`
+alone, so callers that do not ask are unchanged.
+
+The state stays out of `Facts`: facts are what a run shows, merged across runs, songs and stages
+by `union` and kept by `to_dict`; a machine's state is one point of one run, and two runs' states
+do not merge. It is the observing pass's own last state, taken with no further pass;
+`states(..., at=["end"])` repeats the run in passes of its own.
 
 #### Copies
 
@@ -271,7 +306,8 @@ and `$01`), and `uint8` arrays of the 64 KiB `ram`, the `colour` RAM's nybbles a
 the last value the run wrote to each of its 32 registers (0 for none). With `jammed`, the CPU
 stopped at a `JAM` at `pc`. `line` and `line_cycle` are the VIC-II beam's raster line and
 line cycle there (`machine.beam`), so a stage's cut has its beam as `stage.state.line`.
-`regs()` gives what `resume` takes. `snapshot(machine)` gives the state of any machine.
+`regs()` gives what `resume` takes. `snapshot(machine)` gives the state of any machine, and
+`drives` its drives' ([Drive state](#drive-state)).
 
 A `Cut` (or the text `freerun.cut` parses) names where `states` takes one. A cut the run never
 reaches gives None.
