@@ -231,12 +231,27 @@ the same on every tune.
 
 - **Incremental model.** The model is computed afresh over whole columns at every doubling of
   the calls; incremental periods would make each model cost the new calls alone.
-- **A cheaper new-class path.** A run of a new class is run twice, the second time fully
-  noted. On a routine where nearly every call is a new class (automatas, whose sequencer reads
-  a new address of song data each call) the observation runs about 35,000 calls/s against
-  68,000 for plain play. Tiering the recording (full emission while facts are new, columns and
-  stores only once they stop changing) is the other half of it; the class hash cannot be
-  dropped, as it is what detects something new.
+- **A cheaper new-class path (closed without a redesign).** A run of a new class is run
+  twice, the second time fully noted. On a routine where nearly every call is a new class
+  (automatas, whose sequencer reads a new address of song data each call) the observation
+  runs about 39,000 calls/s, against 64,000 for the orbit (which logs accesses and digests
+  RAM every call), 115,000 for a run with a full access log (`run_to_rts_accesses`) and
+  373,000 for plain play (`run_to_rts`). Measured on Automatas song 0, 200,000 calls, two runs
+  agreeing to within 3%.
+
+  Of the observation's time, the fresh runs of new classes take 66% (139,237 of 799,808
+  segment runs): the noted re-run 24%, `Placed::add` 4%, and the bookkeeping after it (class,
+  feed, access and edge firsts, sorts, `wrote` and column tracking) 38%. First runs take 19%,
+  the state hash 5% and the rest (columns, firsts, shapes) 10%: about 24 µs per new class
+  against 1.3 µs per first segment run. The logged run bounds a logged observation at about
+  three times today's rate; feeding the new class's noting from the plain run's log saves the
+  re-run only, and the bookkeeping would need a redesign of the observation's core. With
+  every tune within its time bar that is not taken; reopen it from these numbers if a tune
+  with many classes becomes slow.
+
+  `python tools/observe_cost.py SID [--calls N] [--song K] [--only MODES]` prints calls/s per
+  mode; `--spy PY_SPY --profile OUT` profiles the observation natively, and `--share
+  --profile OUT` reads a profile into its parts.
 - **A bound on the link values refinement.** `prove` closes a unit again while its free links
   gain strays. Without the decide rule for code bytes fetched as data, emomyst-orderlists loops:
   a unit whose free immediate-operand links gain strays every round is closed again without

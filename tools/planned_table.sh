@@ -1,10 +1,15 @@
 #!/bin/sh
-# usage: tools/planned_table.sh OUT_DIR  -- every curated tune and variant by tools/planned_facts.py
-# against the references of out/ref, one JSON line each in OUT_DIR/table.jsonl; $GI is the
-# gravity-inversion checkout, $CLOSURE its directory of curated tunes and variants
+# usage: GI=/path/to/gravity-inversion tools/planned_table.sh OUT_DIR  -- every curated tune and
+# variant by tools/planned_facts.py against the references of out/ref, one JSON line each in
+# OUT_DIR/table.jsonl; $GI (required, no default) is the gravity-inversion checkout, $CLOSURE
+# its directory of curated tunes and variants
 set -e
+if [ -z "$GI" ] || [ -z "$1" ]; then
+  echo "usage: GI=/path/to/gravity-inversion $0 OUT_DIR  (GI, the gravity-inversion checkout, must be set)" >&2
+  exit 2
+fi
 W=$(cd "$(dirname "$0")/.." && pwd)
-G=${GI:?set GI to the gravity-inversion checkout}
+G=$GI
 CL=${CLOSURE:-$G/out/closure}
 mkdir -p "$1"
 "$W/tools/stack.sh" python tools/planned_facts.py --ref out/ref \
