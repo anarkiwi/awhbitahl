@@ -39,8 +39,9 @@ class Facts:
     ``collect(..., ea=True)`` the effective-address evidence ``ea`` (:meth:`EA.records`); from
     a free-running machine (:mod:`awhbitahl.freerun`) the opcodes ``fetches`` per start, data
     ``accesses`` per ``(pc, store)``, the interrupt ``entries`` ``{pc: kind}``, the
-    ``entry_beams`` ``[line, line cycle]`` each handler was entered at and the ``io_beams``
-    each I/O access ``(pc, addr, "read" | "write")`` was made at."""
+    ``entry_beams`` ``[line, line cycle]`` each handler was entered at, the ``io_beams``
+    each I/O access ``(pc, addr, "read" | "write")`` was made at and the ``drives``
+    ``{unit: Facts}`` of each attached drive's CPU, in its own address space."""
 
     starts: list = field(default_factory=list)
     edges: list = field(default_factory=list)
@@ -56,10 +57,11 @@ class Facts:
     entries: dict = field(default_factory=dict)
     entry_beams: dict = field(default_factory=dict)
     io_beams: dict = field(default_factory=dict)
+    drives: dict = field(default_factory=dict)
 
     def union(self, other):
-        """The facts of both runs: every set field merged, ``page1`` ranges widened. ``ea`` is
-        not merged: it is kept only where one side has none."""
+        """The facts of both runs: every set field merged, ``page1`` ranges widened, ``drives``
+        joined per unit. ``ea`` is not merged: it is kept only where one side has none."""
         out = Facts(starts=sorted(set(self.starts) | set(other.starts)))
         out.edges = sorted(set(map(tuple, self.edges)) | set(map(tuple, other.edges)))
         for name in ("writes", "heights", "entry_sp", "banks", "fetches", "accesses"):
@@ -82,6 +84,9 @@ class Facts:
             out.page1[pc] = [min(old[0], lo), max(old[1], hi)]
         out.entries = {**self.entries, **other.entries}
         out.ea = self.ea or other.ea
+        out.drives = dict(self.drives)
+        for u, f in other.drives.items():
+            out.drives[u] = out.drives[u].union(f) if u in out.drives else f
         return out
 
     def to_dict(self):
@@ -111,6 +116,8 @@ class Facts:
             d["io_beams"] = [
                 [int(p), int(a), k, sorted(map(list, v))] for (p, a, k), v in self.io_beams.items()
             ]
+        if self.drives:
+            d["drives"] = {int(u): f.to_dict() for u, f in self.drives.items()}
         return d
 
     @classmethod
@@ -144,6 +151,7 @@ class Facts:
                 (int(p), int(a), str(k)): sorted([int(x), int(y)] for x, y in v)
                 for p, a, k, v in d.get("io_beams", [])
             },
+            drives={int(u): cls.from_dict(f) for u, f in d.get("drives", {}).items()},
         )
 
     def dumps(self):
