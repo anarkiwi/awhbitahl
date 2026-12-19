@@ -133,6 +133,12 @@ def _rows(cols, cells, start, masks):
     return np.ascontiguousarray(rows & np.array([masks.get(c, 0xFF) for c in cells], np.uint8))
 
 
+def _column(cols, cell, start, masks):
+    """The column of ``cell`` in ``cols`` from call ``start``, masked."""
+    first, col = cols[cell]
+    return col[start - first :] & masks.get(cell, 0xFF)
+
+
 def _repeat(rows):
     """``(mu, lam)`` of the first row of ``rows`` equal to an earlier one, None where none
     is or the rows from ``mu`` on do not all repeat ``lam`` later."""
@@ -310,7 +316,7 @@ def _unit(
     if unit.orbit is not None:
         unit.kind = "run"
         return unit
-    each = {c: _period(_rows(cols, [c], start, out.masks)[:, 0]) for c in state}
+    each = {c: _period(_column(cols, c, start, out.masks)) for c in state}
     unit.core = tuple(sorted(c for c, p in each.items() if p is not None))
     unit.lam = math.lcm(*(each[c] for c in unit.core))
     if 2 * unit.lam > seen.calls - start:
