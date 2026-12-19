@@ -242,12 +242,5 @@ Synthetic facts join the song facts by `synth.join`, not `union` ([synth.md](syn
 
 ## Unused modules
 
-The routes before the planned pipeline ship in 0.8.0 unused by any certify or synth route, and
-are removed in 0.8.1 ([removed-0.8.md](removed-0.8.md)): `awhbitahl.certificate`, `segments`
-(`segments.cut` included), `memo`, `kept`, `inputs`, `orbit`, `counters`, `taints`, the
-composition parts of `compose` and `components`, and the native modules `census`, `flow`,
-`kept`, `memo`, `orbit`, `segments`, `inputs` and `period` of `crates/awhbitahl-core`. The old
-facts stages (`facts.certificate`, `closure`, `flowed`, `census`, `cell_values`, `slot_values`,
-`data_values`, `scratch` and their passes) serve those routes alone. Their tests and
-[coverage.md](coverage.md), [memo.md](memo.md) and [segmentation.md](segmentation.md) describe
-them as they were.
+The routes before the planned pipeline, unused by any certify or synth route in 0.8.0, are
+removed in 0.8.1 ([removed-0.8.md](removed-0.8.md)).

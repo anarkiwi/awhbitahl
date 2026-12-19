@@ -44,7 +44,7 @@ first = runfacts.certify(mems, play, volatile, calls=4096)   # the first 4,096 c
 | `awhbitahl.coverage.obligations`, `awhbitahl.explain` | self-modifying-code and interrupt obligations over cloudchaymber's static analysis, one-way branches explained |
 
 Machines with device models answer the reads of `MPU.orbit` and `provenance` as `machine=`
-([docs/devices.md](docs/devices.md)). Unused modules removed in 0.8.1:
+([docs/devices.md](docs/devices.md)). Names removed in 0.8.0 and 0.8.1:
 [docs/removed-0.8.md](docs/removed-0.8.md).
 
 ## Command line

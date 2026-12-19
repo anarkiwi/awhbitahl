@@ -180,6 +180,8 @@ Calls before the closure's start are covered by L.
 
 ## What the earlier routes became
 
+The earlier routes are removed in 0.8.1 ([removed-0.8.md](removed-0.8.md)).
+
 | earlier | here |
 |---|---|
 | route order in `certificate._joint` | the decision table |
