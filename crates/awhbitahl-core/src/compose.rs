@@ -1483,7 +1483,8 @@ pub const FOLD_FIRST: u64 = 1 << 16;
 /// Of `choices` (sets of upstream units to fold into unit `u`'s state, the rest keyed on
 /// their links' values), the first to close when all are closed a state at a time together,
 /// with its closure, what its runs touched and the situations every choice ran: folding a
-/// unit is exact where it costs no more than its links' values. The last choice, the exact
+/// unit is exact where it costs no more than its links' values. A choice is not stepped
+/// before the situations its fold's phases cost could make it the first to close. The last choice, the exact
 /// orbit, is taken where it closes within [`FOLD_FIRST`] situations, and not waited for where
 /// its fold alone has as many phases.
 fn race<'a, 'd>(
@@ -1503,11 +1504,13 @@ fn race<'a, 'd>(
         })
         .collect();
     let all = choices.len() - 1;
-    // Every phase of its fold is a state of its own, each run once: the exact orbit runs at
-    // least that many situations.
-    let floor = live[all]
-        .as_ref()
-        .map_or(0, |(c, _)| c.tab.fold.0 + c.tab.fold.1);
+    // Every phase of a choice's fold is a state of its own, each run once: it runs at least
+    // that many situations before it closes.
+    let floors: Vec<u64> = live
+        .iter()
+        .map(|s| s.as_ref().map_or(0, |(c, _)| c.tab.fold.0 + c.tab.fold.1))
+        .collect();
+    let floor = floors[all];
     let mut won: Option<(usize, Closing, Runner)> = None;
     let mut last = None;
     let mut lost = 0;
@@ -1516,13 +1519,14 @@ fn race<'a, 'd>(
     };
     loop {
         let mut any = false;
-        // The choice that has run the fewest situations steps next; once another has closed,
-        // only the last, until it passes FOLD_FIRST.
+        // The choice the fewest situations, at least its floor, may close next steps next, so
+        // the first to close is the cheapest; once another has closed, only the last, until
+        // it passes FOLD_FIRST.
         let next = live
             .iter()
             .enumerate()
             .filter(|&(k, _)| won.is_none() || k == all)
-            .filter_map(|(k, slot)| slot.as_ref().map(|(c, _)| (c.f.runs, k)))
+            .filter_map(|(k, slot)| slot.as_ref().map(|(c, _)| (c.f.runs.max(floors[k]), k)))
             .min();
         let next = next.filter(|&(runs, _)| won.is_none() || runs < FOLD_FIRST);
         if next.is_none() {
