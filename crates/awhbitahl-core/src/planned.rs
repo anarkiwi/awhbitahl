@@ -110,6 +110,50 @@ impl Bus for Fast<'_> {
     }
 }
 
+/// A RAM image that classes a run by its instructions and its accesses of `written`, and
+/// logs each byte written to put it back.
+struct Keyed<'a> {
+    ram: &'a mut Ram,
+    written: &'a AddrSet,
+    log: Vec<(u16, u8)>,
+    class: Fx,
+    at: u16,
+}
+
+impl Bus for Keyed<'_> {
+    #[inline(always)]
+    fn read(&mut self, addr: u16) -> u8 {
+        self.ram.0[addr as usize]
+    }
+
+    #[inline(always)]
+    fn write(&mut self, addr: u16, v: u8) {
+        self.log.push((addr, self.ram.0[addr as usize]));
+        self.ram.0[addr as usize] = v;
+    }
+
+    #[inline(always)]
+    fn load(&mut self, addr: u16) -> u8 {
+        if self.written.contains(addr) {
+            self.class.add(access_key(self.at, false, addr));
+        }
+        self.ram.0[addr as usize]
+    }
+
+    #[inline(always)]
+    fn store(&mut self, addr: u16, v: u8) {
+        self.class.add(access_key(self.at, true, addr));
+        self.write(addr, v)
+    }
+
+    #[inline(always)]
+    fn sync(&mut self, cpu: &Cpu) {
+        self.at = cpu.pc;
+        let op = self.ram.0[cpu.pc as usize];
+        self.class.add((cpu.pc as u64) << 8 | op as u64);
+    }
+}
+
 /// [`run_segment`] with nothing watched.
 fn run_fast<B: Bus>(cpu: &mut Cpu, bus: &mut B, cuts: &AddrSet, base: u8, end: u64) -> Exit {
     let mut first = true;
@@ -583,50 +627,91 @@ impl Observation {
     }
 
     /// Per segment, a bit-tracking learner of `control` over one run of each class, each
-    /// twice; `hold` takes each run's registers as constants.
-    pub fn learn(&self, control: &[(u16, Vec<u16>)], hold: bool) -> Vec<Learned> {
+    /// `rounds` times; `hold` takes each run's registers as constants. Of the classes that
+    /// run the same instructions and access the same written memory, one is learned.
+    pub fn learn(&self, control: &[(u16, Vec<u16>)], hold: bool, rounds: usize) -> Vec<Learned> {
         let mut written = AddrSet::default();
         for &(loc, _) in &self.written_at {
             written.insert(loc as u16);
         }
-        let mut learns: Vec<Learn> = (0..self.segs.len())
-            .map(|_| Learn::new(control, written.clone(), false).with_bits())
-            .collect();
-        let mut ram = Ram(self.image.clone());
-        let mut w = Watcher::new();
         let base = self.classes.first().map_or(0, |c| c.regs[3]);
-        let segs = learns.len();
-        for _ in 0..2 {
-            for c in self.classes.iter().filter(|c| (c.seg as usize) < segs) {
-                let mut undo: Vec<(u16, u8)> = Vec::new();
-                for &(a, v) in &c.feed {
-                    undo.push((a, ram.0[a as usize]));
-                    ram.0[a as usize] = v;
-                }
-                let mut cpu = self.cpu.clone();
-                set_regs(&mut cpu, START_REGS, c.regs);
-                cpu.pc = c.pc;
-                cpu.cycles = 0;
-                w.start();
-                if c.seg == 0 {
-                    enter(&mut cpu, &mut ram, &mut w, self.pc, self.acc);
-                }
-                let l = &mut learns[c.seg as usize];
-                if hold {
-                    l.hold_registers();
-                }
-                let mut ob = Observed {
-                    inner: &mut ram,
-                    eng: l,
-                };
-                run_segment(&mut cpu, &mut ob, &mut w, &self.cuts, base, self.max_cycles);
-                learns[c.seg as usize].end_call();
-                for &(a, old) in w.log.iter().rev().chain(undo.iter().rev()) {
-                    ram.0[a as usize] = old;
+        let one = |seg: usize| {
+            let mut l = Learn::new(control, written.clone(), false).with_bits();
+            let mut ram = Ram(self.image.clone());
+            let mut w = Watcher::new();
+            let mut alike: FxSet<u64> = FxSet::default();
+            let mut taken: Vec<bool> = Vec::new();
+            for round in 0..rounds {
+                let mine = self.classes.iter().filter(|c| c.seg as usize == seg);
+                for (n, c) in mine.enumerate() {
+                    let mut undo: Vec<(u16, u8)> = Vec::new();
+                    for &(a, v) in &c.feed {
+                        undo.push((a, ram.0[a as usize]));
+                        ram.0[a as usize] = v;
+                    }
+                    let mut cpu = self.cpu.clone();
+                    set_regs(&mut cpu, START_REGS, c.regs);
+                    cpu.pc = c.pc;
+                    cpu.cycles = 0;
+                    if round == 0 {
+                        let mut keyed = Keyed {
+                            ram: &mut ram,
+                            written: &written,
+                            log: Vec::new(),
+                            class: Fx::default(),
+                            at: 0,
+                        };
+                        let mut probe = cpu.clone();
+                        if seg == 0 {
+                            for byte in [0x00, 0x01] {
+                                keyed.write(0x100 | probe.sp as u16, byte);
+                                probe.sp = probe.sp.wrapping_sub(1);
+                            }
+                            probe.a = self.acc;
+                            probe.pc = self.pc;
+                        }
+                        run_fast(&mut probe, &mut keyed, &self.cuts, base, self.max_cycles);
+                        let (key, log) = (keyed.class.0, keyed.log);
+                        for &(a, old) in log.iter().rev() {
+                            ram.0[a as usize] = old;
+                        }
+                        let fresh = alike.insert(key);
+                        taken.push(fresh);
+                    }
+                    if !taken[n] {
+                        for &(a, old) in undo.iter().rev() {
+                            ram.0[a as usize] = old;
+                        }
+                        continue;
+                    }
+                    w.start();
+                    if seg == 0 {
+                        enter(&mut cpu, &mut ram, &mut w, self.pc, self.acc);
+                    }
+                    if hold {
+                        l.hold_registers();
+                    }
+                    let mut ob = Observed {
+                        inner: &mut ram,
+                        eng: &mut l,
+                    };
+                    run_segment(&mut cpu, &mut ob, &mut w, &self.cuts, base, self.max_cycles);
+                    l.end_call();
+                    for &(a, old) in w.log.iter().rev().chain(undo.iter().rev()) {
+                        ram.0[a as usize] = old;
+                    }
                 }
             }
-        }
-        learns.iter().map(Learn::learned).collect()
+            l.learned()
+        };
+        std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..self.segs.len())
+                .map(|seg| scope.spawn(move || one(seg)))
+                .collect();
+            jobs.into_iter()
+                .map(|j| j.join().expect("a learner ran"))
+                .collect()
+        })
     }
 }
 

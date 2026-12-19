@@ -10,6 +10,8 @@ import pickle
 import sys
 import time
 
+import numpy as np
+
 from reference_facts import states_of, volatile
 
 from awhbitahl import facts as F
@@ -27,10 +29,24 @@ def kinds(path, songs):
             out = P.model(seen.run(calls))
             if out.kind != "undecided" or calls >= P.LIMIT:
                 break
-            calls = min((P.GROW if calls < P.SECOND else 2) * calls, P.LIMIT)
+            calls = min(2 * calls, P.LIMIT)
         took = time.perf_counter() - t
         print(f"{pathlib.Path(path).stem} song {k}: {took:.2f}s (observe {seen.seconds:.2f}s)")
         print("\n".join("  " + line for line in P.table(out)), flush=True)
+
+
+def speed(path, calls):
+    """Print the calls a second of the observation and of the stored-values pass alone."""
+    play, states = states_of(path)
+    t = time.perf_counter()
+    P.observe(states[0], play, volatile(), calls)
+    mine = time.perf_counter() - t
+    mask = np.ones(0x10000, bool)
+    t = time.perf_counter()
+    F.stored_values(states[0], play, calls, mask)
+    plain = time.perf_counter() - t
+    name = pathlib.Path(path).stem
+    print(f"{name}: observation {calls / mine:,.0f} calls/s, stored pass {calls / plain:,.0f}")
 
 
 def row(path, ref, out, record=False):
@@ -86,11 +102,14 @@ def main(argv=None):
     ap.add_argument("--ref", help="directory of tools/reference_facts.py pickles")
     ap.add_argument("--out", help="directory to pickle the facts in")
     ap.add_argument("--kinds", action="store_true", help="observe and model only")
+    ap.add_argument("--speed", type=int, help="time this many calls observed, and plainly")
     ap.add_argument("--record", action="store_true", help="print the first song's record")
     ap.add_argument("--songs", type=int, default=1, help="with --kinds, the songs modelled")
     args = ap.parse_args(argv)
     for path in args.sids:
-        if args.kinds:
+        if args.speed:
+            speed(path, args.speed)
+        elif args.kinds:
             kinds(path, args.songs)
         else:
             got = row(path, args.ref, args.out, args.record)

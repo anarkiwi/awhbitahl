@@ -2522,16 +2522,18 @@ impl PyObservation {
     }
 
     /// Per segment, a bit-tracking learner's result (as ``Learner.learned``) over one run of
-    /// each class with ``control`` (``{pc: branches}``); ``hold`` takes each run's registers
-    /// as constants.
+    /// each class, ``rounds`` times, with ``control`` (``{pc: branches}``); ``hold`` takes
+    /// each run's registers as constants.
+    #[pyo3(signature = (control, hold, rounds=2))]
     fn learn<'py>(
         &self,
         py: Python<'py>,
         control: HashMap<u16, Vec<u16>>,
         hold: bool,
+        rounds: usize,
     ) -> PyResult<Vec<Bound<'py, PyDict>>> {
         let control: Vec<(u16, Vec<u16>)> = control.into_iter().collect();
-        let got = py.detach(|| self.0.learn(&control, hold));
+        let got = py.detach(|| self.0.learn(&control, hold, rounds));
         got.iter().map(|l| learned_dict(py, l)).collect()
     }
 

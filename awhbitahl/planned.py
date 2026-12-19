@@ -24,11 +24,8 @@ __all__ = ["Model", "Unit", "Unproven", "Watched", "certify", "model", "observe"
 LOOK = 64
 #: The calls the observation runs before its first model.
 FIRST = 1 << 12
-#: How many times longer the observation is run where its model chooses no proof, up to
-#: :data:`SECOND` calls; twice as long from there.
-GROW = 8
-#: The calls the observation is run :data:`GROW` times longer up to.
-SECOND = 1 << 18
+#: How many times the taint of each class of run is learned.
+ROUNDS = 1
 #: The most situations one unit's closure runs before it is refused.
 SITUATIONS = 1 << 24
 #: The most calls an observation runs.
@@ -139,7 +136,7 @@ class Watched:
         """Run on to ``calls`` calls; :class:`Unproven` where one does not return."""
         more = calls - self.obs.calls
         t = time.perf_counter()
-        with _Bar(total=more, desc="observe", unit="call", disable=more <= SECOND) as bar:
+        with _Bar(total=more, desc="observe", unit="call", disable=more <= FIRST << 6) as bar:
             while self.obs.calls < calls:
                 n = min(C.CHUNK * 8, calls - self.obs.calls)
                 try:
@@ -200,7 +197,8 @@ def _learned(seen):
     e = np.frombuffer(firsts["edges"][0], np.uint64)
     edges = list(zip((e >> 16).tolist(), (e & 0xFFFF).tolist()))
     cd = control_dependence(edges + [(x, -1) for x in firsts["exits"]])
-    return seen.obs.learn({p: sorted(b) for p, b in cd.items()}, seen.obs.cut is not None)
+    hold = seen.obs.cut is not None
+    return seen.obs.learn({p: sorted(b) for p, b in cd.items()}, hold, ROUNDS)
 
 
 def _last(firsts):
@@ -603,11 +601,11 @@ def _valued(seen, out, noted, early, lone):
     seen_at, kind = R._seen(noted)  # pylint: disable=protected-access
     cells = np.flatnonzero(code & stores).tolist()
     left = {a for a in cells if a not in feed and kind.get(a, 0) != 1}
+    fetch_wide = wide = tuple(sorted(out.masks.items()))
     if out.repeat is not None and out.repeat[2] == "determinism":
-        left = set()
-    wide = tuple(sorted(out.masks.items()))
+        fetch_wide, left = (() if left else wide), set()
     fetched = {a: sorted({int(image[a])} | seen_at.get(a, set())) for a in cells}
-    fetched = {a: tuple(v) for a, v in F.widened(fetched, wide).items() if a not in left}
+    fetched = {a: tuple(v) for a, v in F.widened(fetched, fetch_wide).items() if a not in left}
     held = dict(zip(noted["stored"][0], R._bits(noted["stored"][1], len(noted["stored"][0]))))  # pylint: disable=protected-access
     values = {
         a: tuple(sorted({int(image[a])} | held.get(a, set()) - lone.get(a, set())))
@@ -635,7 +633,7 @@ def _one(state, pc, volatile, limit):
             break
         if calls >= limit:
             raise Unproven(f"entry ${pc:04X}: no proof chosen within {limit} calls: {out.why}")
-        calls = min((GROW if calls < SECOND else 2) * calls, limit)
+        calls = min(2 * calls, limit)
     spent["observe"] = seen.seconds
     before = _noted(seen)
     early = set(before["loaded"])
