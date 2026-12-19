@@ -24,10 +24,17 @@ masks.runs(F.song_data(facts, state0))  # [(lo, n)] of the bytes read, never wri
 
 ## Length mode
 
-`runfacts.certify(states, pc, volatile, calls=N)` gives the facts of the first `N` calls from
-each start state (`calls` one count, or one per state) and makes no claim past them: one
-observation plays the calls (`awhbitahl.observe.played`), and the facts are what those calls
-do. Without `calls` every call is claimed, as the rest of this page describes. Per state:
+`runfacts.certify(states, pc, volatile, calls=N)` and `facts.certify(states, pc, volatile,
+calls=N)` give the facts of the first `N` calls from each start state and make no claim past
+them: one observation plays the calls (`awhbitahl.observe.played`), and the facts are what
+those calls do. Without `calls`, or with `calls=None`, every call is claimed, as the rest of
+this page describes.
+
+`calls` is one count for every state or a list of one per state, and an entry of the list may
+be None: that state's facts claim every call. One call joins all its states as in
+[one facts type](#one-facts-type), so `calls=[N, None]` gives the facts `facts.joined` gives of
+the two states certified alone. Each certificate keeps its own state's `scope`: `{"calls": N}`
+for a state played `N` calls, `{"calls": None}` for one claimed for every call. Per state played:
 
 | field | length mode |
 |---|---|
