@@ -60,7 +60,7 @@ One JSON record per element:
 ```
 
 - `entries`: per entry certified from the state, its route (`form` of the record), its `kind`
-  ([planned](planned.md#decision-table): `whole state repeats`, `units apart, each repeating`
+  ([planned](planned.md#decision-table): `whole state repeats`, `needed state repeats`, `units apart, each repeating`
   or `units linked`), whether a unit is closed, its calls, its claim (`exact.claim` of the
   record) and what makes it exact (`exact.by`: `determinism`, `taint`, `congruence`,
   `sandwich`, ...). A record without `exact` claims `exact` unless a unit is closed.

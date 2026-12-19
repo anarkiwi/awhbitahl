@@ -71,7 +71,7 @@ calls show and `planned.decide` chooses the one proof that kind takes
 | `kind` | `form` | proof | `exact.by` |
 |---|---|---|---|
 | `whole state repeats` | `certificate` | the calls to the first repeat of every tracked byte | `determinism` |
-| `whole state repeats` | `certificate` | the calls to the first repeat of the needed bits | `taint` |
+| `needed state repeats` | `certificate` | the calls to the first repeat of the needed bits | `taint` |
 | `units apart, each repeating` | `segmented` | each unit repeats within the calls observed | `taint` |
 | `units linked` | `composed` | each unit to close closed once over its links' values, the calls followed through it | `congruence` |
 | `units linked` | `composed` | as above, the calls not followed: the observation run on until both sides agree | `sandwich` |

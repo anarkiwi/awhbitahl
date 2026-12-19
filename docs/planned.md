@@ -95,7 +95,7 @@ Computed by `planned.model` from the observation alone.
 | what the model shows | kind | proof | situations |
 |---|---|---|---|
 | every byte repeats within the calls observed | whole state repeats | determinism: the calls observed are all the calls | 0 |
-| the needed bits repeat | whole state repeats | taint | 0 |
+| the needed bits repeat | needed state repeats | taint | 0 |
 | every unit is `run` | units apart, each repeating | each unit by the calls observed | 0 |
 | every unit is `run` or `close`, and the least call a whole repeat could show at (the lcm of the known periods) is further off than closing costs | units linked | close each `close` unit once | at least `lam` x link values per unit |
 | none of these | undecided | run the same observation on to twice the calls and model again, up to the limit (2,000,000) | |
@@ -186,7 +186,7 @@ The earlier routes are removed in 0.8.1 ([removed-0.8.md](removed-0.8.md)).
 |---|---|
 | route order in `certificate._joint` | the decision table |
 | learn over 4,096 calls, probe, budgets | none; the observation runs on until the model decides |
-| cover-point certificate | whole state repeats, by taint |
+| cover-point certificate | needed state repeats, by taint |
 | `passes.closed()` for open fetches | whole state repeats, by determinism (same observation run on) |
 | `Segmented` | units apart; or units linked with free links where voices share a cell |
 | `Composed`, folds, races, rounds | units linked: each unit closed once, keyed from the model |
