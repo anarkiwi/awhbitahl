@@ -272,17 +272,79 @@ class _Clock:
                 side[phase] = side.get(phase, 0.0) + took
 
 
-def _paged(log, n, counts):
-    """``(starts, ends, owner)`` of a log of ``n`` calls' accesses, ``counts`` per call."""
+def _paged(counts):
+    """``(starts, ends)`` of a log of calls' accesses, ``counts`` per call."""
     counts = np.asarray(counts, np.int64)
     ends = np.cumsum(counts)
-    return ends - counts, ends, np.repeat(np.arange(n, dtype=np.int64), counts)
+    return ends - counts, ends
+
+
+def _fields(log):
+    """``(pc, store, addr)`` of an access log (:func:`~awhbitahl.layout.access_key`), as
+    uint16, bool and uint16, taken from its little-endian 16-bit words."""
+    words = np.ascontiguousarray(log).view(np.uint16).reshape(-1, 4)
+    pcs = words[:, 1] >> 1
+    pcs |= words[:, 2] << 15
+    return pcs, (words[:, 1] & 1).astype(bool), words[:, 0].copy()
+
+
+def _traced(m, pc):
+    """``(pcs, log)``: the instruction trace and access log of one call of ``pc`` on ``m``."""
+    trace, log = m.run_to_rts_accesses(pc, 0, MAX_CYCLES)
+    return trace.pc, log
+
+
+def _owners(ends, at):
+    """The classes, ascending, holding positions ``at`` of a log paged at ``ends``."""
+    return np.unique(np.searchsorted(ends, at, side="right")).tolist()
+
+
+class _Log:
+    """Calls' accesses as uint16 pc, bool store and uint16 addr arrays, paged by call, with
+    each call's distinct instructions; gathered call by call, joined in blocks, then kind by
+    kind."""
+
+    BLOCK = 4096
+    KINDS = (np.uint16, bool, np.uint16, np.uint16)
+
+    def __init__(self):
+        self.calls, self.blocks, self.counts = [], tuple([] for _ in self.KINDS), ([], [])
+
+    def add(self, trace, log):
+        """Add one call's instruction ``trace`` and access ``log``."""
+        pcs, store, addr = _fields(np.asarray(log))
+        ran = np.unique(np.asarray(trace)).astype(np.uint16, copy=False)
+        self.calls.append((pcs, store, addr, ran))
+        self.counts[0].append(pcs.size)
+        self.counts[1].append(ran.size)
+        if len(self.calls) == self.BLOCK:
+            self._block()
+
+    def _block(self):
+        for k, parts in enumerate(self.blocks):
+            if self.calls:
+                parts.append(np.concatenate([c[k] for c in self.calls]))
+        self.calls = []
+
+    def done(self):
+        """``(pcs, store, addr, starts, ends, traced)``: the calls' accesses as fields, where
+        each call's start and end, and ``(instructions, ends)`` of their traces."""
+        self._block()
+        pcs, store, addr, ran = (self._joined(k) for k in range(len(self.KINDS)))
+        return pcs, store, addr, *_paged(self.counts[0]), (ran, _paged(self.counts[1])[1])
+
+    def _joined(self, k):
+        """The blocks of kind ``k`` joined, then let go."""
+        parts = self.blocks[k]
+        out = np.concatenate(parts) if parts else np.zeros(0, self.KINDS[k])
+        parts.clear()
+        return out
 
 
 class _Source:
     """A start state's certified calls as situations: the census of its certificate's calls
-    holds each class's first call's entry state, restored on demand, and one native pass
-    gives every class's data accesses; also the registers calls are entered with."""
+    holds each class's first call's entry state, restored on demand, and its accesses and
+    instructions, run class by class; also the registers calls are entered with."""
 
     def __init__(self, label, mem, pc, calls):
         self.label, self.pc = label, pc
@@ -290,34 +352,30 @@ class _Source:
         self.census, self.m = ran.census, C.machine(mem)
         rows = ran.rows()
         self.regs = {loc: set(rows[:, k].tolist()) for k, loc in enumerate(REGISTERS)}
-        n = self.census.classes
-        _, log, counts = self.m.class_accesses(self.census, pc, 0, MAX_CYCLES, n)
-        self.log = log.astype(np.int64)
-        self.pcs, self.store, self.addr = access_fields(self.log)
-        self.starts, self.ends, self.owner = _paged(self.log, n, counts)
-        self.traced, self.peeked = None, {}
+        log = _Log()
+        for cls in tqdm(range(self.census.classes), desc="classes", unit="class", leave=False):
+            self.m.restore(self.census, cls)
+            log.add(*_traced(self.m, pc))
+        self.pcs, self.store, self.addr, self.starts, self.ends, self.traced = log.done()
+        self.peeked, self.branches = {}, {}
 
     def accesses(self, cls):
         """The access log of class ``cls``'s first call."""
-        return self.log[self.starts[cls] : self.ends[cls]]
+        at = slice(self.starts[cls], self.ends[cls])
+        pcs, store, addr = (f[at].astype(np.int64) for f in (self.pcs, self.store, self.addr))
+        return pcs << 17 | store << 16 | addr
 
     def reaching(self, pcs, branch):
         """The classes whose call makes a data access at one of ``pcs``, or with none given,
         executes ``branch``."""
         if pcs:
-            return np.unique(self.owner[np.isin(self.pcs, sorted(pcs))]).tolist()
-        if self.traced is None:
-            ran = []
-            for cls in range(self.census.classes):
-                self.m.restore(self.census, cls)
-                ran.append(np.asarray(self.m.run_to_rts_traced(self.pc, 0, MAX_CYCLES).pc))
-            sizes = [len(r) for r in ran]
-            self.traced = (
-                np.concatenate(ran) if ran else np.zeros(0, np.uint16),
-                np.repeat(np.arange(len(ran), dtype=np.int64), sizes),
-            )
-        pcs, owner = self.traced
-        return np.unique(owner[pcs == branch]).tolist()
+            hit = np.zeros(0x10000, bool)
+            hit[sorted(pcs)] = True
+            return _owners(self.ends, np.flatnonzero(hit[self.pcs]))
+        if branch not in self.branches:
+            ran, ends = self.traced
+            self.branches[branch] = _owners(ends, np.flatnonzero(ran == branch))
+        return self.branches[branch]
 
     def _entry(self, cls):
         """The machine's memory and ``(x, y, p)`` restored to class ``cls``'s entry."""
@@ -349,30 +407,20 @@ class _Units(_Source):
     def __init__(self, label, mem, pc, volatile):
         self.label, self.pc = label, pc
         seen = P._one(mem, pc, volatile, P.LIMIT)[1]  # pylint: disable=protected-access
-        self.entries, logs, ran, at = [], [], [], {}
+        self.entries, log, at = [], _Log(), {}
         for got in tqdm(_entries(seen), desc="situations", unit="situation", leave=False):
             if got in at:
                 continue
             at[got] = len(self.entries)
-            pcs, log, _ = _run(*got, pc)
+            log.add(*_traced(_machine(*got), pc))
             self.entries.append(got)
-            logs.append(log)
-            ran.append(pcs)
         self.regs = {}
         for _, regs in self.entries:
             for loc, (r, bit) in REGISTERS.items():
                 v = regs["xyp".index(r)]
                 self.regs.setdefault(loc, set()).add(v if bit is None else v >> bit & 1)
-        counts = [log.size for log in logs]
-        self.log = np.concatenate(logs) if logs else np.zeros(0, np.int64)
-        self.pcs, self.store, self.addr = access_fields(self.log)
-        self.starts, self.ends, self.owner = _paged(self.log, len(logs), counts)
-        sizes = [r.size for r in ran]
-        self.traced = (
-            np.concatenate(ran) if ran else np.zeros(0, np.int64),
-            np.repeat(np.arange(len(ran), dtype=np.int64), sizes),
-        )
-        self.peeked = {}
+        self.pcs, self.store, self.addr, self.starts, self.ends, self.traced = log.done()
+        self.peeked, self.branches = {}, {}
 
     def _entry(self, cls):
         return self.entries[cls]
@@ -412,8 +460,8 @@ class _Call:
     def __init__(self, label, mem, regs, pc):
         self.label, self.mem, self.state_regs = label, mem, regs
         pcs, self.log, _ = _run(mem, regs, pc)
-        self.pcs, self.store, self.addr = access_fields(self.log)
-        self.starts, self.ends, self.owner = _paged(self.log, 1, [self.log.size])
+        self.pcs, self.store, self.addr = _fields(self.log)
+        self.starts, self.ends = _paged([self.log.size])
         self.executed = set(pcs.tolist())
         names = {"x": regs[0], "y": regs[1], "p": regs[2]}
         self.regs = {
@@ -830,44 +878,40 @@ def _keys(src, classes, values, needed):
     """``[(key, cls)]`` per class of ``classes``: per value root, its location (a load
     root's last address read), the instruction that last stores it in the call before it is
     first read, and where none does, its ``needed`` bits at entry."""
-    if len(classes) == 0:
-        return []
-    owner, log = src.owner, src.log
-    pos = np.arange(log.size)
-    pcs, store, addr = src.pcs, src.store, src.addr
-    count = len(src.starts)
-    cols = []
-    for root, mask in zip(values, needed):
-        loc = np.full(count, -1, np.int64)
-        if root.kind in ("cell", "operand"):
-            loc[:] = root.at
-        elif root.kind == "load":
-            mine = (pcs == root.pc) & (store == 0)
-            last = np.full(count, -1, np.int64)
-            np.maximum.at(last, owner[mine], pos[mine])
-            loc[last >= 0] = addr[last[last >= 0]]
-        elif root.kind == "register":
-            loc[:] = ROOT_REGS.get(root.at, -1)
-        writer = np.full(count, -1, np.int64)
-        if ((loc >= 0) & (loc < REG)).any():
-            hit = addr == loc[owner]
-            first = np.full(count, log.size, np.int64)
-            np.minimum.at(first, owner[hit & (store == 0)], pos[hit & (store == 0)])
-            before = hit & (store == 1) & (pos < first[owner])
-            last = np.full(count, -1, np.int64)
-            np.maximum.at(last, owner[before], pos[before])
-            writer[last >= 0] = pcs[last[last >= 0]]
-        cols.append((loc, writer, mask))
     out = []
     for cls in classes:
-        peek = [k for k, (loc, w, _) in enumerate(cols) if w[cls] < 0 <= loc[cls]]
-        got = dict(zip(peek, src.peek(cls, [int(cols[k][0][cls]) for k in peek]) if peek else ()))
+        s, e = src.starts[cls], src.ends[cls]
+        call = src.pcs[s:e], src.store[s:e], src.addr[s:e]
+        cols = [_root_key(*call, root) for root in values]
+        peek = [k for k, (loc, w) in enumerate(cols) if w < 0 <= loc]
+        got = dict(zip(peek, src.peek(cls, [cols[k][0] for k in peek]) if peek else ()))
         key = tuple(
-            (int(loc[cls]), int(w[cls]), int(got[k]) & m if k in got else None)
-            for k, (loc, w, m) in enumerate(cols)
+            (loc, w, int(got[k]) & m if k in got else None)
+            for k, ((loc, w), m) in enumerate(zip(cols, needed))
         )
         out.append((key, cls))
     return out
+
+
+def _root_key(pcs, store, addr, root):
+    """``(loc, writer)`` of value root ``root`` in one call's accesses: its location (-1
+    where none) and the instruction that last stores it before the call first loads it
+    (-1 where none does)."""
+    loc = -1
+    if root.kind in ("cell", "operand"):
+        loc = root.at
+    elif root.kind == "load":
+        mine = np.flatnonzero((pcs == root.pc) & ~store)
+        loc = int(addr[mine[-1]]) if mine.size else -1
+    elif root.kind == "register":
+        loc = ROOT_REGS.get(root.at, -1)
+    if not 0 <= loc < REG:
+        return loc, -1
+    hit = addr == loc
+    loads = np.flatnonzero(hit & ~store)
+    wrote = np.flatnonzero(hit & store)
+    wrote = wrote[wrote < (loads[0] if loads.size else addr.size)]
+    return loc, int(pcs[wrote[-1]]) if wrote.size else -1
 
 
 def _search(search, sources, ctx, taints, clock):
