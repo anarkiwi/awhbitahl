@@ -16,6 +16,7 @@ from vagrant_moses import smc, vsf
 from vagrant_moses.machine import Machine
 from vagrant_moses.program import Program
 
+from .copies import Recorder as _Copies
 from .cuts import Cut, cut
 from .peripherals import drive_facts, lift, prepare, trace_drives
 from .trace import Facts
@@ -140,7 +141,7 @@ class _Host:
         self.entry_port = defaultdict(set)
         self.sites, self.idling = set(), idle is not None
         self.phased, self.hosted, self.tick, self.step = [], [], None, 0
-        self.watch, self.drives = None, {}
+        self.watch, self.drives, self.copies = None, {}, None
 
     def arm(self, sites=()):
         """Trap at ``sites`` and the idle loop."""
@@ -418,13 +419,16 @@ def _trace(m, end, proto, desc=None, roms=None):
     entries = None
     if roms is not None:
         entries = _Entries(m, rec, roms)
-        one.tick, one.step = entries.take, frame_cycles(m.ntsc)
+        t0 = m.cycle
+        one.copies = _Copies(m, lambda cycles: _open(one.phased, t0, cycles))
+        one.tick, one.step = _ticks(entries.take, one.copies.take), frame_cycles(m.ntsc)
         one.watch = _Watched(m)
         one.drives = trace_drives(m)
     one.arm()
     one.go(end, desc)
     if one.watch is not None:
         one.watch.close()
+        one.copies = one.copies.close()
     rec.finish()
     facts = tr.facts()
     one.drives = drive_facts(one.drives)
@@ -433,6 +437,16 @@ def _trace(m, end, proto, desc=None, roms=None):
     rec.disarm()
     m.set_trap(None, set())
     return facts, one, entries
+
+
+def _ticks(*takes):
+    """One tick making each of ``takes``."""
+
+    def tick():
+        for take in takes:
+            take()
+
+    return tick
 
 
 def _observe(m, roms, cycles, proto, progress):
@@ -444,6 +458,8 @@ def _observe(m, roms, cycles, proto, progress):
         entry_port={a: sorted(map(list, v)) for a, v in one.entry_port.items()},
         io_beams=one.watch.beams(one),
         drives=one.drives,
+        copies=one.copies[0],
+        copies_dropped=one.copies[1],
     )
     out.entry_beams = seen.beams(one, out.entries)
     return out

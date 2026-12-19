@@ -22,6 +22,7 @@ from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
 from tqdm import tqdm
 
+from awhbitahl import copies as _copies
 from awhbitahl.layout import N_ACC, edge_key
 
 __all__ = ["EA", "Facts", "Session", "collect"]
@@ -40,8 +41,9 @@ class Facts:
     a free-running machine (:mod:`awhbitahl.freerun`) the opcodes ``fetches`` per start, data
     ``accesses`` per ``(pc, store)``, the interrupt ``entries`` ``{pc: kind}``, the
     ``entry_beams`` ``[line, line cycle]`` each handler was entered at, the ``io_beams``
-    each I/O access ``(pc, addr, "read" | "write")`` was made at and the ``drives``
-    ``{unit: Facts}`` of each attached drive's CPU, in its own address space."""
+    each I/O access ``(pc, addr, "read" | "write")`` was made at, the ``drives``
+    ``{unit: Facts}`` of each attached drive's CPU, in its own address space, and the
+    ``copies`` runs ``[dst, src, length, under_io]`` with the ``copies_dropped`` count."""
 
     starts: list = field(default_factory=list)
     edges: list = field(default_factory=list)
@@ -58,10 +60,13 @@ class Facts:
     entry_beams: dict = field(default_factory=dict)
     io_beams: dict = field(default_factory=dict)
     drives: dict = field(default_factory=dict)
+    copies: list = field(default_factory=list)
+    copies_dropped: int = 0
 
     def union(self, other):
         """The facts of both runs: every set field merged, ``page1`` ranges widened, ``drives``
-        joined per unit. ``ea`` is not merged: it is kept only where one side has none."""
+        joined per unit, ``copies`` merged per pair and ``copies_dropped`` summed. ``ea`` is not
+        merged: it is kept only where one side has none."""
         out = Facts(starts=sorted(set(self.starts) | set(other.starts)))
         out.edges = sorted(set(map(tuple, self.edges)) | set(map(tuple, other.edges)))
         for name in ("writes", "heights", "entry_sp", "banks", "fetches", "accesses"):
@@ -87,6 +92,8 @@ class Facts:
         out.drives = dict(self.drives)
         for u, f in other.drives.items():
             out.drives[u] = out.drives[u].union(f) if u in out.drives else f
+        out.copies = _copies.union(self.copies, other.copies)
+        out.copies_dropped = self.copies_dropped + other.copies_dropped
         return out
 
     def to_dict(self):
@@ -118,6 +125,10 @@ class Facts:
             ]
         if self.drives:
             d["drives"] = {int(u): f.to_dict() for u, f in self.drives.items()}
+        if self.copies:
+            d["copies"] = [[int(a), int(s), int(n), bool(u)] for a, s, n, u in self.copies]
+        if self.copies_dropped:
+            d["copies_dropped"] = int(self.copies_dropped)
         return d
 
     @classmethod
@@ -152,6 +163,8 @@ class Facts:
                 for p, a, k, v in d.get("io_beams", [])
             },
             drives={int(u): cls.from_dict(f) for u, f in d.get("drives", {}).items()},
+            copies=[[int(a), int(s), int(n), bool(u)] for a, s, n, u in d.get("copies", [])],
+            copies_dropped=int(d.get("copies_dropped", 0)),
         )
 
     def dumps(self):
