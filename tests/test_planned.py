@@ -107,3 +107,81 @@ def test_a_whole_state_repeat_s_facts_are_those_of_the_calls_to_it(name):
     played = R.certify([ram], pc, X.VOLATILE, calls=rec["calls"])
     for field in FIELDS:
         assert getattr(facts, field) == getattr(played, field), field
+
+
+#: Calls of play past every period the closed routines below hold.
+LONG = (1 << 16) + 4096
+
+
+def closed_units(src):
+    """``(model, closures)`` of ``src`` observed and its units closed."""
+    ram, pc = T.image(src, None)
+    seen = P.Watched(ram, pc, X.VOLATILE).run(P.FIRST)
+    out = P.model(seen)
+    return out, [c for c in P.prove(seen, out) if c]
+
+
+@pytest.mark.parametrize("name", ["TWINS_SLOW", "TWINS_FETCH_SLOW", "HIGH_OPERAND"])
+def test_a_closure_s_checks_hold_on_the_situations_the_calls_reach(name):
+    """Situations no call reaches may fail a check, run classes and fetch values of their
+    own: the facts are those of the calls alone, exact by congruence."""
+    ram, pc = T.image(getattr(X, name), None)
+    facts = P.certify([ram], pc, X.VOLATILE)
+    assert facts.certificates[0]["exact"]["by"] == "congruence"
+    T.same_as_played(facts, ram, pc, LONG)
+
+
+def test_a_check_failing_on_the_walk_refuses():
+    _, closed = closed_units(X.TWINS_SLOW)
+    assert closed[-1]["refused"] and closed[-1]["pruned"]
+
+
+@pytest.mark.parametrize(
+    "name, failed",
+    [("READS_LATE", "read: a run of segment 2 reads before writing"), ("HELD_LATE", "held: ")],
+    ids=["reads outside its state", "a boundary constant broken"],
+)
+def test_a_closed_unit_s_run_that_breaks_its_plan_is_refused_by_name(name, failed):
+    ram, pc = T.image(getattr(X, name), None)
+    with pytest.raises(P.Unproven, match=failed):
+        P.certify([ram], pc, X.VOLATILE)
+
+
+def test_a_free_link_s_strays_close_its_reader_again_once():
+    ram, pc = T.image(X.STRAYS, None)
+    facts = P.certify([ram], pc, X.VOLATILE)
+    cost = facts.certificates[0]["cost"]
+    assert cost["refined"] == {"link values": 1} and cost["discarded"] == {"situations": 134}
+    T.same_as_played(facts, ram, pc, LONG)
+
+
+def test_a_core_cell_refused_moves_to_the_rest():
+    """``d`` stops toggling past the calls observed: refused in the core, it is moved to the
+    rest; the closure then holds pairings of ``d`` and the link no call makes, so the facts
+    are refused, not claimed."""
+    _, closed = closed_units(X.CORE_LATE)
+    assert [c["refined"] for c in closed] == [[], ["core"]]
+    ram, pc = T.image(X.CORE_LATE, None)
+    with pytest.raises(P.Unproven, match="still lack what its closed units hold"):
+        P.certify([ram], pc, X.VOLATILE)
+
+
+def test_a_link_first_read_late_is_exact():
+    ram, pc = T.image(X.LATE_LINK, None)
+    T.same_as_played(P.certify([ram], pc, X.VOLATILE), ram, pc, LONG)
+
+
+def test_a_closure_past_its_ceiling_is_refused(monkeypatch):
+    monkeypatch.setattr(P, "SITUATIONS", 100)
+    ram, pc = T.image(X.MINI, None)
+    with pytest.raises(P.Unproven, match="ceiling: more than 100 situations"):
+        P.certify([ram], pc, X.VOLATILE)
+
+
+def test_a_closure_with_no_walk_holds_every_situation_to_its_checks(monkeypatch):
+    """With more phases to walk than :data:`~awhbitahl.planned.WITNESSES`, no situation is
+    known unreached, and one a check refuses refuses the closure."""
+    monkeypatch.setattr(P, "WITNESSES", 64)
+    ram, pc = T.image(X.TWINS_SLOW, None)
+    with pytest.raises(P.Unproven, match="write: a run of segment 4 writes 0xb406"):
+        P.certify([ram], pc, X.VOLATILE)

@@ -152,14 +152,20 @@ their writers are proven periodic first (units are closed in dependency order, a
 unit's core is proven by its own closure). Free links are sound by the stray check: every
 value any unit can leave is in the set every reader was closed over.
 
-Gaps:
+Under congruence the induction runs over the situations the walk of the calls reaches: a
+situation a check refuses steps to no node, and the closure is refused only if the walk
+reaches one. The walk is the system's own because the links' periods are proven from their
+writers before the unit is closed. Without a walk, every situation is held to the checks.
 
-- Boundary constants and the write sets are observed, then held to by checks; a run that
-  breaks one is refused, not handled.
-- The reach is skipped where the links' joint period over `lam` exceeds 65,536 phases.
-- The closure has a ceiling of 2^24 situations per unit: a guard, not a budget for discovery.
-- Stored code bytes fetched as data outside the feed are left open under a closure (the
-  old route recomposed with them held whole).
+Each limit is a proof or a named refusal, with a test in `tests/test_planned.py`:
+
+- A run that breaks a write set, a read set or a boundary constant in a situation the calls
+  reach is refused by the check's name (`read`, `write`, `must`, `held`, `segments`).
+- Where the links' joint period over `lam` exceeds `WITNESSES` phases there is no walk, and
+  every situation is held to the checks.
+- A closure past `SITUATIONS` situations is refused as `ceiling`: a guard, not a budget.
+- A stored code byte fetched other than as an address is needed in every bit, so the unit
+  that writes or reads it is keyed on all of it.
 
 ### Exactness
 
@@ -177,8 +183,8 @@ result exact:
    meet; one more sweep from those gives every (node, `q`) and so every situation the calls
    run. That set is exactly the calls' from that call on: both tail and cycle are real,
    because the walk starts at a real state and each step is the system's own. Situations
-   outside it are U's alone. A stored value seen only in such situations is removed; a class
-   of run or fetched value seen only there makes the result a bound.
+   outside it are U's alone: the facts are those noted before the closure, with the values
+   the situations reached store and fetch and what each class they run first noted.
    Cost on skydive: two units, 8 and about 4 sweeps of 112,582 and 397,222 situations over
    657 phases, and walks of 657 and 4,599 steps: inside the 2.0 s of "close". The walks give
    each unit's true orbit, 657 x 11,808 = 7,757,856 and 4,599 x 11,808 = 54,304,992 calls, the
@@ -186,8 +192,7 @@ result exact:
 3. **Sandwich**. Where the calls cannot be followed (free links, a refinement), the facts of
    every run made are compared with the facts of the calls alone; while they differ the same
    observation runs on, to the limit. Equal: exact. A call that makes a fact the closures
-   lack is `Unproven`. Still different at the limit: a **bound**, which `certify` refuses
-   unless asked (`bound=True`), with what only the closure claims counted.
+   lack is `Unproven`, and so is a difference still there at the limit.
 
 Calls before the closure's start are covered by L.
 

@@ -530,3 +530,78 @@ ctr !byte 0, 0
 p !byte 0
 q !byte 0
 """
+
+
+def _b_then(then):
+    """:data:`MINI` with ``then`` run after its counter voice steps ``b``."""
+    return MINI.replace("    inc b+1\n+   jmp next\n", f"    inc b+1\n+{then}    jmp next\n")
+
+
+#: Two voices each reading a cell the other writes: voice 1 reads the top byte of voice 2's
+#: 16-bit counter, which voice 2 reads back through ``t``, so voice 1 is closed over values
+#: of that byte that only voice 2's closure finds.
+STRAYS = """
+    ldx #1
+loop cpx #1
+    bne vb
+    ldy c
+    iny
+    cpy #134
+    bne +
+    ldy #0
++   sty c
+    lda b+1
+    asl
+    lda #0
+    rol
+    sta t
+    tya
+    eor t
+    and #1
+    sta t
+    beq +
+    sta $b404
++   jmp next
+vb  inc b
+    bne +
+    inc b+1
++   lda t
+    beq +
+    sta $b405
++
+next dex
+    bpl loop
+    rts
+b !byte 0, 0
+c !byte 0
+t !byte 0
+"""
+
+#: :data:`MINI` whose counter voice reads voice ``a``'s cell once its top byte reaches $20.
+READS_LATE = _b_then("   lda b+1\n    cmp #$20\n    bcc +\n    lda a\n    sta $b405\n+")
+
+#: :data:`MINI` whose counter voice leaves ``k``, which voice ``c`` reads first, at 0 until
+#: its top byte reaches $20.
+HELD_LATE = (
+    _b_then("   lda b+1\n    cmp #$20\n    lda #0\n    rol\n    sta k\n").replace(
+        "vc  ldy c\n", "vc  lda k\n    beq +\n    sta $b406\n+   ldy c\n"
+    )
+    + "k !byte 0\n"
+)
+
+#: :data:`MINI` whose voice ``c`` toggles a second cell ``d`` until the counter's top byte
+#: reaches $20, then holds it.
+CORE_LATE = (
+    MINI.replace(
+        "+   sty c\n",
+        "+   sty c\n    lda b+1\n    cmp #$20\n    bcs +\n    lda d\n    eor #1\n    sta d\n"
+        "+   lda d\n    beq +\n    sta $b406\n+   ldy c\n",
+    )
+    + "d !byte 0\n"
+)
+
+#: :data:`MINI` whose voice ``c`` first reads the counter's top byte at call 2048.
+LATE_LINK = MINI.replace(
+    "+   sty c\n    lda b+1\n",
+    "+   sty c\n    lda b+1\n    cmp #8\n    bcs +\n    lda #0\n    beq ++\n+   lda b+1\n++\n",
+)
