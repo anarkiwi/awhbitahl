@@ -1739,6 +1739,37 @@ fn stored_values<'py>(py: Python<'py>, s: &Stored) -> (Bound<'py, PyBytes>, Boun
     (PyBytes::new(py, &cells), PyBytes::new(py, &values))
 }
 
+/// ``least_period(col)``: the least ``p`` with ``col[:-p] == col[p:]`` of the contiguous uint8
+/// buffer ``col``, None where it is more than half its length.
+#[pyfunction]
+fn least_period(py: Python<'_>, col: &Bound<'_, PyAny>) -> PyResult<Option<usize>> {
+    let buf = PyBuffer::<u8>::get(col)?;
+    if !buf.is_c_contiguous() {
+        return Err(PyValueError::new_err("col is a contiguous uint8 buffer"));
+    }
+    // SAFETY: `buf` keeps the contiguous export alive and unmoved until it is dropped.
+    let data = unsafe { std::slice::from_raw_parts(buf.buf_ptr() as *const u8, buf.len_bytes()) };
+    Ok(py.detach(|| {
+        let n = data.len();
+        if n == 0 {
+            return None;
+        }
+        let mut pi = vec![0usize; n];
+        for i in 1..n {
+            let mut k = pi[i - 1];
+            while k > 0 && data[i] != data[k] {
+                k = pi[k - 1];
+            }
+            if data[i] == data[k] {
+                k += 1;
+            }
+            pi[i] = k;
+        }
+        let p = n - pi[n - 1];
+        (2 * p <= n).then_some(p)
+    }))
+}
+
 /// ``periods(rows, subsets)``: per column list of ``subsets``, of the uint8 C- or
 /// Fortran-contiguous 2-D buffer ``rows`` on those columns, ``((preperiod, period), t)``: the
 /// first row equal there to an earlier one (None if none), and the first ``t`` from the
@@ -2672,6 +2703,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyDigraph>()?;
     m.add_class::<PyObservation>()?;
     m.add_function(wrap_pyfunction!(periods_of, m)?)?;
+    m.add_function(wrap_pyfunction!(least_period, m)?)?;
     m.add_function(wrap_pyfunction!(follow_units, m)?)?;
     m.add_function(wrap_pyfunction!(compose_units, m)?)?;
     m.add_function(wrap_pyfunction!(verify_transitions, m)?)?;

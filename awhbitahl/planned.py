@@ -16,7 +16,7 @@ from awhbitahl import compose as K
 from awhbitahl import facts as F
 from awhbitahl import runfacts as R
 from awhbitahl.layout import byte_sets, edges_of, first_repeat
-from awhbitahl.native import REG
+from awhbitahl.native import REG, least_period
 from awhbitahl.observe import FIRST, Watched, _Bar, _frame, _noted, observe
 
 __all__ = ["Model", "Unit", "Unproven", "Watched", "certify", "model", "observe", "prove", "table"]
@@ -328,23 +328,9 @@ def _known(unit, cell):
 
 def _period(col, width=64):
     """The least period the second half of ``col`` repeats with, seen twice over at least,
-    None where it shows none: sought among the places its last ``width`` values recur."""
+    None where it shows none or holds fewer than ``2 * width`` values."""
     col = np.ascontiguousarray(col[len(col) // 2 :])
-    n = len(col)
-    if n < 2 * width:
-        return None
-    if (col == col[0]).all():
-        return 1
-    wide = np.lib.stride_tricks.sliding_window_view(col, width)
-    same = np.flatnonzero((wide == wide[-1]).all(axis=1))
-    steps = same[-1] - same[-2::-1]
-    steps = steps[2 * steps <= n]
-    probe = n - 1 - np.arange(0, n // 2, max(1, n // 64))
-    steps = steps[(col[probe[None, :] - steps[:, None]] == col[probe]).all(axis=1)]
-    for p in steps.tolist():
-        if np.array_equal(col[:-p], col[p:]):
-            return p
-    return None
+    return None if len(col) < 2 * width else least_period(col)
 
 
 def _divisor(col, period):

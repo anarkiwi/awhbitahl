@@ -5,7 +5,7 @@ import pytest
 from cloudchaymber.isa import OPCODES, RMW_MNEMONICS, is_memory, is_rmw, pack_status
 
 from awhbitahl import layout as L
-from awhbitahl.native import REG
+from awhbitahl.native import REG, least_period
 
 
 def test_flat_keeps_the_address_space_of_a_longer_buffer():
@@ -112,3 +112,14 @@ def test_first_repeat_agrees_with_a_row_scan(seed):
             break
         seen[row] = j
     assert L.first_repeat(rows) == want
+
+
+def test_least_period_is_the_least_shift_a_column_equals_itself_by():
+    rng = np.random.default_rng(1)
+    for _ in range(2000):
+        n = int(rng.integers(1, 200))
+        col = np.resize(rng.integers(0, 3, int(rng.integers(1, 40))).astype(np.uint8), n)
+        if rng.random() < 0.3:
+            col[rng.integers(0, n)] ^= 1
+        want = next((p for p in range(1, n // 2 + 1) if np.array_equal(col[:-p], col[p:])), None)
+        assert least_period(col) == want
