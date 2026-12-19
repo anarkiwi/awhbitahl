@@ -38,8 +38,9 @@ class Facts:
     ``entry_port`` ``[dir, data]`` port register values each entry was called with; with
     ``collect(..., ea=True)`` the effective-address evidence ``ea`` (:meth:`EA.records`); from
     a free-running machine (:mod:`awhbitahl.freerun`) the opcodes ``fetches`` per start, data
-    ``accesses`` per ``(pc, store)``, the interrupt ``entries`` ``{pc: kind}`` and the
-    ``entry_beams`` ``[line, line cycle]`` each handler was entered at."""
+    ``accesses`` per ``(pc, store)``, the interrupt ``entries`` ``{pc: kind}``, the
+    ``entry_beams`` ``[line, line cycle]`` each handler was entered at and the ``io_beams``
+    each I/O access ``(pc, addr, "read" | "write")`` was made at."""
 
     starts: list = field(default_factory=list)
     edges: list = field(default_factory=list)
@@ -54,6 +55,7 @@ class Facts:
     accesses: dict = field(default_factory=dict)
     entries: dict = field(default_factory=dict)
     entry_beams: dict = field(default_factory=dict)
+    io_beams: dict = field(default_factory=dict)
 
     def union(self, other):
         """The facts of both runs: every set field merged, ``page1`` ranges widened. ``ea`` is
@@ -68,11 +70,12 @@ class Facts:
             for k, vs in src.items():
                 ports[k].update(map(tuple, vs))
         out.entry_port = {k: sorted(map(list, v)) for k, v in ports.items()}
-        beams = defaultdict(set)
-        for src in (self.entry_beams, other.entry_beams):
-            for k, vs in src.items():
-                beams[k].update(map(tuple, vs))
-        out.entry_beams = {k: sorted(map(list, v)) for k, v in sorted(beams.items())}
+        for name in ("entry_beams", "io_beams"):
+            beams = defaultdict(set)
+            for src in (getattr(self, name), getattr(other, name)):
+                for k, vs in src.items():
+                    beams[k].update(map(tuple, vs))
+            setattr(out, name, {k: sorted(map(list, v)) for k, v in sorted(beams.items())})
         out.page1 = dict(self.page1)
         for pc, (lo, hi) in other.page1.items():
             old = out.page1.get(pc, (lo, hi))
@@ -104,6 +107,10 @@ class Facts:
             d["entries"] = {int(a): k for a, k in self.entries.items()}
         if self.entry_beams:
             d["entry_beams"] = {int(a): sorted(map(list, v)) for a, v in self.entry_beams.items()}
+        if self.io_beams:
+            d["io_beams"] = [
+                [int(p), int(a), k, sorted(map(list, v))] for (p, a, k), v in self.io_beams.items()
+            ]
         return d
 
     @classmethod
@@ -132,6 +139,10 @@ class Facts:
             entry_beams={
                 int(a): sorted([int(p), int(q)] for p, q in v)
                 for a, v in d.get("entry_beams", {}).items()
+            },
+            io_beams={
+                (int(p), int(a), str(k)): sorted([int(x), int(y)] for x, y in v)
+                for p, a, k, v in d.get("io_beams", [])
             },
         )
 

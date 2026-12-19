@@ -133,6 +133,36 @@ the machine's entry events. The handler of each event is the hardware vector's t
 the CPU port and vector bytes of that cycle (from recorder watches on `$00-$01` and
 `$FFFA-$FFFF`, taken once a frame, and the host's own writes).
 
+`io_beams` gives, per I/O access site `(pc, addr, kind)` (`kind` `"read"` or `"write"`, `addr`
+as the CPU addressed it, mirrors unfolded), the raster `[line, line cycle]` of each distinct
+position the access was made at while the trace was open. The accesses are those of a
+vagrant-moses watchpoint on `$D000-$DFFF` that reached a chip (VIC-II, SID, colour RAM, CIAs,
+I/O 1-2), so not RAM or CHARGEN under the I/O page; each is placed on its own bus cycle
+(`Stop.cycle`). Dummy accesses are left out, so a read-modify-write of a register is one read
+and one write. As in `entry_beams`, a site's list holds each beam position once, ascending, so
+it is bounded by the positions of a frame. In JSON it is a list of `[pc, addr, kind, beams]`.
+`Facts.union` joins both per key.
+
+### Inputs
+
+```python
+from vagrant_moses import inputs
+press = inputs.key_events(inputs.petscii("A"), 30_000, 2_000, 0)  # A down at 30000, up 2000 later
+f = freerun.run(image, entry, frames, segments, inputs=press)
+f = freerun.run(image, entry, frames, segments, inputs=[(20_000, "joy", 2, inputs.JOY_FIRE)])
+```
+
+`run`, `resume`, `play`, `states`, `stages` and `who_writes` take `inputs`, vagrant-moses
+input events `(cycle, kind, *args)`: `("key", row, col, down)`, `("joy", port, bits)` and
+`("restore", down)` (vagrant-moses `docs/c64.md`, *Joysticks, RESTORE and the input
+schedule*). `cycle` counts from the run's start: the machine's cycle when the traced run (or
+the run `states` cut) begins, the cycle `RunState.cycle` and `Stage.cycle` count from; for
+`resume`, the resumed state's; for `play`, each song's own start. They are scheduled on the
+machine before the run and applied natively at the start of their cycle. Pending events survive
+`clone()`, so the passes of `states`, `stages` and `who_writes` and each stage's fork see the
+same inputs at the same cycles, and the facts and states are the same for the same inputs. A
+negative cycle, or an event vagrant-moses does not take, is a `ValueError`.
+
 ### Run states and stages
 
 `states` and `stages` repeat a `run` (an `int` entry) or a `resume` (a dict of registers as

@@ -12,6 +12,7 @@ from cloudchaymber.isa import MEM_MODES, OPCODES
 from progs import assemble
 from vagrant_moses import roms as vroms
 from vagrant_moses import smc, vsf
+from vagrant_moses.machine import Machine
 
 from awhbitahl import freerun
 
@@ -49,6 +50,7 @@ ha:
   PHA
   LDA #$C0
   STA $D012
+  STA $D020
   LDA #lo(hb)
   STA $FFFE
   LDA #hi(hb)
@@ -129,6 +131,7 @@ def _both(monkeypatch, fn):
 def _same(new, old):
     d = new.to_dict()
     d.pop("entry_beams", None)
+    d.pop("io_beams", None)
     assert d == old.to_dict()
 
 
@@ -236,6 +239,59 @@ def test_entry_beams_round_trip_and_union(roms):
     u = f.union(g)
     assert [1, 2] in u.entry_beams[labels["ha"]] and u.entry_beams[0x10] == [[3, 4]]
     assert all(b in u.entry_beams[labels["ha"]] for b in f.entry_beams[labels["ha"]])
+
+
+def test_io_accesses_carry_their_bus_cycles_beam(roms):
+    """The handler at line $40 stores $D012 then $D020 a few cycles after its entry, and
+    acknowledges with a read and a write of $D019; the set-up's stores are on its own beam."""
+    img, labels, segments = _prog(RASTER)
+    f = freerun.run(img, 0xC000, 6, segments, roms)
+    ha = labels["ha"]
+    border = f.io_beams[(ha + 6, 0xD020, "write")]
+    assert {ln for ln, _ in border} == {0x40}
+    entry = [c for _, c in f.entry_beams[ha]]
+    assert all(0 < c - e < 30 for (_, c), e in zip(border, entry)) and len(border) == len(entry)
+    raster = [c for _, c in f.io_beams[(ha + 3, 0xD012, "write")]]
+    assert [c + 4 for c in raster] == [c for _, c in border]
+    ack = labels["hb"] - 5
+    reads, writes = f.io_beams[(ack, 0xD019, "read")], f.io_beams[(ack, 0xD019, "write")]
+    assert all(w[1] - r[1] == 2 and w[0] == r[0] == 0x40 for r, w in zip(reads, writes))
+    assert {ln for ln, _ in f.io_beams[(labels["hb"] + 3, 0xD012, "write")]} == {0xC0}
+    for (pc, addr, kind), beams in f.io_beams.items():
+        assert pc in f.starts and 0xD000 <= addr <= 0xDFFF and beams
+        assert addr in f.accesses[(pc, kind == "write")]
+    assert sorted({(p, a) for p, a, _ in f.io_beams}) == sorted(
+        {(p, a) for (p, _), v in f.accesses.items() for a in v if 0xD000 <= a <= 0xDFFF}
+    )
+
+
+def test_watched_takes_the_hits_still_waiting_when_closed():
+    """An ``INC`` of an I/O register reads then writes it at one decode: the run stops at the
+    read, and closing takes the write still waiting."""
+    m = Machine()
+    m.ram[0x1000:0x1006] = bytes([0xEE, 0x20, 0xD0, 0x4C, 0x03, 0x10])
+    m.run(m.reset(0x1000) + 1)
+    w = freerun._Watched(m)  # pylint: disable=protected-access
+    m.run(m.cycle + 100)
+    m.stop = False
+    w.take(m.last_stop)
+    assert [h[1:3] for h in w.hits] == [(0xD020, False)]
+    w.close()
+    assert [h[:3] for h in w.hits] == [(0x1000, 0xD020, False), (0x1000, 0xD020, True)]
+    assert w.hits[1][3] > w.hits[0][3] and not m.watchpoints()
+
+
+def test_io_beams_round_trip_and_union(roms):
+    img, labels, segments = _prog(RASTER)
+    f = freerun.run(img, 0xC000, 3, segments, roms)
+    back = type(f).loads(f.dumps())
+    assert back.io_beams == f.io_beams and back == f
+    site = (labels["ha"] + 6, 0xD020, "write")
+    g = type(f)(io_beams={site: [[1, 2]], (0x10, 0xD400, "read"): [[3, 4]]})
+    u = f.union(g)
+    assert u.io_beams[site] == sorted(f.io_beams[site] + [[1, 2]])
+    assert u.io_beams[(0x10, 0xD400, "read")] == [[3, 4]]
+    assert "io_beams" not in type(f)().to_dict()
 
 
 def test_run_states_carry_the_beam(roms):

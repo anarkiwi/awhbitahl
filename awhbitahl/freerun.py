@@ -54,6 +54,7 @@ _BASES = {mm.BASIC: mm.BASIC_BASE, mm.KERNAL: mm.KERNAL_BASE, mm.CHARGEN: mm.CHA
 _NMI = smc.SOURCES.index("nmi") if "nmi" in smc.SOURCES else 0
 _LOG = 1 << 16
 _I = 0x04
+_CHIPS = frozenset(smc.TARGETS) - {"ram"}
 
 
 class Call(NamedTuple):
@@ -138,6 +139,7 @@ class _Host:
         self.entry_port = defaultdict(set)
         self.sites, self.idling = set(), idle is not None
         self.phased, self.hosted, self.tick, self.step = [], [], None, 0
+        self.watch = None
 
     def arm(self, sites=()):
         """Trap at ``sites`` and the idle loop."""
@@ -246,17 +248,22 @@ class _Host:
         own = pbar is None and desc is not None
         if own:
             pbar = tqdm(total=end - self.m.cycle, desc=desc, unit="cyc", unit_scale=True)
+        ticked = self.m.cycle
         while self.m.cycle < end and not self.m.jammed:
             before = self.m.cycle
             due = self.due if self.due is not None and self.due > before else end
-            limit = min(due, end, before + self.step) if self.step else min(due, end)
+            limit = min(due, end, ticked + self.step) if self.step else min(due, end)
             self.m.run(limit)
             self.m.stop = False
+            if self.watch is not None:
+                self.watch.take(self.m.last_stop)
             if self.due is not None and self.m.cycle >= self.due:
                 self.idling = True
                 self._rearm(self.m)
-            if self.tick is not None:
-                self.tick()
+            tick = self.tick if self.m.cycle >= ticked + self.step else None
+            if tick is not None:
+                tick()
+                ticked = self.m.cycle
             if pbar is not None:
                 pbar.update(self.m.cycle - before)
         if own:
@@ -266,6 +273,16 @@ class _Host:
 def _loop(m, idle):
     """Place the idle loop, a ``JMP`` to itself, at ``idle``."""
     m.ram[idle : idle + 3] = bytes([0x4C, idle & 0xFF, idle >> 8])
+
+
+def _schedule(m, inputs):
+    """``m`` with the input events ``inputs`` scheduled, their cycles counted from its cycle now
+    (``ValueError``: an event before it, or one vagrant-moses does not take)."""
+    events = [tuple(e) for e in inputs]
+    if any(e[0] < 0 for e in events):
+        raise ValueError("an input's cycle counts from the run's start: it cannot be negative")
+    m.schedule_inputs([(m.cycle + int(e[0]),) + e[1:] for e in events])
+    return m
 
 
 def observe(
@@ -335,15 +352,11 @@ class _Entries:
     def beams(self, host, entries):
         """``{handler: [[line, line cycle], ...]}`` for the handlers of ``entries``, from the
         entries made while the trace's phase was open (as the :class:`_Host` ``host`` ran)."""
-        phased = host.phased
         events = [(c, n) for c, n in self.m.events if c >= self.t0 and n.endswith("_entry")]
         if not events or not entries:
             return {}
         cycles = np.array([c for c, _ in events], np.int64)
-        marks = np.array([c for c, _ in phased] or [self.t0], np.int64)
-        opened = np.array([o for _, o in phased] or [False], bool)
-        at = np.searchsorted(marks, cycles, "right") - 1
-        live = (at >= 0) & opened[np.maximum(at, 0)]
+        live = _open(host.phased, self.t0, cycles)
         held = self._held(cycles, host.hosted)
         bits = (held[1] | ~held[0]) & 7
         nmi = np.array([n.startswith("nmi") for _, n in events], bool)
@@ -360,10 +373,53 @@ class _Entries:
         return {h: sorted(map(list, v)) for h, v in sorted(out.items())}
 
 
+def _open(phased, t0, cycles):
+    """Whether the trace's phase was open at each of ``cycles``, given the ``(cycle, open)``
+    marks ``phased`` of a run from ``t0``."""
+    marks = np.array([c for c, _ in phased] or [t0], np.int64)
+    opened = np.array([o for _, o in phased] or [False], bool)
+    at = np.searchsorted(marks, cycles, "right") - 1
+    return (at >= 0) & opened[np.maximum(at, 0)]
+
+
+class _Watched:
+    """The CPU's data accesses to the I/O chips in a run on ``m``, from a watchpoint on the I/O
+    page: each one's pc, address, write flag and own bus cycle; dummy accesses are not kept."""
+
+    def __init__(self, m):
+        self.m, self.t0, self.hits = m, m.cycle, []
+        self.id = m.watchpoint(mm.IO_BASE, mm.IO_LAST, "rw", dummy=False)
+
+    def take(self, stop):
+        """Keep ``stop`` (a run's ``last_stop``) if it is an access to an I/O chip."""
+        if stop is not None and stop.reason == "watch" and stop.chip in _CHIPS:
+            self.hits.append((stop.pc, stop.addr, stop.write, stop.cycle))
+
+    def close(self):
+        """Take the hits still waiting and clear the watchpoint."""
+        for _ in range(self.m.pending_hits()):
+            self.m.run(self.m.cycle + 1)
+            self.m.stop = False
+            self.take(self.m.last_stop)
+        self.m.clear_watchpoint(self.id)
+
+    def beams(self, host):
+        """``{(pc, addr, kind): [[line, line cycle], ...]}``, ``kind`` ``"read"`` or ``"write"``,
+        for the accesses made while the trace's phase was open (as the :class:`_Host` ran)."""
+        pc, addr, write, cycle = np.array(self.hits, np.int64).reshape(-1, 4).T
+        live = _open(host.phased, self.t0, cycle)
+        _, line, cyc = self.m.beam(cycle[live])
+        out = defaultdict(set)
+        rows = zip(pc[live], addr[live], write[live], np.asarray(line), np.asarray(cyc))
+        for p, a, w, ln, cy in rows:
+            out[(int(p), int(a), "write" if w else "read")].add((int(ln), int(cy)))
+        return {k: sorted(map(list, v)) for k, v in sorted(out.items())}
+
+
 def _trace(m, end, proto, desc=None, roms=None):
     """The native trace of ``m`` run by a fork of ``proto`` to cycle ``end``: ``(facts,
-    host, entries)``, ``entries`` the :class:`_Entries` of the run given ``roms``, else None.
-    ``m`` is left disarmed where the run ended."""
+    host, entries)``; given ``roms``, ``entries`` is the :class:`_Entries` of the run and
+    ``host.watch`` its :class:`_Watched`, else None. ``m`` is left disarmed where it ended."""
     rec = smc.Recorder(m, bytes(m.ram), banked=True)
     tr = smc.Tracer(rec, smc.trace_table(), NOWHERE if proto.idle is None else proto.idle, WINDOW)
     rec.begin()
@@ -372,8 +428,11 @@ def _trace(m, end, proto, desc=None, roms=None):
     if roms is not None:
         entries = _Entries(m, rec, roms)
         one.tick, one.step = entries.take, frame_cycles(m.ntsc)
+        one.watch = _Watched(m)
     one.arm()
     one.go(end, desc)
+    if one.watch is not None:
+        one.watch.close()
     rec.finish()
     facts = tr.facts()
     if entries is not None:
@@ -405,6 +464,7 @@ def _observe(m, roms, cycles, proto, progress):
         accesses={(p, bool(st)): sorted(v) for (p, st), v in sorted(f.accesses)},
         entries=entries,
         entry_beams=seen.beams(one, entries),
+        io_beams=one.watch.beams(one),
     )
 
 
@@ -416,11 +476,13 @@ def _placed(image, segments, roms, ntsc):
     return m
 
 
-def run(image, entry, frames, segments, roms=None, ntsc=False, progress=False):
+# pylint: disable-next=too-many-arguments,too-many-positional-arguments
+def run(image, entry, frames, segments, roms=None, ntsc=False, progress=False, inputs=()):
     """Facts of ``frames`` frames of a booted C64 with ``image``'s ``segments`` (``[lo, hi)``)
-    placed, entered at ``entry`` from BASIC's idle state as ``SYS`` enters it."""
+    placed, entered at ``entry`` from BASIC's idle state as ``SYS`` enters it; ``inputs`` are
+    vagrant-moses input events ``(cycle, kind, *args)``, ``cycle`` counted from the run's start."""
     roms = real_roms() if roms is None else roms
-    m = _placed(image, segments, roms, ntsc)
+    m = _schedule(_placed(image, segments, roms, ntsc), inputs)
     cycles = frames * frame_cycles(ntsc)
     return observe(m, roms, cycles, [Call(entry)], segments=segments, progress=progress)
 
@@ -442,13 +504,14 @@ def _resumed(image, regs, roms, ntsc, chips):
 
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-def resume(image, regs, frames, roms=None, ntsc=False, progress=False, chips=None):
+def resume(image, regs, frames, roms=None, ntsc=False, progress=False, chips=None, inputs=()):
     """Facts of ``frames`` frames of a booted C64 given ``image`` as its whole RAM and the CPU
     ``regs``: ``pc``, and any of ``a``, ``x``, ``y``, ``sp``, ``p``, ``port_dir``,
     ``port_data`` (else the booted machine's); ``chips``, an x64sc snapshot (VSF) the RAM
-    came from, gives the CIAs, VIC-II, SIDs and REU their state there and PAL or NTSC."""
+    came from, gives the chips' state and PAL or NTSC. ``inputs`` count from the resume."""
     roms = real_roms() if roms is None else roms
     m, start = _resumed(image, regs, roms, ntsc, chips)
+    _schedule(m, inputs)
     return observe(m, roms, frames * frame_cycles(m.ntsc), regs=start, progress=progress)
 
 
@@ -464,18 +527,27 @@ def mask(m):
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
 def play(
-    image, segments, entries, songs, frames, roms=None, ntsc=False, quiet=True, progress=False
+    image,
+    segments,
+    entries,
+    songs,
+    frames,
+    roms=None,
+    ntsc=False,
+    quiet=True,
+    progress=False,
+    inputs=(),
 ):
     """Facts of a tune on a booted C64 with ``image``'s ``segments`` placed, per song (from 1):
     init with A the song less one, then play once a frame, for ``frames`` frames. ``entries``
     is ``((init, port), (play, port))`` (play None: none) with each one's ``$01``; ``quiet``
-    masks the interrupts first (:func:`mask`, a PSID), else the KERNAL's run (an RSID)."""
+    masks the interrupts first (:func:`mask`, a PSID), else not (an RSID). ``inputs`` per song."""
     roms = real_roms() if roms is None else roms
     (init, init_port), (play_pc, play_port) = entries
     frame = frame_cycles(ntsc)
     out = Facts()
     for song in songs:
-        m = _placed(image, segments, roms, ntsc)
+        m = _schedule(_placed(image, segments, roms, ntsc), inputs)
         if quiet:
             mask(m)
         rep = Call(play_pc, 0, play_port, True) if play_pc else None
@@ -670,20 +742,20 @@ class _Plan(NamedTuple):
 
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-def _plan(image, entry, segments, roms, ntsc, chips=None):
+def _plan(image, entry, segments, roms, ntsc, chips=None, inputs=()):
     """The :class:`_Plan` of a run entered at ``entry`` as ``SYS`` enters it with ``image``'s
     ``segments`` placed, or (``entry`` a dict of registers) resumed with ``image`` as RAM and
-    the snapshot ``chips``, as :func:`resume`.
+    the snapshot ``chips``, as :func:`resume`; ``inputs`` scheduled, which every clone keeps.
 
     Raises:
       ValueError: ``chips`` with an ``entry`` that is not a dict of registers.
     """
     if isinstance(entry, dict):
         m, start = _resumed(image, entry, roms, ntsc, chips)
-        return _Plan(m, start, None, [])
+        return _Plan(_schedule(m, inputs), start, None, [])
     if chips is not None:
         raise ValueError("chips resume a snapshot: entry must be a dict of registers")
-    m = _placed(image, segments, roms, ntsc)
+    m = _schedule(_placed(image, segments, roms, ntsc), inputs)
     idle = _idle(m, segments)
     _loop(m, idle)
     return _Plan(m, {"pc": idle}, idle, [Call(entry)])
@@ -808,6 +880,7 @@ def states(
     ntsc=False,
     progress=False,
     chips=None,
+    inputs=(),
 ):
     """The :class:`RunState` at each :class:`Cut` (or :func:`cut` text) of ``at``, None for one
     the run never reaches, in a run of ``frames`` frames of a booted C64: entered at ``entry``
@@ -815,19 +888,21 @@ def states(
     or, ``entry`` a dict of registers, given ``image`` as RAM (and ``chips``) as :func:`resume`."""
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     roms = real_roms() if roms is None else roms
-    plan = _plan(image, entry, segments, roms, ntsc, chips)
+    plan = _plan(image, entry, segments, roms, ntsc, chips, inputs)
     want = _at(plan, _total(frames, plan.m), at, progress)
     got = _replay(plan, sorted({w for w in want if w is not None}), (), progress)
     return [None if w is None else got[w][0] for w in want]
 
 
-# pylint: disable-next=too-many-arguments,too-many-positional-arguments
-def stages(image, entry, frames, segments=(), roms=None, ntsc=False, progress=False, chips=None):
+def stages(
+    image, entry, frames, segments=(), roms=None, ntsc=False, progress=False, chips=None, inputs=()
+):
     """The :class:`Stage` list of a run (as :func:`states` runs it): a stage starts at the run's
     start, then at each first execution of a byte the run wrote there since its start, or since
     the stage cut of the run of written bytes it lies in; an address cuts once."""
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
     roms = real_roms() if roms is None else roms
-    plan = _plan(image, entry, segments, roms, ntsc, chips)
+    plan = _plan(image, entry, segments, roms, ntsc, chips, inputs)
     total = _total(frames, plan.m)
     cand, wrote = _candidates(plan, total, progress)
     found, _, _, end = _cuts(plan, total, cand, (), (), progress, wrote)
@@ -890,6 +965,7 @@ def who_writes(
     ntsc=False,
     progress=False,
     chips=None,
+    inputs=(),
 ):
     """:class:`WhoWrites` of ``lo..hi`` (inclusive; ``hi`` None: ``lo`` alone) in a run as
     :func:`states` runs it, up to the :class:`Cut` ``at`` (None if the run never reaches it):
@@ -898,7 +974,7 @@ def who_writes(
     # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     hi = lo if hi is None else hi
     roms = real_roms() if roms is None else roms
-    plan = _plan(image, entry, segments, roms, ntsc, chips)
+    plan = _plan(image, entry, segments, roms, ntsc, chips, inputs)
     until = _at(plan, _total(frames, plan.m), [at], progress)[0]
     if until is None:
         return None
