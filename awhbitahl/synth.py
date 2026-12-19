@@ -242,7 +242,7 @@ def _valued(image, regs, pc, code, data):
 
 def _slot_keys(image, regs, pc):
     """``(slots, pairs)``: the keys of the call's data accesses and pairs, as
-    :func:`awhbitahl.facts.slots` has them."""
+    :data:`awhbitahl.facts.SLOT_TABLES` place them."""
     _, keys, pairs, _ = _machine(image, regs).slot_calls(
         pc, 0, MAX_CYCLES, 1, image, *F.SLOT_TABLES
     )

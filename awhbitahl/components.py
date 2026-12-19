@@ -1,23 +1,18 @@
-"""Autonomous components of a repeatedly called, input-free routine, their cycles, and the calls
-that cover everything it can do.
-
-:func:`census` runs the calls once, sorting them into classes by what a learner sees of each;
-:func:`learn` taints each class's first call with the state before it natively, :func:`cycles`
-measures each closure's first repeat on a :func:`trajectory`, :func:`cover_calls` combines them.
-:func:`explicit` gives the data-only flows, value apart from address, constants by where read.
+"""Calls of a repeatedly called routine on the native core and the autonomous components a
+learner result gives: a :class:`Calls` census runs on as more calls are asked for, and
+:func:`_components` reads persistent cells, dependences, closures, sites and bit masks off a
+learner result.
 """
 
-import math
 from dataclasses import dataclass, field, replace
 
 import numpy as np
-from cloudchaymber.flow.graph import control_dependence
 from cloudchaymber.flow.semantics import REGISTERS
 from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
 from tqdm import tqdm
 
-from awhbitahl.native import CONST, MPU, REG, Census, Digraph, Learner, mpu_of, periods_of
+from awhbitahl.native import CONST, MPU, REG, Census, Digraph, mpu_of
 
 __all__ = [
     "REG",
@@ -30,28 +25,16 @@ __all__ = [
     "ACCESSES",
     "SITE_BITS",
     "Components",
-    "Cycles",
-    "Flows",
     "location",
     "machine",
-    "control",
-    "census",
     "Calls",
-    "learn",
-    "explicit",
     "Graph",
     "closures",
     "site_taints",
     "closure_order",
-    "trajectory",
-    "cycles",
-    "widen",
-    "cover_calls",
-    "cover",
     "drive",
     "edge_pairs",
     "excluded",
-    "masked",
     "bit_masks",
     "spans",
 ]
@@ -65,7 +48,6 @@ ACCESSES = ("load", "stack load", "store", "stack store", "read", "write")
 _KINDS = (LOAD, STORE, CONTROL, VALUE)
 #: A learner site key is ``(pc << 2 | kind) << SITE_BITS | loc``.
 SITE_BITS = 18
-_PER = ("stored", "addressed", "gated")
 
 
 def location(loc):
@@ -78,7 +60,8 @@ def location(loc):
 
 @dataclass(frozen=True)
 class Components:
-    """What :func:`learn` found over ``calls`` calls; locations as :func:`location` names them.
+    """What a learner result gives over ``calls`` calls (:func:`_components`); locations as
+    :func:`location` names them.
 
     Attributes:
         persistent: the locations some call reads before writing and some call writes.
@@ -92,7 +75,6 @@ class Components:
             store (:data:`STORE`) there, where control goes from it (:data:`CONTROL`), or the
             byte a data store there stores (:data:`VALUE`).
         calls: the calls learned from.
-        exits: the instructions that ended a call.
         masks: each persistent location's bits some site or such bits of a location depend on,
             where not every bit (:func:`bit_masks`); a location's other bits take no part in a
             repeat.
@@ -106,58 +88,7 @@ class Components:
     edges: frozenset = field(repr=False)
     sites: dict = field(repr=False)
     calls: int = 0
-    exits: tuple = field(default=(), repr=False)
     masks: dict = field(default_factory=dict, repr=False)
-
-
-@dataclass(frozen=True)
-class Cycles:
-    """First repeats of each closure and of the feed set over a trajectory, and conflicts.
-
-    Attributes:
-        closures: closure index to ``(preperiod, period)``, None if it does not repeat.
-        feed: the feed set's ``(preperiod, period)`` or None.
-        conflicts: closure index or ``"feed"`` to ``(t1, t2, cells)``: entries equal on it with
-            unequal successors, and the persistent cells outside it that differ between them.
-        calls: the calls the trajectory ran.
-    """
-
-    closures: dict
-    feed: tuple
-    conflicts: dict
-    calls: int
-
-    @property
-    def orbit(self):
-        """``(preperiod, period)`` of all the closures together, None if one does not repeat."""
-        if any(c is None for c in self.closures.values()):
-            return None
-        mu = max((c[0] for c in self.closures.values()), default=0)
-        return mu, math.lcm(*(c[1] for c in self.closures.values()))
-
-
-@dataclass(frozen=True)
-class Flows:
-    """What :func:`explicit` found over ``calls`` calls, by data alone.
-
-    Attributes:
-        deps: each location written to the entry locations (and :data:`CONST` + pc constants)
-            its end-of-call value depends on by data, itself included.
-        sites: ``(pc, kind)`` as :attr:`Components.sites`, each taint explicit.
-        stored: each memory location a data store reaches to the explicit taints of the bytes
-            stored there, over every store.
-        addressed: as ``stored``, the taints of those stores' addresses.
-        gated: as ``stored``, the conditions those stores are under (transitively) and those
-            of the branches its store sites are control dependent on that a call ran.
-        calls: the calls learned from.
-    """
-
-    deps: dict
-    sites: dict = field(repr=False)
-    stored: dict = field(default_factory=dict, repr=False)
-    addressed: dict = field(default_factory=dict, repr=False)
-    gated: dict = field(default_factory=dict, repr=False)
-    calls: int = 0
 
 
 def machine(state):
@@ -196,18 +127,6 @@ def drive(run, calls, desc, update=None):
         total=calls, desc=desc, unit="call", disable=calls <= CHUNK, mininterval=1
     ) as progress:
         chunks(progress.update)
-
-
-# pylint: disable-next=too-many-arguments,too-many-positional-arguments
-def starts(state, pc, bounds, acc, max_cycles, remap=None):
-    """A :func:`machine` per part of the calls of ``pc`` cut at ``bounds`` (from 0 to the last
-    call), each where a plain replay of the calls before it gets."""
-    m, out = machine(state), []
-    for a, b in zip(bounds, bounds[1:]):
-        out.append(machine(m))
-        if b < bounds[-1]:
-            drive(lambda n: m.trajectory(pc, acc, max_cycles, n, [pc], remap)[0], b - a, "replay")
-    return out
 
 
 def excluded(locs, bounds):
@@ -310,15 +229,9 @@ def edge_pairs(keys):
     return list(zip((e >> 16).tolist(), (e & 0xFFFF).tolist()))
 
 
-def census(state, pc, calls, cells=(), *, acc=0, max_cycles=MAX_CYCLES, remap=None):
-    """A :class:`~awhbitahl.native.Census` of ``calls`` calls of ``pc`` with ``A = acc``
-    from ``state`` (see :func:`machine`), ``remap`` applied, ``cells`` recorded at each entry."""
-    return Calls(state, pc, cells, acc=acc, max_cycles=max_cycles, remap=remap).run(calls).census
-
-
 class Calls:
     """The calls of ``pc`` with ``A = acc`` from ``state`` (see :func:`machine`), ``remap``
-    applied: a :func:`census` recording ``cells`` that runs on as more calls are asked for."""
+    applied: a census recording ``cells`` that runs on as more calls are asked for."""
 
     # pylint: disable-next=too-many-arguments
     def __init__(self, state, pc, cells=(), *, acc=0, max_cycles=MAX_CYCLES, remap=None):
@@ -333,7 +246,7 @@ class Calls:
         return self.census.calls
 
     def run(self, calls):
-        """These calls run on to ``calls``; raises (as :func:`census`) where a call fails, the
+        """These calls run on to ``calls``; raises where a call fails, the
         census then holding it as its last, and on any call asked for after it."""
         if self.failed is not None and calls > self.calls:
             raise self.failed
@@ -360,32 +273,6 @@ class Calls:
         col = {c: i for i, c in enumerate(self.cells)}
         return rows[:, [col[c] for c in cells]]
 
-    def holds(self, cells):
-        """Whether these calls record every one of ``cells``."""
-        return set(cells) <= set(self.cells)
-
-    def repeat(self, cells, limit, start=1, masks=None):
-        """The calls before the first entry at which the ``cells`` (of these calls' cells)
-        repeat an earlier entry (its preperiod plus period; 1 for no cells), each cell's bits
-        outside its mask of ``masks`` aside (:func:`masked`), running on from ``start`` calls,
-        doubling, to the ``limit + 1`` that show a repeat within ``limit``; None where none
-        does. A call that fails stops the run there (:attr:`failed`)."""
-        col = {c: i for i, c in enumerate(self.cells)}
-        cols = sorted(col[c] for c in cells)
-        n = min(max(start, 1), limit + 1)
-        while True:
-            try:
-                self.run(max(n, self.calls))
-            except RuntimeError:
-                pass
-            rows = masked(self.rows(), self.cells, masks)
-            first = periods_of(rows, [cols])[0][0] if cols else (0, 1)
-            if first is not None and sum(first) < self.calls:
-                return sum(first)
-            if self.failed is not None or self.calls > limit:
-                return None
-            n = min(2 * self.calls, limit + 1)
-
     def seen(self, name, calls):
         """``(items, at)``: the items of :meth:`~awhbitahl.native.Census.firsts`
         ``name`` first seen in the first ``calls`` calls, in order of first sight, and the call
@@ -400,43 +287,6 @@ class Calls:
 def _rows(cen, cells):
     """The census' rows of its ``cells`` as uint8 ``[calls, len(cells)]``, by column."""
     return np.frombuffer(cen.columns(), np.uint8).reshape(len(cells), cen.calls).T
-
-
-def _prefix(cen, calls):
-    """``(control, written, seen)`` of the first ``calls`` calls of census ``cen``: as
-    :func:`control` gives them, and how many edges, exits and written addresses they saw."""
-    got = cen.firsts()
-
-    def first(name, dtype):
-        items, at = got[name]
-        n = int(np.searchsorted(np.frombuffer(at, np.uint32), calls))
-        return np.sort(np.frombuffer(items, dtype)[:n])
-
-    edges, exits, written = (
-        first("edges", np.uint64),
-        first("exits", np.uint16),
-        first("written", np.uint16),
-    )
-    cd = control_dependence(edge_pairs(edges.tobytes()) + [(x, -1) for x in exits.tolist()])
-    seen = (len(edges), len(exits), len(written))
-    return {p: sorted(b) for p, b in cd.items()}, written.tolist(), seen
-
-
-def control(state, pc, calls, *, acc=0, max_cycles=MAX_CYCLES, remap=None):
-    """``(control, written)`` of ``calls`` calls of ``pc`` from ``state``: ``{pc: branches}`` it
-    is directly control dependent on (:func:`~cloudchaymber.flow.graph.control_dependence`, each
-    call's last instruction leading to the exit), and the memory the calls write."""
-    cen = census(state, pc, calls, acc=acc, max_cycles=max_cycles, remap=remap)
-    return _prefix(cen, calls)[:2]
-
-
-def masked(rows, cells, masks):
-    """uint8 ``rows`` (a column per one of ``cells``) with each column's bits outside its
-    location's mask of ``masks`` (``{loc: mask}``, every bit where absent) cleared."""
-    if not masks:
-        return rows
-    m = np.array([masks.get(c, 0xFF) for c in cells], np.uint8)
-    return np.ascontiguousarray(rows & m)
 
 
 def bit_facts(got):
@@ -490,40 +340,6 @@ def _by_loc(raw):
     return out
 
 
-@dataclass
-class _Run:
-    """A :class:`Learner` over the first ``calls`` calls of a census, with the ``seen`` of
-    :func:`_prefix` it was made with and the machine it runs on."""
-
-    learner: Learner
-    machine: MPU
-    seen: tuple
-    calls: int = 0
-
-
-# pylint: disable-next=too-many-arguments,too-many-positional-arguments
-def _learn_on(state, pc, cen, calls, explicit_, kw, run=None):
-    """``run`` (a :class:`_Run`) taken on to ``calls`` calls of census ``cen`` of ``pc`` from
-    ``state``, or a new one where ``run`` is None or those calls see more than its calls did.
-
-    Learning is a function of each call's class (its instructions, opcodes and the locations
-    of its accesses, in order), of the control dependences and of the memory the calls write,
-    so only each class's first call is tainted; the next calls extend a learner whose calls
-    saw every edge, exit and written address they do, as relearning them all would."""
-    cd, written, seen = _prefix(cen, calls)
-    if run is None or run.seen != seen:
-        run = _Run(Learner(cd, written, explicit_, bits=not explicit_), machine(state), seen)
-    acc, max_cycles, remap = kw["acc"], kw["max_cycles"], kw["remap"]
-    learner, m = run.learner, run.machine
-    drive(
-        lambda n: m.learn(learner, pc, acc, max_cycles, n, remap, census=cen),
-        calls - run.calls,
-        "explicit" if explicit_ else "learn",
-    )
-    run.calls = calls
-    return run
-
-
 def _sites(got):
     """``{(pc, kind): frozenset}`` of a ``Learner`` result's sites."""
     s = np.frombuffer(got["sites"], np.uint64)
@@ -549,225 +365,7 @@ def _components(got, calls, exclude):
         edges=frozenset(edge_pairs(got["edges"])),
         sites=_sites(got),
         calls=calls,
-        exits=tuple(np.frombuffer(got.get("exits", b""), np.uint16).tolist()),
         masks=bit_masks(got, persistent),
     )
     tainted = _tainted(comps)
     return replace(comps, feed=g.ancestors(tainted), feeding=_feeding(cls, tainted))
-
-
-# pylint: disable-next=too-many-arguments
-def learn(
-    state, pc, calls, *, acc=0, max_cycles=MAX_CYCLES, remap=None, exclude=(STACK,), ran=None
-):
-    """:class:`Components` of ``calls`` calls of ``pc`` with ``A = acc`` from ``state`` (see
-    :func:`machine`), ``remap`` (a :class:`~awhbitahl.native.Remap`) applied; addresses
-    in ``exclude`` are never persistent. ``ran``, :class:`Calls` of the same calls, gives the
-    census, run on as far as it needs."""
-    kw = {"acc": acc, "max_cycles": max_cycles, "remap": remap}
-    ran = Calls(state, pc, **kw) if ran is None else ran
-    return _relearned(state, pc, ran.run(max(ran.calls, calls)).census, calls, exclude, kw)[1]
-
-
-# pylint: disable-next=too-many-arguments,too-many-positional-arguments
-def _relearned(state, pc, cen, calls, exclude, kw, run=None):
-    """``(run, comps)``: :func:`_learn_on` of census ``cen`` taken on to ``calls`` calls
-    (``run`` as it takes it) and its :class:`Components`, ``exclude`` never persistent."""
-    run = _learn_on(state, pc, cen, calls, False, kw, run)
-    return run, _components(run.learner.learned(), calls, exclude)
-
-
-def explicit(state, pc, calls, *, acc=0, max_cycles=MAX_CYCLES, remap=None):
-    """:class:`Flows` of ``calls`` calls of ``pc`` (as :func:`learn`), by data alone.
-
-    Each load's value is apart from its address; a data load of a location no call writes at
-    ``pc`` is the constant :data:`CONST` + ``pc``. Control enters only ``gated``."""
-    kw = {"acc": acc, "max_cycles": max_cycles, "remap": remap}
-    cen = census(state, pc, calls, **kw)
-    got = _learn_on(state, pc, cen, calls, True, kw).learner.learned()
-    per = {k: {loc: frozenset(v) for loc, v in _by_loc(got[k]).items()} for k in _PER}
-    deps = {k: frozenset(v) for k, v in _by_loc(got["deps"]).items()}
-    return Flows(deps=deps, sites=_sites(got), calls=calls, **per)
-
-
-def trajectory(state, pc, cells, calls, *, acc=0, max_cycles=MAX_CYCLES, remap=None):
-    """uint8 ``[calls + 1, len(cells)]``: the values of the locations ``cells`` at the entry of
-    each of ``calls + 1`` calls of ``pc`` from ``state`` (see :func:`learn`)."""
-    if not cells:
-        return np.zeros((calls + 1, 0), np.uint8)
-    m = machine(state)
-    rows = []
-
-    def run(k):
-        stop, r = m.trajectory(pc, acc, max_cycles, k, cells, remap)
-        rows.append(r)
-        return stop
-
-    drive(run, calls + 1, "trajectory")
-    return np.concatenate(rows)
-
-
-def _measure(rows, comps, known=None):
-    """:class:`Cycles` of ``comps`` on ``rows``: a projection repeating first at
-    ``(mu, lam)`` is autonomous on ``rows`` iff it has period ``lam`` from ``mu`` on. ``known``
-    holds the native :func:`~awhbitahl.native.periods_of` of column sets measured."""
-    known = {} if known is None else known
-    if not (rows.flags.c_contiguous or rows.flags.f_contiguous):
-        rows = np.ascontiguousarray(rows)
-    col = {c: i for i, c in enumerate(comps.persistent)}
-    sets = [*enumerate(comps.closures), ("feed", comps.feed)]
-    sets = [(key, tuple(sorted(col[c] for c in cells))) for key, cells in sets]
-    new = sorted({cols for _, cols in sets if cols and cols not in known})
-    known.update(zip(new, periods_of(rows, [list(c) for c in new]) if new else ()))
-    out, conflicts = {}, {}
-    for key, cols in sets:
-        if not cols:
-            out[key] = (0, 1)
-            continue
-        out[key], t1 = known[cols]
-        if t1 is not None:
-            lam = out[key][1]
-            diff = set(np.flatnonzero(rows[t1] != rows[t1 + lam]).tolist()) - set(cols)
-            conflicts[key] = (t1, t1 + lam, frozenset(comps.persistent[i] for i in diff))
-    feed = out.pop("feed")
-    return Cycles(closures=out, feed=feed, conflicts=conflicts, calls=len(rows) - 1)
-
-
-def cycles(state, pc, comps, limit, *, acc=0, max_cycles=MAX_CYCLES, remap=None, rows=None):
-    """:class:`Cycles` of ``comps`` over a :func:`trajectory` of ``limit`` calls (or ``rows``,
-    one over ``comps.persistent``)."""
-    if rows is None:
-        rows = trajectory(
-            state, pc, comps.persistent, limit, acc=acc, max_cycles=max_cycles, remap=remap
-        )
-    return _measure(masked(np.asarray(rows, np.uint8), comps.persistent, comps.masks), comps)
-
-
-def widen(comps, cyc):
-    """``comps`` with each conflicting closure (and the feed set) joined by the cells that told
-    its conflicting entries apart and their ancestors; closures inside another are dropped."""
-    _, g = closures(comps.deps, comps.persistent)
-    cls, feed = list(comps.closures), comps.feed
-    for key, (_t1, _t2, cells) in cyc.conflicts.items():
-        if key == "feed":
-            feed = feed | g.ancestors(cells)
-        else:
-            cls[key] = cls[key] | g.ancestors(cells)
-    cls = sorted(set(cls), key=closure_order)
-    cls = tuple(c for c in cls if not any(c < d for d in cls))
-    return replace(comps, closures=cls, feed=feed, feeding=_feeding(cls, _tainted(comps)))
-
-
-def _autonomous(rows, comps):
-    """``(cycles, comps)``: ``comps`` widened until no closure conflicts on ``rows``, each
-    column's bits outside its location's mask aside."""
-    rows, known = masked(rows, comps.persistent, comps.masks), {}
-    while True:
-        cyc = _measure(rows, comps, known)
-        if not cyc.conflicts:
-            return cyc, comps
-        wider = widen(comps, cyc)
-        if wider == comps:
-            raise RuntimeError("conflicts no persistent cell explains: %r" % cyc.conflicts)
-        comps = wider
-
-
-# pylint: disable-next=too-many-arguments,too-many-locals
-def cover_calls(
-    state,
-    pc,
-    comps,
-    limit,
-    *,
-    acc=0,
-    max_cycles=MAX_CYCLES,
-    remap=None,
-    exclude=(STACK,),
-    ran=None,
-):
-    """``(calls, comps)``: the calls from ``state`` after which every data access and control
-    edge has been seen (the feed set's preperiod plus period; None if it does not repeat within
-    ``limit``), ``comps`` relearned over at least ``calls`` calls and widened until autonomous.
-
-    One :func:`census` of the ``limit + 1`` calls gives the trajectory and every relearning:
-    each a learner over its calls' classes, taken on from the last where no new edge, exit or
-    written address comes between. Given ``ran``, :class:`Calls` of these recording
-    ``comps.persistent`` among their cells, that census is theirs, run on as far as it needs,
-    and so is the trajectory of every relearning's cells it records."""
-    kw = {"acc": acc, "max_cycles": max_cycles, "remap": remap}
-    if ran is None:
-        ran = Calls(state, pc, comps.persistent, **kw)
-    cen = ran.run(max(ran.calls, limit + 1)).census
-    rows, cells, run = ran.rows(limit + 1, comps.persistent), comps.persistent, None
-    while True:
-        if cells != comps.persistent:
-            cells = comps.persistent
-            rows = (
-                ran.rows(limit + 1, cells)
-                if ran.holds(cells)
-                else trajectory(state, pc, cells, limit, **kw)
-            )
-        cyc, comps = _autonomous(rows, comps)
-        calls = None if cyc.feed is None else cyc.feed[0] + cyc.feed[1]
-        if calls is None or calls <= comps.calls:
-            return calls, comps
-        run, comps = _relearned(state, pc, cen, calls, exclude, kw, run)
-
-
-# pylint: disable-next=too-many-arguments
-def cover(
-    state,
-    pc,
-    limit,
-    *,
-    acc=0,
-    max_cycles=MAX_CYCLES,
-    remap=None,
-    exclude=(STACK,),
-    first=CHUNK,
-    start=None,
-    comps=None,
-):
-    """``(calls, comps, ran)``: the cover point of ``pc`` called from ``state``, the feed
-    locations' first repeat as :func:`cover_calls` settles it, with the :class:`Components`
-    and the :class:`Calls` it was measured on.
-
-    The components are learned over ``first`` calls (at most ``limit``) and the feed
-    locations' first repeat found on calls recording the persistent locations;
-    :func:`cover_calls` is run over twice that plus the calls learned, and the components it
-    gives are taken on until it gives the same repeat and feed locations. Where it finds a
-    conflict no persistent location explains, the components are learned again over more
-    calls. ``calls`` is None where the feed locations do not repeat within ``limit`` calls.
-
-    ``start(cells)``, where given, is :class:`Calls` recording ``cells`` to take the first of
-    those runs on from, or None to run them anew; ``comps`` the components already learned
-    over ``min(first, limit)`` calls. Raises :class:`RuntimeError` where a call does not
-    return, or where the feed locations do not settle within ``limit`` calls."""
-    kw = {"acc": acc, "max_cycles": max_cycles, "remap": remap}
-    learned, seen = min(first, limit), set()
-    comps = comps or learn(state, pc, learned, exclude=exclude, **kw)
-    while True:
-        seen.add((comps.feed, frozenset(comps.masks.items()), learned))
-        ran = start(comps.persistent) if start is not None else None
-        start = None
-        ran = ran or Calls(state, pc, comps.persistent, **kw)
-        calls = ran.repeat(comps.feed, limit, learned, comps.masks)
-        if ran.failed is not None:
-            raise ran.failed
-        if calls is None or not comps.persistent:
-            return calls, comps, ran
-        try:
-            n, wider = cover_calls(
-                state, pc, comps, min(limit, 2 * calls + learned), exclude=exclude, ran=ran, **kw
-            )
-        except RuntimeError:
-            if ran.failed is not None or learned >= limit:
-                raise
-            learned = min(limit, max(8 * learned, 2 * calls))
-            comps = learn(state, pc, learned, exclude=exclude, **kw)
-            continue
-        if n == calls and wider.feed == comps.feed and wider.masks == comps.masks:
-            return calls, comps, ran
-        learned, comps = max(learned, wider.calls), wider
-        if (comps.feed, frozenset(comps.masks.items()), learned) in seen:
-            raise RuntimeError("the feed locations do not settle within %d calls" % limit)

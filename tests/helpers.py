@@ -55,24 +55,6 @@ def image(src, ram=None):
     return ram, syms
 
 
-#: Two independent counters, of periods 3 and 5, for :func:`image`.
-COUNTERS = """
-    inc c3
-    lda c3
-    cmp #3
-    bne +
-    lda #0
-    sta c3
-+   dec c5
-    bpl +
-    lda #4
-    sta c5
-+   rts
-c3 !byte 0
-c5 !byte 4
-"""
-
-
 def flags(p):
     """The C, Z, I, D, V, N bits of status ``p``."""
     return (p & 1, (p >> 1) & 1, (p >> 2) & 1, (p >> 3) & 1, (p >> 6) & 1, (p >> 7) & 1)
@@ -169,3 +151,68 @@ def play_songs(mem, syms, songs=(0, 1), frames=300, mpu_class=None):
         mpus.append(mpu)
         cov |= mpu.cov
     return mpus, cov
+
+
+def soup(rng):
+    """A routine of random instructions over a few cells: counters, indexed tables, stack use,
+    subroutines, forward branches and stores into its own operands and opcodes."""
+    cells = ["c0", "c1", "c2", "c3"]
+    plain = [
+        "inc {c}",
+        "dec {c}",
+        "lda {c}",
+        "sta {c}",
+        "adc {c}",
+        "eor {c}",
+        "ldx {c}",
+        "ldy {c}",
+        "and #{n}",
+        "lda t,x",
+        "sta t,x",
+        "inc t,x",
+        "lda t,y",
+        "txa",
+        "tay",
+        "inx",
+        "dey",
+        "clc",
+        "sec",
+        "pha\n    lda {c}\n    sta {d}\n    pla",
+        "php\n    inc {d}\n    plp",
+        "jsr sub{k}",
+        "sta imm{k}+1",
+        "lda #$02\n    eor flip\n    sta flip",
+        "cpx #{n}",
+        "asl {c}",
+        "rol {d}",
+    ]
+    lines, skips = [], 0
+    for i in range(rng.randrange(8, 30)):
+        if rng.random() < 0.2:
+            lines.append(
+                f"    {rng.choice(['bne', 'beq', 'bcc', 'bcs', 'bpl', 'bmi'])} skip{skips}"
+            )
+            lines.append(f"    {rng.choice(plain)}")
+            lines.append(f"skip{skips}")
+            skips += 1
+        else:
+            lines.append(f"    {rng.choice(plain)}")
+        if i % 7 == 3:
+            lines.append("    txa\n    and #3\n    tax\n    tya\n    and #3\n    tay")
+    lines += ["imm0", "    lda #1", "flip", "    inx", "    rts"]
+    for k in (0, 1):
+        lines += [f"sub{k}", f"imm{k + 1}", "    lda #2", "    and #3", "    tax"]
+        lines += ["    inc t,x", "    jsr leaf" if k else "    nop", "    rts"]
+    lines += ["leaf", "    dec c3", "    rts"]
+    lines += [f"{c} !byte {rng.randrange(4)}" for c in cells] + ["t !fill 260, 3"]
+    src = "\n".join(lines)
+    fill = {
+        "c": lambda: rng.choice(cells),
+        "d": lambda: rng.choice(cells),
+        "n": lambda: str(rng.choice([1, 3, 7])),
+        "k": lambda: str(rng.randrange(2)),
+    }
+    for name, pick in fill.items():
+        while "{" + name + "}" in src:
+            src = src.replace("{" + name + "}", pick(), 1)
+    return src.replace("sta imm2+1", "sta imm0+1")

@@ -10,10 +10,6 @@ from cloudchaymber.vsa.smc import Writer, analyze
 from helpers import assemble_image, play_songs
 
 from awhbitahl.coverage import (
-    EXEC,
-    FALLTHRU,
-    RETURN,
-    TAKEN,
     CoverageMap,
     CoverageMPU,
     CoverageVM,

@@ -1,4 +1,5 @@
-"""awhbitahl.facts: the values bytes hold as an entry's calls write them, against py65."""
+"""The native stored values: the values bytes hold as an entry's calls write them, against
+py65."""
 
 import random
 
@@ -6,7 +7,6 @@ import helpers as H
 import numpy as np
 import pytest
 from jennings.memory import NativeMemory
-from test_memo import _soup
 
 from awhbitahl import components as C
 from awhbitahl import facts as F
@@ -45,9 +45,6 @@ tab !byte 1, 2, 3, 4
 buf !byte 0, 0, 0, 0
 dst !byte 0, 0, 0, 0
 """
-
-#: The ranges no state is carried in.
-VOLATILE = ((0xB000, 0xC000),)
 
 
 def _writer():
@@ -88,6 +85,15 @@ def _mask(*spans):
     return mask
 
 
+def stored_values(image, pc, calls, mask):
+    """``{addr: values}`` of the bytes of `mask` over `calls` calls of `pc` from `image` by
+    the native :class:`~awhbitahl.native.Stored`."""
+    got = Stored(np.asarray(mask, np.uint8).tobytes(), bytes(image))
+    m = C.machine(bytes(image))
+    C.drive(lambda n: m.stored_calls(got, pc, 0, F.MAX_CYCLES, n), calls, "stored")
+    return F._stored_of(got.values())  # pylint: disable=protected-access
+
+
 def test_stored_values_are_py65s_over_more_than_a_chunk():
     """Every byte of the program, its pointer and the stack holds what py65 writes there
     over more calls than one native chunk, by each means of writing; a byte never written
@@ -95,7 +101,7 @@ def test_stored_values_are_py65s_over_more_than_a_chunk():
     image, play, syms = _writer()
     mask = _mask((0x1000, syms["dst"] + 4), (0xF0, 0x100), (0x1F0, 0x200))
     calls = C.CHUNK + 9
-    got = F.stored_values(image, play, calls, mask)
+    got = stored_values(image, play, calls, mask)
     assert got == held_py65(image, play, calls, mask)
     assert got[syms["cnt"]] == tuple(range(256))
     assert {2, 4} <= set(got[syms["buf"] + 1])
@@ -108,30 +114,12 @@ def test_stored_values_are_py65s_over_more_than_a_chunk():
 def test_stored_values_are_py65s_on_random_routines(seed):
     """Random routines of counters, indexed tables, pushes, subroutines and stores into their
     own operands: each byte of them and of the stack page holds what py65 writes there."""
-    ram, syms = H.image("    inc imm0+1\n    sta imm1+1\n" + _soup(random.Random(seed)))
+    ram, syms = H.image("    inc imm0+1\n    sta imm1+1\n" + H.soup(random.Random(seed)))
     mask = _mask((0x1000, syms["c0"] + 8), (0x100, 0x200))
     calls = 12 + seed * 20
-    got = F.stored_values(bytes(ram), 0x1000, calls, mask)
+    got = stored_values(bytes(ram), 0x1000, calls, mask)
     assert got == held_py65(bytes(ram), 0x1000, calls, mask)
     assert any(len(v) > 1 for v in got.values())
-
-
-def test_a_census_runs_along_and_a_call_that_does_not_return_fails_it():
-    """With a fresh census the calls are added to it as they run alone; a census already run
-    is not run along; a call that does not return ends the run and fails the census."""
-    image, play, _ = _writer()
-    mask = _mask((0x1000, 0x1100))
-    want = F.stored_values(image, play, 40, mask)
-    ran = C.Calls(image, play, max_cycles=F.MAX_CYCLES)
-    assert F.stored_values(image, play, 40, mask, ran=ran) == want and ran.calls == 40
-    alone = C.Calls(image, play, max_cycles=F.MAX_CYCLES).run(40)
-    assert ran.census.firsts() == alone.census.firsts()
-    assert F.stored_values(image, play, 40, mask, ran=alone) == want and alone.calls == 40
-    ram, syms = H.image("play:\n    inc cell\n    jmp play\ncell !byte 0\n")
-    spin = C.Calls(ram, syms["play"], max_cycles=1000)
-    one = _mask((syms["cell"], syms["cell"] + 1))
-    got = F.stored_values(ram, syms["play"], 4, one, max_cycles=1000, ran=spin)
-    assert spin.failed is not None and spin.calls == 1 and len(got[syms["cell"]]) > 1
 
 
 def test_the_core_refuses_a_census_of_other_calls_and_bad_sizes():
@@ -148,42 +136,3 @@ def test_the_core_refuses_a_census_of_other_calls_and_bad_sizes():
         Stored(bytes(10), image)
     assert mpu.stored_calls(got, play, 0, F.MAX_CYCLES, 3) == "sp" and got.calls == 3
     assert got.values() == (b"", b"")
-
-
-def test_data_values_bound_the_feed_and_the_code_play_loads():
-    """The data bytes play stores, over its certificate's calls: those of the feed with
-    py65's values, the rest open, the operand play patches among them as play loads it, the
-    census run along."""
-    image, play, syms = _writer()
-    cert, _ = F.certificate(image, play, VOLATILE)
-    facts = F.routed([image], play, VOLATILE, memo_limit=0)
-    ran = C.Calls(image, play, max_cycles=F.MAX_CYCLES)
-    values, open_ = F.data_values(image, play, cert, facts, VOLATILE, calls=ran)
-    loaded, stored, code = F.footprint(facts, image)
-    assert stored[syms["patch"] + 1] and code[syms["patch"] + 1] and loaded[syms["patch"] + 1]
-    data = np.flatnonzero(stored & (~code | loaded) & ~_mask((0x100, 0x200))).tolist()
-    assert sorted([*values, *open_]) == data and set(values).isdisjoint(open_)
-    assert syms["patch"] + 1 in values
-    assert set(values) <= set(cert.feed) and not set(open_) & set(cert.feed)
-    assert syms["cnt"] in values
-    mask = _mask(*((a, a + 1) for a in values))
-    assert cert.masks == ((syms["cnt"], 0x03),)
-    assert values == F.widened(held_py65(image, play, int(cert.calls), mask), cert.masks)
-    assert values[syms["cnt"]] == tuple(range(256))
-    assert ran.calls == cert.calls
-
-
-def test_data_values_in_the_shared_pass_are_those_of_their_own():
-    """Asked of a :class:`~awhbitahl.facts.Passes` before its first pass, the stored
-    values are observed in that pass, with its census, and equal those of a pass of their own;
-    asked after, they take a pass of their own."""
-    image, play, _ = _writer()
-    cert, _ = F.certificate(image, play, VOLATILE)
-    facts = F.routed([image], play, VOLATILE, memo_limit=0)
-    alone = F.data_values(image, play, cert, facts, VOLATILE)
-    ran = C.Calls(image, play, max_cycles=F.MAX_CYCLES)
-    passes = F.Passes(image, play, cert, facts, calls=ran)
-    assert F.data_values(image, play, cert, facts, VOLATILE, passes=passes) == alone
-    assert ran.calls == cert.calls and len(passes.got) == 1
-    assert F.data_values(image, play, cert, facts, VOLATILE, passes=passes) == alone
-    assert passes.valued(int(cert.calls)).stored() is not None

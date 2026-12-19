@@ -1,68 +1,75 @@
-"""No route of ``facts.certify``, ``runfacts.certify`` or ``synth`` runs a function of the modules of the
-routes before :mod:`awhbitahl.planned`, which ship unused (docs/facts.md)."""
+"""The names docs/removed-0.8.md lists as removed in 0.8.1 are gone from the modules it names,
+and those it says stay are there."""
 
-import sys
-import threading
-from contextlib import contextmanager
+import importlib
+import re
 from pathlib import Path
 
-import fixtures as X
 import pytest
-import test_oracle as T
 
-from awhbitahl import certificate
-from awhbitahl import facts as F
-from awhbitahl import kept, memo, orbit
-from awhbitahl import runfacts as R
-from awhbitahl import segments, synth
-
-#: The source files of the unused modules.
-UNUSED = {str(Path(m.__file__).resolve()) for m in (certificate, segments, memo, orbit, kept)}
+DOC = Path(__file__).resolve().parent.parent / "docs" / "removed-0.8.md"
 
 
-@contextmanager
-def watched():
-    """Yield the set of ``(file, function)`` of the unused modules called inside the block."""
-    hit = set()
+def _section(title):
+    """The text of the doc's ``## title`` section."""
+    text = DOC.read_text(encoding="utf-8")
+    return text.split(f"## {title}\n", 1)[1].split("\n## ", 1)[0]
 
-    def hook(frame, event, _arg):
-        if event == "call" and frame.f_code.co_filename in UNUSED:
-            hit.add((Path(frame.f_code.co_filename).name, frame.f_code.co_name))
 
-    sys.setprofile(hook)
-    threading.setprofile(hook)
+def removed():
+    """``(module, name)`` of each Python name the 0.8.1 table lists."""
+    out = []
+    for line in _section("Removed in 0.8.1").splitlines():
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        if len(cells) != 3 or not cells[1].startswith("`awhbitahl."):
+            continue
+        module = cells[1].strip("`")
+        out += [(module, n) for n in re.findall(r"`([A-Za-z_][A-Za-z_0-9]*)`", cells[0])]
+    return out
+
+
+def kept():
+    """``(module, name)`` of each name the 0.8.1 section says stays."""
+    para = _section("Removed in 0.8.1").rsplit("\n\n", 1)[-1]
+    assert para.rstrip().endswith("stay.")
+    para = para.replace("mpu_of(...).", "MPU.")
+    return [(f"awhbitahl.{m}", n) for m, n in re.findall(r"`([a-z]+)\.([A-Za-z_.]+)`", para)]
+
+
+def test_the_doc_lists_what_was_removed_and_what_stays():
+    """The table and the paragraph after it hold the names this file checks."""
+    assert len(removed()) > 100 and ("awhbitahl.facts", "routed") in removed()
+    assert ("awhbitahl.runfacts", "routed") in removed()
+    assert ("awhbitahl.compose", "needs") in kept()
+    assert ("awhbitahl.native", "MPU.orbit") in kept()
+
+
+@pytest.mark.parametrize("module,name", removed())
+def test_a_removed_name_is_gone(module, name):
+    """A name removed in 0.8.1 is no attribute of its module, where that module still is."""
     try:
-        yield hit
-    finally:
-        sys.setprofile(None)
-        threading.setprofile(None)
+        mod = importlib.import_module(module)
+    except ModuleNotFoundError:
+        return
+    assert not hasattr(mod, name), f"{module}.{name}"
 
 
-def test_the_watch_sees_a_call_of_an_unused_module():
-    """The routes before planned are seen by the watch, so its silence below means something."""
-    with watched() as hit:
-        ram, pc = X.short()
-        R.routed([ram], pc, X.VOLATILE)
-    assert hit
+@pytest.mark.parametrize(
+    "module",
+    sorted({m for m, _ in removed()} - {m for m, _ in kept()}),
+)
+def test_a_removed_module_no_longer_imports(module):
+    """Each module the table names and nothing keeps is gone."""
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module(module)
 
 
-@pytest.mark.parametrize("name", ["PEER", "VOICES", "MINI", "TWINS_SLOW", None])
-def test_certify_reaches_no_unused_module(name):
-    """Every call, a count, and ``facts.certify`` with values run none of the unused modules."""
-    ram, pc = X.short() if name is None else T.image(getattr(X, name), None)
-    with watched() as hit:
-        R.certify([ram], pc, X.VOLATILE)
-        R.certify([ram], pc, X.VOLATILE, calls=20)
-        F.certify([ram], pc, X.VOLATILE, values=True)
-    assert not hit
-
-
-@pytest.mark.parametrize("name", ["MINI", "TWINS_SLOW", None])
-def test_synth_reaches_no_unused_module(name):
-    """Synth from certified facts, of closed units or of calls, runs none of the unused
-    modules."""
-    ram, pc = X.short() if name is None else T.image(getattr(X, name), None)
-    facts = R.certify([ram], pc, X.VOLATILE)
-    with watched() as hit:
-        synth.synth([ram], pc, X.VOLATILE, facts, quiet=True)
-    assert not hit
+@pytest.mark.parametrize("module,name", kept())
+def test_a_name_that_stays_is_there(module, name):
+    """A name the doc says stays is an attribute of its module (``mpu_of(...).orbit`` a
+    method of the :class:`~awhbitahl.native.MPU` it gives)."""
+    got = importlib.import_module(module)
+    *outer, last = name.split(".")
+    for part in outer:
+        got = getattr(got, part)
+    assert hasattr(got, last), f"{module}.{name}"

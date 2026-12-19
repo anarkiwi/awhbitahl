@@ -13,7 +13,6 @@ import pickle
 import sys
 import time
 
-import numpy as np
 from reference_facts import states_of, volatile
 
 from awhbitahl import components as C
@@ -40,17 +39,16 @@ def kinds(path, songs, limit):
 
 
 def speed(path, calls):
-    """Print the calls a second of the observation and of the stored-values pass alone."""
+    """Print the calls a second of the observation and of plain play (the native orbit)."""
     play, states = states_of(path)
     t = time.perf_counter()
     P.observe(states[0], play, volatile(), calls)
     mine = time.perf_counter() - t
-    mask = np.ones(0x10000, bool)
     t = time.perf_counter()
-    F.stored_values(states[0], play, calls, mask)
+    C.machine(states[0]).orbit(play, 0, F.MAX_CYCLES, calls)
     plain = time.perf_counter() - t
     name = pathlib.Path(path).stem
-    print(f"{name}: observation {calls / mine:,.0f} calls/s, stored pass {calls / plain:,.0f}")
+    print(f"{name}: observation {calls / mine:,.0f} calls/s, plain play {calls / plain:,.0f}")
 
 
 def played(path, calls, songs, out=None):
@@ -186,7 +184,9 @@ def main(argv=None):
     """Print the kinds, or certify each PSID and compare."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("sids", nargs="+")
-    ap.add_argument("--ref", help="directory of tools/reference_facts.py pickles")
+    ap.add_argument(
+        "--ref", help='directory of earlier facts pickled as {"facts", "seconds"} per tune'
+    )
     ap.add_argument("--out", help="directory to pickle the facts in")
     ap.add_argument("--kinds", action="store_true", help="observe and model only")
     ap.add_argument("--limit", type=int, default=P.LIMIT, help="with --kinds, the most calls")

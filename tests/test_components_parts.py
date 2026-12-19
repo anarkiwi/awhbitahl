@@ -1,9 +1,6 @@
 """The parts of awhbitahl.components that need no native core."""
 
 import random
-import sys
-import types
-from pathlib import Path
 
 import networkx as nx
 import numpy as np
@@ -11,13 +8,27 @@ import pytest
 from helpers import IO
 
 from awhbitahl import components as C
-from awhbitahl import counters
 from awhbitahl.native import CONST, REG, Digraph
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
-import graph_bench  # noqa: E402  pylint: disable=wrong-import-position
 
-#: Tests whose graphs are condensed by the native core.
+def nx_condensed(deps, cells):
+    """``(graph, condensation)`` of ``deps`` (``src -> loc``) over ``cells`` by networkx."""
+    g = nx.DiGraph()
+    g.add_nodes_from(cells)
+    g.add_edges_from((s, c) for c in cells for s in deps.get(c, ()) if s in g and s != c)
+    return g, nx.condensation(g)
+
+
+def by_networkx(deps, cells, tainted):
+    """``(closures, feed)`` by networkx's condensation and one search per tainted cell."""
+    g, cond = nx_condensed(deps, cells)
+    members = {n: frozenset(cond.nodes[n]["members"]) for n in cond}
+    sinks = [n for n in cond if cond.out_degree(n) == 0]
+    closed = [members[n].union(*(members[a] for a in nx.ancestors(cond, n))) for n in sinks]
+    feed = set(tainted)
+    for c in tainted:
+        feed |= nx.ancestors(g, c)
+    return tuple(sorted(closed, key=C.closure_order)), frozenset(feed)
 
 
 def learner_result(persistent, deps, edges, sites):
@@ -69,7 +80,7 @@ def random_deps(rng):
 def test_the_graph_core_condenses_as_networkx_does(seed):
     rng = random.Random(seed)
     deps, cells = random_deps(rng)
-    ref, cond = graph_bench.nx_condensed(deps, set(cells))
+    ref, cond = nx_condensed(deps, set(cells))
     g = C.Graph(deps, reversed(cells))
     assert set(g.edges) == set(ref.edges)
     members = {n: frozenset(cond.nodes[n]["members"]) for n in cond}
@@ -86,7 +97,7 @@ def test_the_graph_core_condenses_as_networkx_does(seed):
     assert {of[members[n]] for n in cond if cond.out_degree(n) == 0} == set(g.sinks())
     assert g.depth() == nx.dag_longest_path_length(cond)
     seeds = rng.sample(cells, rng.randrange(0, len(cells) + 1))
-    closures, feed = graph_bench.by_networkx(deps, set(cells), seeds)
+    closures, feed = by_networkx(deps, set(cells), seeds)
     assert g.ancestors(seeds) == feed
     assert C.closures(deps, cells)[0] == closures
 
@@ -120,21 +131,6 @@ def test_learner_results_become_components_feeding_from_the_sites_they_taint():
     assert comps.feeding == (1,)
 
 
-def test_widening_joins_the_cells_that_told_a_conflict_apart_with_their_ancestors():
-    got = learner_result([1, 2, 3, 4], {2: {1}, 4: {3}}, [], {(0x10, "w"): {2}})
-    comps = C._components(got, 4, ())
-    assert comps.closures == (frozenset({1, 2}), frozenset({3, 4})) and comps.feed == {1, 2}
-    cyc = C.Cycles(
-        closures={},
-        feed=(0, 1),
-        conflicts={0: (0, 1, frozenset({4})), "feed": (0, 1, frozenset({3}))},
-        calls=4,
-    )
-    wide = C.widen(comps, cyc)
-    assert wide.closures == (frozenset({1, 2, 3, 4}),) and wide.feed == {1, 2, 3}
-    assert wide.feeding == (0,)
-
-
 #: Three closures tied on size and smallest cell, each a sink with the ancestor 0.
 TIED = {13: {0}, 35: {0}, 36: {0}}
 
@@ -155,27 +151,6 @@ def test_closures_tied_on_size_and_smallest_cell_are_ordered_by_their_members():
     assert C.closure_order({3, 1}) < C.closure_order({0, 1, 2})
 
 
-def test_widening_that_adds_nothing_returns_its_input():
-    comps = tied_comps([0, 13, 35, 36])
-    nothing = {i: (0, 1, frozenset()) for i in range(len(comps.closures))}
-    assert C.widen(comps, C.Cycles({}, (0, 1), nothing, 4)) == comps
-
-
-def test_conflicts_no_cell_explains_end_the_widening(monkeypatch):
-    comps, rounds = tied_comps([0, 13, 35, 36]), []
-
-    def measure(_rows, comps, _known=None):
-        rounds.append(comps.closures)
-        assert len(rounds) < 50, "the widening does not end"
-        conflicts = {i: (0, 1, frozenset()) for i in range(len(comps.closures))}
-        return C.Cycles({}, (0, 1), conflicts, 4)
-
-    monkeypatch.setattr(C, "_measure", measure)
-    with pytest.raises(RuntimeError, match="no persistent cell explains"):
-        C._autonomous(np.zeros((5, 4), np.uint8), comps)
-    assert len(rounds) == 1
-
-
 def test_calls_are_driven_in_chunks_and_a_call_not_ending_at_its_rts_raises():
     asked, done = [], []
     C.drive(lambda n: asked.append(n) or "sp", 2 * C.CHUNK + 5, "t", done.append)
@@ -187,45 +162,8 @@ def test_calls_are_driven_in_chunks_and_a_call_not_ending_at_its_rts_raises():
         C.drive(lambda n: next(stops), 3 * C.CHUNK, "t", done.append)
 
 
-def test_progressions_are_found_only_where_every_gap_is_equal():
-    assert counters.progression([4, 7, 10]) == (4, 3, 3)
-    assert counters.progression([9]) == (9, 0, 1)
-    assert counters.progression([]) is None and counters.progression([1, 2, 4]) is None
-
-
 def ram_at(code, at=0x1000):
     """64 KiB with ``code`` at ``at``."""
     ram = bytearray(0x10000)
     ram[at : at + len(code)] = code
     return ram
-
-
-def test_the_constant_a_store_adds_to_its_cell_is_read_from_the_code():
-    added = lambda code, site, cell=0x10: counters._added(ram_at(code), 0x1000 + site, cell)
-    assert added([0xE6, 0x10], 0) == 1 and added([0xCE, 0x34, 0x12], 0, 0x1234) == -1
-    assert added([0xE6, 0x11], 0) is None and added([0xEA, 0x10], 0) is None
-    assert added([0xA5, 0x10, 0x18, 0x69, 0x03, 0x85, 0x10], 5) == 3
-    assert added([0x38, 0xA5, 0x10, 0xE9, 0x02, 0x85, 0x10], 5) == -2
-    assert added([0x18, 0xAD, 0x10, 0x00, 0x69, 0x01, 0x8D, 0x10, 0x00], 6) == 1
-    assert added([0xA5, 0x10, 0xEA, 0x69, 0x03, 0x85, 0x10], 5) is None
-    assert added([0xA5, 0x10, 0x18, 0xEA, 0x03, 0x85, 0x10], 5) is None
-    assert added([0xA4, 0x10, 0x18, 0x69, 0x03, 0x85, 0x10], 5) is None
-
-
-def test_a_counter_is_described_by_its_sites_period_and_indexed_progressions():
-    cell, pc = 0x10, 0x1000
-    flows = types.SimpleNamespace(
-        sites={(pc, C.VALUE): {cell}, (0x1010, C.LOAD): {cell}, (0x1020, C.CONTROL): {7}},
-        deps={cell: {cell}},
-    )
-    loads = np.array([0x1010 << 17 | a for a in (0x2000, 0x2002, 0x2004)], np.int64)
-    trace = types.SimpleNamespace(arrivals={pc: 3}, accesses=loads)
-    got = counters._counter(cell, {pc: 0xFE}, flows, trace)
-    assert got.use == counters.INDEX and got.sites == ((0x1010, C.LOAD),)
-    assert got.period == 128 and got.indexed == ((0x1010, 0x2000, 2, 3),)
-    assert got.steps == ((pc, -2),)
-    quiet = types.SimpleNamespace(sites={(pc, C.VALUE): {cell}}, deps={0x11: {cell}})
-    got = counters._counter(
-        cell, {pc: 1}, quiet, types.SimpleNamespace(arrivals={}, accesses=loads)
-    )
-    assert got.use == counters.READ and got.period is None and got.indexed == ()

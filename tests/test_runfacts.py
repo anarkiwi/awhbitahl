@@ -2,7 +2,6 @@
 the values of cells and of patched code, and scratch bytes."""
 
 import progs as W
-import pytest
 
 from awhbitahl import facts as F
 from awhbitahl import runfacts
@@ -82,40 +81,6 @@ def test_certified_values_bound_the_feeds_cells_and_the_patched_code():
     assert facts.scratch == {labels["tmp"], 0xFB, 0xFC}
     rec = facts.certificates[0]
     assert rec["fetches"] == 1 and rec["fetches_open"] == [] and rec["slots_open"] == []
-
-
-def test_a_byte_steering_nothing_is_no_cell():
-    """By the routes: the scratch byte's value steers no address nor transfer, so it is no cell;
-    never jumped through, the patched operand is no fetch."""
-    facts, labels = valued_facts(VALUED, runfacts.routed)
-    assert labels["tmp"] not in facts.cells and labels["flag"] in facts.cells
-    assert not facts.fetches
-    assert facts.certificates[0]["cells_open"] >= 1
-
-
-#: Play reads through a counter that steps through every byte value.
-EVERY = """
-play:   LDX cnt
-        LDA play,X
-        STA $C010
-        INC cnt
-        RTS
-cnt:    .byte 0
-"""
-
-
-def test_a_cell_that_may_hold_every_value_is_open():
-    """A counter indexing a read takes all 256 values: it bounds nothing, so it is open, not
-    a cell of 256 values."""
-    facts, labels = valued_facts(EVERY, runfacts.routed)
-    assert labels["cnt"] not in facts.cells
-    assert facts.slots[(labels["play"] + 3, False, 0)] == frozenset(
-        range(labels["play"], labels["play"] + 256)
-    )
-    assert facts.certificates[0]["cells_open"] >= 1
-    placed = ({}, {}, set())
-    got = runfacts.Valued(placed, ({1: tuple(range(256)), 2: (0, 1)}, {3}), ({}, set()), (), ())
-    assert got.cells == {2: (0, 1)} and got.cells_open == {1, 3}
 
 
 #: Play patches a ``NOP`` into ``BIT abs`` before running it and reads the patched form's
