@@ -424,6 +424,14 @@ pub struct Observation {
     pub situations: u64,
     kept: Vec<Kept>,
     hashed: Hashed,
+    was: Was,
+}
+
+/// Per byte, the value it held before the run being noted, where `at` is the run's `stamp`.
+struct Was {
+    at: Vec<u32>,
+    value: Vec<u8>,
+    stamp: u32,
 }
 
 /// How a run of calls ended early.
@@ -443,6 +451,11 @@ impl Observation {
     ) -> Self {
         Observation {
             hashed: Hashed::new(),
+            was: Was {
+                at: vec![0; 0x10000],
+                value: vec![0; 0x10000],
+                stamp: 0,
+            },
             image: ram.clone(),
             ram: Ram(ram),
             cpu,
@@ -662,11 +675,21 @@ impl Observation {
         };
         let trail = self.noted.trail.take();
         self.cpu = after;
-        let mut was: FxMap<u16, u8> = FxMap::default();
+        self.was.stamp += 1;
         for &(a, old) in &self.log {
-            was.entry(a).or_insert(old);
+            if self.was.at[a as usize] != self.was.stamp {
+                self.was.at[a as usize] = self.was.stamp;
+                self.was.value[a as usize] = old;
+            }
         }
-        let held = |l: u32| *was.get(&(l as u16)).unwrap_or(&self.ram.0[l as usize]);
+        let was = &self.was;
+        let held = |l: u32| {
+            if was.at[l as usize] == was.stamp {
+                was.value[l as usize]
+            } else {
+                self.ram.0[l as usize]
+            }
+        };
         let feed: Vec<(u16, u8)> = self
             .w
             .feed
