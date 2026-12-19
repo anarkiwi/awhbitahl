@@ -39,7 +39,9 @@ struct Fast<'a> {
     n: &'a mut Noted,
     hot: &'a mut [bool],
     log: &'a mut Vec<(u16, u8)>,
-    floor: Option<&'a Floor>,
+    floor: Option<&'a mut Floor>,
+    /// Whether the run is of a call, not of a situation.
+    real: bool,
     extra: &'a mut Vec<(bool, u16, u8)>,
     class: Fx,
     at: u16,
@@ -67,9 +69,13 @@ impl Bus for Fast<'_> {
         self.log.push((addr, self.ram.0[addr as usize]));
         self.hot[addr as usize] = true;
         self.n.wrote(addr, v);
-        if let Some(f) = self.floor {
+        if let Some(f) = self.floor.as_mut() {
             if !has(&f.stored, addr as usize, v) && has(&self.n.stored, addr as usize, v) {
-                self.extra.push((true, addr, v));
+                if self.real {
+                    f.stored[addr as usize][v as usize >> 6] |= 1 << (v & 63);
+                } else {
+                    self.extra.push((true, addr, v));
+                }
             }
         }
         self.ram.0[addr as usize] = v;
@@ -101,8 +107,14 @@ impl Bus for Fast<'_> {
             key = key << 8 ^ v as u64;
             if self.hot[a] {
                 self.n.fetched[a][v as usize >> 6] |= 1 << (v & 63);
-                if self.floor.is_some_and(|f| !has(&f.fetched, a, v)) {
-                    self.extra.push((false, a as u16, v));
+                if let Some(f) = self.floor.as_mut() {
+                    if !has(&f.fetched, a, v) {
+                        if self.real {
+                            f.fetched[a][v as usize >> 6] |= 1 << (v & 63);
+                        } else {
+                            self.extra.push((false, a as u16, v));
+                        }
+                    }
                 }
             }
         }
@@ -302,6 +314,9 @@ pub struct Observation {
     floor: Option<Floor>,
     extra: Vec<(bool, u16, u8)>,
     known: Vec<usize>,
+    closing: bool,
+    /// `(segment, class)` of the classes past `known` that a call ran.
+    met: FxSet<(u32, u32)>,
 }
 
 /// How a run of calls ended early.
@@ -352,6 +367,8 @@ impl Observation {
             floor: None,
             extra: Vec::new(),
             known: Vec::new(),
+            closing: false,
+            met: FxSet::default(),
         }
     }
 
@@ -400,6 +417,9 @@ impl Observation {
                 Some(&n) => n as usize,
                 None => self.fresh(k, class, &before, exit, base),
             };
+            if self.known.get(k).is_some_and(|&known| n >= known) {
+                self.met.insert((k as u32, n as u32));
+            }
             for &e in &self.segs[k].info[n].firsts {
                 let a = (e & 0xFFFF) as usize;
                 if self.first_at[a] != call + 1 {
@@ -432,7 +452,8 @@ impl Observation {
             n: &mut self.noted,
             hot: &mut self.hot,
             log: &mut self.log,
-            floor: self.floor.as_ref(),
+            floor: self.floor.as_mut(),
+            real: !self.closing,
             extra: &mut self.extra,
             class: Fx::default(),
             at: 0,
@@ -727,6 +748,9 @@ pub struct SegPlan {
     pub pre: Vec<(u32, u8)>,
     /// `(location, value)` a run that writes the location must leave.
     pub post: Vec<(u32, u8)>,
+    /// `(location, mask, values)` a run that writes the location must leave one of, under
+    /// the mask: a run that leaves another is a stray, not a refusal.
+    pub loose: Vec<(u32, u8, Vec<u8>)>,
     /// The locations every run writes.
     pub must: Vec<u32>,
     /// The locations other runs write that a run may read before writing, beside the unit's
@@ -745,6 +769,8 @@ pub struct LinkPlan {
     pub loc: u32,
     pub mask: u8,
     pub values: Vec<u8>,
+    /// Whether the values are held in no order: any of them at any call.
+    pub free: bool,
 }
 
 /// A unit to close: its segments, its core (cells of period `lam` with a row of values per
@@ -788,6 +814,8 @@ pub struct Closed {
     pub only_fetched: Vec<(u16, u8)>,
     /// `(address, value)` past the calls observed that situations some call reaches store.
     pub real_stored: Vec<(u16, u8)>,
+    /// `(location, value)` a run left where its plan holds other values.
+    pub strays: Vec<(u32, u8)>,
 }
 
 fn gcd(a: u64, b: u64) -> u64 {
@@ -830,6 +858,7 @@ struct Closing<'a> {
     /// What the situation being run adds to `news` and `fresh`.
     pending: Vec<(bool, u16, u8)>,
     ran: Vec<(u32, u32)>,
+    strays: FxSet<(u32, u8)>,
 }
 
 impl Observation {
@@ -837,6 +866,39 @@ impl Observation {
     /// link holding any value its source holds at a call congruent to the node's phase, each
     /// situation run once, a run of a class not seen before noted as the calls' are.
     pub fn close(&mut self, unit: &UnitPlan) -> Result<Closed, Refusal> {
+        self.closing = true;
+        let got = self.closed(unit);
+        self.closing = false;
+        got
+    }
+
+    /// `(stored, fetched, classes)`: the values stored and fetched and the classes of run
+    /// that situations hold and no call has made.
+    pub fn claimed(&self) -> (u64, u64, u64) {
+        let Some(f) = &self.floor else {
+            return (0, 0, 0);
+        };
+        let past = |all: &[[u64; 4]], real: &[[u64; 4]]| -> u64 {
+            let bits = all
+                .iter()
+                .zip(real)
+                .flat_map(|(a, r)| (0..4).map(|k| a[k] & !r[k]));
+            bits.map(|w| w.count_ones() as u64).sum()
+        };
+        let classes: usize = self
+            .segs
+            .iter()
+            .zip(&self.known)
+            .map(|(s, k)| s.classes() - k)
+            .sum();
+        (
+            past(&self.noted.stored, &f.stored),
+            past(&self.noted.fetched, &f.fetched),
+            classes as u64 - self.met.len() as u64,
+        )
+    }
+
+    fn closed(&mut self, unit: &UnitPlan) -> Result<Closed, Refusal> {
         let width = unit.core.len();
         if unit.lam == 0 || unit.rows.len() as u64 != unit.lam * width as u64 {
             return Err(refuse("plan", "the core's rows are not one period".into()));
@@ -870,7 +932,7 @@ impl Observation {
             if lam == 0 {
                 return Err(refuse("plan", format!("link ${:04X} has no values", l.loc)));
             }
-            let g = gcd(unit.lam, lam);
+            let g = if l.free { 1 } else { gcd(unit.lam, lam) };
             let mut per = vec![Vec::new(); g as usize];
             for (j, &v) in l.values.iter().enumerate() {
                 let set: &mut Vec<(u8, u8)> = &mut per[j % g as usize];
@@ -905,6 +967,7 @@ impl Observation {
             known: self.known.clone(),
             pending: Vec::new(),
             ran: Vec::new(),
+            strays: FxSet::default(),
         };
         let rest: Vec<u8> = unit
             .rest
@@ -928,6 +991,8 @@ impl Observation {
             ..Closed::default()
         };
         c.reach(start, &mut out);
+        out.strays = c.strays.iter().copied().collect();
+        out.strays.sort_unstable();
         Ok(out)
     }
 
@@ -1054,6 +1119,16 @@ impl Observation {
             if got.is_ok() {
                 got = self.held(c, si, n, exit);
             }
+            if got.is_ok() {
+                let wrote = &self.segs[s.seg].info[n].wrote;
+                for (loc, mask, values) in &s.loose {
+                    let now = value(&self.ram, &self.cpu, *loc);
+                    let known = values.iter().any(|v| v & mask == now & mask);
+                    if !known && wrote.binary_search(loc).is_ok() {
+                        c.strays.insert((*loc, now));
+                    }
+                }
+            }
             c.pending.append(&mut self.extra);
             if n >= c.known[s.seg] {
                 c.ran.push((s.seg as u32, n as u32));
@@ -1177,6 +1252,9 @@ impl Closing<'_> {
         let keyed: Vec<usize> = (0..unit.links.len())
             .filter(|&k| self.cands[k].iter().any(|s| s.len() > 1))
             .collect();
+        if keyed.iter().any(|&k| unit.links[k].free) {
+            return;
+        }
         let mut period = 1u64;
         for &k in &keyed {
             let lam = unit.links[k].values.len() as u64;
@@ -1492,6 +1570,7 @@ mod tests {
                 end: None,
                 pre: regs(2),
                 post: Vec::new(),
+                loose: Vec::new(),
                 must: Vec::new(),
                 reads: Vec::new(),
                 writes: ob.segs[2].wrote.iter().copied().collect(),
@@ -1505,6 +1584,7 @@ mod tests {
                 loc: 0x21,
                 mask: 0xFF,
                 values: link[n - 3..].to_vec(),
+                free: false,
             }],
             variable: vec![0x20, 0x21],
             limit: 1000,

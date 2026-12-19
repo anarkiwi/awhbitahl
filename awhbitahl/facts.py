@@ -183,7 +183,14 @@ def _entries(a, b):
 
 
 #: What makes a record's claim hold (docs/facts.md#exactness).
-EXACT_BY = ("determinism", "prefix replay", "verified transitions", "sandwich", "taint")
+EXACT_BY = (
+    "determinism",
+    "prefix replay",
+    "verified transitions",
+    "sandwich",
+    "taint",
+    "congruence",
+)
 
 
 def exactness(by, prefix_calls, **checked):

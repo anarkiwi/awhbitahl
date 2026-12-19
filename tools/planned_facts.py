@@ -18,7 +18,7 @@ from awhbitahl import facts as F
 from awhbitahl import planned as P
 
 
-def kinds(path, songs):
+def kinds(path, songs, limit):
     """Print the model of each of the first ``songs`` start states of ``path`` as it is when
     it chooses a proof, with the seconds the observation and the model took."""
     play, states = states_of(path)
@@ -27,9 +27,9 @@ def kinds(path, songs):
         seen, calls = P.Watched(state, play, volatile()), P.FIRST
         while True:
             out = P.model(seen.run(calls))
-            if out.kind != "undecided" or calls >= P.LIMIT:
+            if out.kind != "undecided" or calls >= limit:
                 break
-            calls = min(2 * calls, P.LIMIT)
+            calls = min(2 * calls, limit)
         took = time.perf_counter() - t
         print(f"{pathlib.Path(path).stem} song {k}: {took:.2f}s (observe {seen.seconds:.2f}s)")
         print("\n".join("  " + line for line in P.table(out)), flush=True)
@@ -55,7 +55,7 @@ def row(path, ref, out, record=False):
     play, states = states_of(path)
     t = time.perf_counter()
     try:
-        facts = P.certify(states, play, volatile())
+        facts = P.certify(states, play, volatile(), bound=True)
     except P.Unproven as e:
         return {"tune": name, "unproven": str(e)[:300], "seconds": round(time.perf_counter() - t, 2)}
     took = time.perf_counter() - t
@@ -64,20 +64,20 @@ def row(path, ref, out, record=False):
             pickle.dump(facts, f)
     recs = facts.certificates
     if record:
-        keys = ("kind", "strategy", "units", "closed", "cost", "exact")
+        keys = ("form", "closed", "calls", "planned", "cost", "exact")
         print(json.dumps({k: recs[0][k] for k in keys}, indent=1, default=str))
     got = {
         "tune": name,
         "songs": len(recs),
-        "kind": sorted({r["kind"] for r in recs}),
-        "strategy": sorted({r["strategy"] for r in recs}),
+        "kind": sorted({r["planned"]["kind"] for r in recs}),
+        "strategy": sorted({r["planned"]["strategy"] for r in recs}),
         "calls": sum(r["cost"]["calls"] for r in recs),
         "situations": sum(r["cost"]["situations"] for r in recs),
         "exact": sorted({f"{r['exact']['claim']} by {r['exact']['by']}" for r in recs}),
         "seconds": round(took, 2),
         "stages": {
-            k: round(sum(r["cost"]["seconds"].get(k, 0) for r in recs), 2)
-            for k in ("observe", "model", "close", "facts")
+            k: round(sum(t.get(k, 0) for t in P.TIMINGS), 2)
+            for k in ("observe", "model", "close", "exact", "facts")
         },
     }
     base = pathlib.Path(ref) / f"{name}.pkl" if ref else None
@@ -102,6 +102,7 @@ def main(argv=None):
     ap.add_argument("--ref", help="directory of tools/reference_facts.py pickles")
     ap.add_argument("--out", help="directory to pickle the facts in")
     ap.add_argument("--kinds", action="store_true", help="observe and model only")
+    ap.add_argument("--limit", type=int, default=P.LIMIT, help="with --kinds, the most calls")
     ap.add_argument("--speed", type=int, help="time this many calls observed, and plainly")
     ap.add_argument("--record", action="store_true", help="print the first song's record")
     ap.add_argument("--songs", type=int, default=1, help="with --kinds, the songs modelled")
@@ -110,7 +111,7 @@ def main(argv=None):
         if args.speed:
             speed(path, args.speed)
         elif args.kinds:
-            kinds(path, args.songs)
+            kinds(path, args.songs, args.limit)
         else:
             got = row(path, args.ref, args.out, args.record)
             print(json.dumps(got, default=str), flush=True)

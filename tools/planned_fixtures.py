@@ -27,15 +27,15 @@ def row(name):
     seen = P.Watched(ram, pc, [T.TC.IO])
     t = time.perf_counter()
     try:
-        mine = P.certify([ram], pc, [T.TC.IO])
+        mine = P.certify([ram], pc, [T.TC.IO], bound=True)
     except P.Unproven as e:
         return {"case": name, "unproven": str(e)[:300], "model": P.table(P.model(seen.run(P.FIRST)))}
     took = time.perf_counter() - t
     rec, diff = mine.certificates[0], F.diff(theirs, mine)
     return {
         "case": name,
-        "kind": rec["kind"],
-        "strategy": rec["strategy"],
+        "kind": rec["planned"]["kind"],
+        "strategy": rec["planned"]["strategy"],
         "calls": rec["cost"]["calls"],
         "situations": rec["cost"]["situations"],
         "exact": f"{rec['exact']['claim']} by {rec['exact']['by']}",

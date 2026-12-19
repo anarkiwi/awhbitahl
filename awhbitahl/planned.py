@@ -1,6 +1,7 @@
 """Run facts from one observed run, a model of what it showed, and the one proof the model
 chooses (docs/planned.md)."""
 
+import functools
 import math
 import time
 from dataclasses import dataclass, field
@@ -33,6 +34,8 @@ LIMIT = F.LIMIT
 #: The witness phases the reach of a closed unit is computed over at most.
 WITNESSES = 1 << 16
 _SP = REG + 3
+#: The period of a link whose values are held in no order.
+FREE = "free"
 
 Unproven = R.Unproven
 
@@ -107,7 +110,9 @@ class Model:  # pylint: disable=too-many-instance-attributes
     last: dict = field(default_factory=dict)
     inv: tuple = field(default=(), repr=False)
     columns: tuple = field(default=(), repr=False)
-    deps: tuple = field(default=(), repr=False)
+    loose: dict = field(default_factory=dict, repr=False)
+    moving: int = 0
+    final: bool = False
 
 
 class _Bar(tqdm):
@@ -222,15 +227,16 @@ def _whole(seen, cols, cells, masks):
     return None if got is None else (start + got[0], got[1], "taint")
 
 
-def model(seen):
-    """The :class:`Model` of what ``seen`` (a :class:`Watched`) has shown so far."""
+def model(seen, last=False):
+    """The :class:`Model` of what ``seen`` (a :class:`Watched`) has shown so far; ``last``
+    where it is not to be run further."""
     obs, calls = seen.obs, seen.calls
     firsts, learned = obs.firsts(), _learned(seen)
     w = firsts["written"]
     written = dict(zip(np.frombuffer(w[0], np.uint32).tolist(), np.frombuffer(w[1], np.uint32).tolist()))
     image = np.frombuffer(seen.state, np.uint8)
     cols = _columns(obs.at_call(), calls, image, written)
-    out = Model(calls, obs.cut, last=_last(firsts))
+    out = Model(calls, obs.cut, last=_last(firsts), final=last)
     if obs.cut is None:
         comps = C._components(learned[0], calls, R._exclude(seen.volatile))  # pylint: disable=protected-access
         out.masks = {c: comps.masks.get(c, 0xFF) for c in comps.feed}
@@ -243,7 +249,10 @@ def model(seen):
     regs = {c: b for c, b in out.need[0].items() if c >= REG and c != _SP}
     out.repeat = _whole(seen, cols, [*out.feed, *regs], {**regs, **out.masks})
     if obs.cut is not None:
-        _units(seen, out, cols, learned, written)
+        _units(seen, out, cols)
+    if out.repeat is None or out.repeat[2] != "determinism":
+        noted = _noted(seen)
+        out.moving = len(_moving(out, noted, _frame(seen, noted)[3]))
     return decide(out)
 
 
@@ -257,7 +266,7 @@ def _window(seen, segs):
     return start if start < seen.calls else None
 
 
-def _units(seen, out, cols, learned, written):  # pylint: disable=too-many-locals,too-many-branches,too-many-statements
+def _units(seen, out, cols):  # pylint: disable=too-many-locals,too-many-branches,too-many-statements
     """Fill ``out`` with the units of the cut calls of ``seen`` and what each one's columns
     show; ``out.why`` says what keeps them from a model where something does."""
     segs = seen.obs.segments()
@@ -290,60 +299,68 @@ def _units(seen, out, cols, learned, written):  # pylint: disable=too-many-local
                     g.add_edge(j, s)
                     if c in wrote[s]:
                         g.add_edge(s, j)
-    deps = [C._by_loc(r["deps"]) for r in learned]  # pylint: disable=protected-access
-    out.deps = tuple(deps)
-    while True:
-        units, tie = _laid(seen, out, (g, keys, wrote, cols, at, deps, start))
-        if tie is None:
-            break
-        g.add_edges_from([tie, tie[::-1]])
-    out.units = tuple(units)
-
-
-def _laid(seen, out, given):  # pylint: disable=too-many-locals
-    """``(units, tie)``: the units of segment graph ``g`` with what their columns show, or
-    the two segments a link ties into one unit: its source's values show no period."""
-    g, keys, wrote, cols, at, deps, start = given
     dag = nx.condensation(g)
-    order = list(nx.lexicographical_topological_sort(dag, key=lambda u: min(dag.nodes[u]["members"])))
+    order = nx.lexicographical_topological_sort(dag, key=lambda u: min(dag.nodes[u]["members"]))
+    given = (keys, wrote, cols, at, start)
     units, unit_of = [], {}
     for u in order:
         mine = tuple(sorted(dag.nodes[u]["members"]))
-        own = set().union(*(wrote[s] for s in mine))
-        state = {c: out.masks.get(c, 0) | keys[s][c] for s in mine for c in keys[s] if c in own}
-        links = tuple((s, c, keys[s][c]) for s in mine for c in sorted(keys[s]) if c not in own)
         above = frozenset(unit_of[s] for a in nx.ancestors(dag, u) for s in dag.nodes[a]["members"])
-        unit = Unit(mine, state, links, above)
-        for s in mine:
-            unit_of[s] = len(units)
-        cells = sorted(set(state).union(*(units[a].state for a in above)))
-        if all(units[a].kind == "run" for a in above):
-            unit.orbit = _repeat(_rows(cols, cells, start, out.masks))
-        if unit.orbit is not None:
-            unit.kind = "run"
-            units.append(unit)
-            continue
-        each = {c: _period(_rows(cols, [c], start, out.masks)[:, 0]) for c in state}
-        unit.core = tuple(sorted(c for c, p in each.items() if p is not None))
-        unit.lam = math.lcm(*(each[c] for c in unit.core))
-        if 2 * unit.lam > seen.calls - start:
-            unit.lam = None
-        periods = []
-        for s, c, mask in links:
-            src = sorted({unit_of[j] for j in range(len(wrote)) if c in wrote[j] and j in unit_of})
-            known = [_known(units[w], c) for w in src]
-            if any(p is None for p in known):
-                bad = next(w for w, p in zip(src, known) if p is None)
-                if units[bad].kind == "close":
-                    return None, (units[bad].segs[0], mine[0])
-                periods.append(None)
-                continue
-            periods.append(_divisor(at[s][c] & mask, math.lcm(*known)))
-        unit.periods = tuple(periods)
-        if unit.lam is not None and all(p is not None for p in periods):
-            unit.kind = "close"
-        units.append(unit)
-    return units, None
+        whole = _unit(seen, out, given, units, unit_of, mine, above)
+        parts = [whole] if whole.kind == "run" or len(mine) == 1 else []
+        for s in mine if not parts else ():
+            parts.append(_unit(seen, out, given, units, unit_of, (s,), above))
+        for part in parts:
+            for s in part.segs:
+                unit_of[s] = len(units)
+            units.append(part)
+    out.units = tuple(units)
+    loose = {c for u in units for (_, c, _), p in zip(u.links, u.periods) if p == FREE}
+    out.loose = {
+        c: sorted({int(v) for a in at if c in a for v in np.unique(a[c])}) for c in sorted(loose)
+    }
+
+
+def _unit(seen, out, given, units, unit_of, mine, above):  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
+    """The :class:`Unit` of segments ``mine`` below the units ``above``, with what its
+    columns show: its state the cells only it writes, every other cell it reads a link, free
+    where a writer's values show no period."""
+    keys, wrote, cols, at, start = given
+    others = set().union(*(w for j, w in enumerate(wrote) if j not in mine))
+    state = {
+        c: out.masks.get(c, 0) | keys[s][c] for s in mine for c in keys[s] if c not in others
+    }
+    links = tuple((s, c, keys[s][c]) for s in mine for c in sorted(keys[s]) if c in others)
+    unit = Unit(mine, state, links, above)
+    cells = sorted(set(state).union(*(units[a].state for a in above)))
+    shut = all(units[a].kind == "run" for a in above)
+    shut = shut and all(unit_of.get(j) in above for _, c, _ in links for j in _writers(wrote, c))
+    if shut:
+        unit.orbit = _repeat(_rows(cols, cells, start, out.masks))
+    if unit.orbit is not None:
+        unit.kind = "run"
+        return unit
+    each = {c: _period(_rows(cols, [c], start, out.masks)[:, 0]) for c in state}
+    unit.core = tuple(sorted(c for c, p in each.items() if p is not None))
+    unit.lam = math.lcm(*(each[c] for c in unit.core))
+    if 2 * unit.lam > seen.calls - start:
+        unit.lam = None
+    periods = []
+    for s, c, mask in links:
+        known = [
+            _known(units[unit_of[j]], c) if j in unit_of else None for j in _writers(wrote, c)
+        ]
+        period = None if None in known else _divisor(at[s][c] & mask, math.lcm(*known))
+        periods.append(FREE if period is None else period)
+    unit.periods = tuple(periods)
+    if unit.lam is not None:
+        unit.kind = "close"
+    return unit
+
+
+def _writers(wrote, cell):
+    """The segments that write ``cell``."""
+    return [j for j, w in enumerate(wrote) if cell in w]
 
 
 def _known(unit, cell):
@@ -378,10 +395,12 @@ def _period(col, width=64):
 
 
 def _divisor(col, period):
-    """The least divisor of ``period`` the last values of ``col`` repeat with, None where
-    they do not repeat with ``period`` over a period and the values before."""
-    if 2 * period > len(col):
+    """The least divisor of ``period`` the last values of ``col`` repeat with over two
+    periods; ``period`` itself where fewer are held, None where not one is."""
+    if period > len(col):
         return None
+    if 2 * period > len(col):
+        return period
     tail = col[-2 * period :]
     for p in range(1, period + 1):
         if period % p == 0 and np.array_equal(tail[:-p], tail[p:]):
@@ -393,6 +412,8 @@ def _fan(unit, out, k):
     """The most values link ``k`` of ``unit`` holds over the calls of one phase class."""
     s, c, mask = unit.links[k]
     lam = unit.periods[k]
+    if lam == FREE:
+        return len({v & mask for v in out.loose[c]})
     g = math.gcd(unit.lam, lam)
     col = (out.columns[s][c] & mask)[-lam:]
     return max(len(np.unique(col[r::g])) for r in range(g))
@@ -407,29 +428,37 @@ def _least(unit, out):
 def decide(out):
     """``out`` with its kind, the proof chosen and its predicted cost: the decision table of
     docs/planned.md, a function of the model alone."""
+    kind, whole = "undecided", None
     if out.repeat is not None:
         mu, lam, by = out.repeat
-        out.kind = "whole state repeats"
-        out.strategy = f"follow to the repeat, by {by}"
-        out.cost = {"calls": mu + lam, "situations": 0}
+        kind, strategy = "whole state repeats", f"follow to the repeat, by {by}"
+        cost = {"calls": mu + lam, "situations": 0}
+        if by == "determinism":
+            out.kind, out.strategy, out.cost = kind, strategy, cost
+            return out
     elif out.units and all(u.kind == "run" for u in out.units):
-        out.kind = "units apart, each repeating"
-        out.strategy = "every unit by the calls observed"
-        out.cost = {"calls": out.calls, "situations": 0}
+        kind, strategy = "units apart, each repeating", "every unit by the calls observed"
+        cost = {"calls": out.calls, "situations": 0}
     elif out.units and all(u.kind in ("run", "close") for u in out.units):
         closed = [u for u in out.units if u.kind == "close"]
-        cost = sum(_least(u, out) for u in closed)
+        runs = sum(_least(u, out) for u in closed)
         whole = math.lcm(
             *(u.orbit[1] for u in out.units if u.kind == "run"),
             *(u.lam for u in closed),
-            *(p for u in closed for p in u.periods),
+            *(p for u in closed for p in u.periods if p != FREE),
         )
-        if whole - out.calls < cost // len(out.need):
+        if whole - out.calls < runs // len(out.need):
             out.why = f"a whole repeat may show by call {whole}, sooner than closing"
             return out
-        out.kind = "units linked"
-        out.strategy = f"close {len(closed)} of {len(out.units)} units by congruence"
-        out.cost = {"calls": out.calls, "situations": cost, "whole": whole}
+        kind = "units linked"
+        strategy = f"close {len(closed)} of {len(out.units)} units by congruence"
+        cost = {"calls": out.calls, "situations": runs, "whole": whole}
+    if kind == "undecided":
+        return out
+    if out.moving and not out.final and (whole is None or whole <= LIMIT):
+        out.why = f"{out.moving} code bytes fetched as data: only every byte repeating bounds them"
+        return out
+    out.kind, out.strategy, out.cost = kind, strategy, cost
     return out
 
 
@@ -476,14 +505,22 @@ def _plan(seen, out, unit):  # pylint: disable=too-many-locals
         keyed = set(unit.state) | {c for j, c, _ in unit.links if j == s}
         pre = sorted((c, v) for c, v in out.inv[s].items() if c not in keyed)
         reads = sorted(c for c in out.columns[s] if c not in out.inv[s] and c not in keyed)
-        plans.append(
-            (s, segs[s]["starts"][0], None if end[0] < 0 else end[0], pre, sorted(set(post[s])),
-             segs[s]["must"], reads, segs[s]["wrote"])
-        )
+        loose = [
+            (c, _loose_mask(out, c), v) for c, v in out.loose.items() if c in segs[s]["wrote"]
+        ]
+        end = None if end[0] < 0 else end[0]
+        held = (pre, sorted(set(post[s])), loose)
+        plans.append((s, segs[s]["starts"][0], end, *held, segs[s]["must"], reads, segs[s]["wrote"]))
     core = [(c, unit.state[c]) for c in unit.core]
     rows = np.stack([cols[c][1][-unit.lam :] for c in unit.core], axis=1) if core else np.zeros((0, 0), np.uint8)
     links = [
-        (unit.segs.index(s), c, mask, out.columns[s][c][-p:].tobytes())
+        (
+            unit.segs.index(s),
+            c,
+            mask,
+            bytes(out.loose[c]) if p == FREE else out.columns[s][c][-p:].tobytes(),
+            p == FREE,
+        )
         for (s, c, mask), p in zip(unit.links, unit.periods)
     ]
     w = seen.obs.firsts()["written"][0]
@@ -493,47 +530,88 @@ def _plan(seen, out, unit):  # pylint: disable=too-many-locals
     return (plans, core, unit.lam, rows.tobytes(), rest, links, variable, limit, WITNESSES)
 
 
+def _loose_mask(out, cell):
+    """The bits of free link ``cell`` some unit reading it needs."""
+    return functools.reduce(
+        lambda a, b: a | b, (m for u in out.units for _, c, m in u.links if c == cell), 0
+    )
+
+
 def prove(seen, out):
     """Close each unit of ``out`` to close, once: per unit its counts, with ``refined`` the
-    cells a refused core lost. :class:`Unproven` where a run meets what the model lacks."""
-    got = []
-    for k, unit in enumerate(out.units):
-        if unit.kind != "close":
-            got.append(None)
-            continue
-        refined = []
-        while True:
-            c = seen.obs.close(*_plan(seen, out, unit))
-            if "failed" not in c:
-                break
-            if c["failed"] != "core" or c["at"] not in unit.core:
-                raise Unproven(f"entry ${seen.pc:04X}: unit {k}: {c['failed']}: {c['detail']}")
-            refined.append(c["at"])
-            unit.core = tuple(x for x in unit.core if x != c["at"])
-        got.append({**c, "refined": refined})
+    cells a refused core lost and the times it was closed again for a value a free link was
+    left. :class:`Unproven` where a run meets what the model lacks."""
+    got = [None] * len(out.units)
+    todo = [k for k, u in enumerate(out.units) if u.kind == "close"]
+    again = dict.fromkeys(todo, 0)
+    while todo:
+        for k in todo:
+            got[k] = _closed(seen, out, k)
+        strays = {tuple(x) for k in todo for x in got[k]["strays"]}
+        for c, v in strays:
+            out.loose[c] = sorted({*out.loose[c], v})
+        cells = {c for c, _ in strays}
+        todo = [
+            k
+            for k, c in enumerate(got)
+            if c is not None and any(x in cells for _, x, _ in out.units[k].links)
+        ]
+        for k in todo:
+            again[k] += 1
+    for k, n in again.items():
+        got[k]["refined"] = got[k]["refined"] + ["link values"] * n
     return got
 
 
-def _exact(out, closed, added):
-    """A record's ``exact`` for model ``out``: the argument that makes the facts exact, or
-    the bound they are with the elements only the closure claims (``added``)."""
-    base = {"claim": "exact", "checked": {"prefix_calls": out.calls}}
-    none = dict.fromkeys(("accesses", "edges", "cells", "fetches"), 0)
+def _closed(seen, out, k):
+    """The counts of unit ``k`` of ``out`` closed, a cell its core is refused for moved to
+    the rest of its state and named in ``refined``."""
+    unit, refined = out.units[k], []
+    while True:
+        c = seen.obs.close(*_plan(seen, out, unit))
+        if "failed" not in c:
+            return {**c, "refined": refined}
+        if c["failed"] != "core" or c["at"] not in unit.core:
+            raise Unproven(f"entry ${seen.pc:04X}: unit {k}: {c['failed']}: {c['detail']}")
+        refined.append(c["at"])
+        unit.core = tuple(x for x in unit.core if x != c["at"])
+
+
+def _followed(closed):
+    """Whether the calls were followed through every closure, each closed once, and meet no
+    class of run and no fetched value that only a situation no call reaches holds."""
+    return all(
+        c["witnesses"]
+        and c["start_reached"]
+        and not c["refined"]
+        and not c["only_classes"]
+        and not c["only_fetched"]
+        for c in closed
+    )
+
+
+def _exact(seen, out, closed, limit):
+    """A record's ``exact`` for model ``out``: the check that makes the facts exact. Where
+    the calls cannot be followed through a closure they are run on until they have made
+    everything its situations hold; a bound, with what no call made, where they do not."""
     if out.kind == "whole state repeats":
-        return {**base, "by": out.repeat[2], "only_claimed": none}
+        return F.exactness(out.repeat[2], out.calls)
     if out.kind == "units apart, each repeating":
-        return {**base, "by": "taint", "only_claimed": none}
-    shut = [c for c in closed if c is not None]
-    if not any(added.values()):
-        return {**base, "by": "sandwich", "only_claimed": none}
-    lone = {
-        "classes": sum(c["only_classes"] for c in shut),
-        "fetches": sum(len(c["only_fetched"]) for c in shut),
-        "unfollowed": sum(not c["witnesses"] or not c["start_reached"] for c in shut),
-    }
-    if not any(lone.values()):
-        return {**base, "by": "congruence", "only_claimed": none}
-    return {**base, "claim": "bound", "by": "closure", "only_claimed": {**added, **lone}}
+        return F.exactness("taint", out.calls)
+    if _followed(closed):
+        laps = [c["laps"] for c in closed]
+        return F.exactness("congruence", out.calls, closure_laps=laps)
+    held = _sizes(_noted(seen))
+    while any(seen.obs.claimed()) and seen.calls < limit:
+        seen.run(min(2 * seen.calls, limit))
+    if _sizes(_noted(seen)) != held:
+        raise Unproven(f"entry ${seen.pc:04X}: a call makes what its units closed do not hold")
+    stored, fetched, classes = seen.obs.claimed()
+    if not stored + fetched + classes:
+        return F.exactness("sandwich", seen.calls)
+    got = F.exactness("sandwich", seen.calls)
+    only = {**got["only_claimed"], "cells": stored, "fetches": fetched, "classes": classes}
+    return {**got, "claim": "bound", "by": "closure", "only_claimed": only}
 
 
 def _noted(seen):
@@ -558,11 +636,41 @@ def _sizes(noted):
     }
 
 
+def _frame(seen, noted):
+    """``(accesses, edges, facts, masks)`` of what ``noted`` holds: ``masks`` the data bytes
+    asked for, the scratch candidates, the bytes stored and those of code."""
+    state, pc = seen.state, seen.pc
+    keys = noted["accesses"]
+    acc = {}
+    for q, store, a in zip(
+        (keys >> 17).tolist(), (keys >> 16 & 1).tolist(), (keys & 0xFFFF).tolist()
+    ):
+        acc.setdefault((q, bool(store)), set()).add(a)
+    acc = {k: frozenset(v) for k, v in acc.items()}
+    vol = M.mask(seen.volatile)
+    for (q, store), at in acc.items():
+        if not store and vol[list(at)].any():
+            raise Unproven(f"entry ${pc:04X} loads a volatile address at ${q:04X}")
+    e = noted["edges"]
+    edges = set(zip((e >> 16).tolist(), (e & 0xFFFF).tolist()))
+    mine = F.Facts(acc, frozenset({pc} | {q for x in edges for q in x}))
+    return acc, edges, mine, R._masks(state, mine, seen.volatile)  # pylint: disable=protected-access
+
+
+def _moving(out, noted, masks):
+    """The stored code bytes no proof by needed bits bounds: those outside the feed that
+    are not fetched only as an address."""
+    _, kind = R._seen(noted)  # pylint: disable=protected-access
+    feed = set(out.feed)
+    cells = np.flatnonzero(masks[3] & masks[2]).tolist()
+    return {a for a in cells if a not in feed and kind.get(a, 0) != 1}
+
+
 def _unstored(closed):
     """``{address: values}`` only situations no call reaches store, of units whose calls
     were followed through their closure."""
-    shut = [c for c in closed if c is not None]
-    if any(not c["witnesses"] or not c["start_reached"] for c in shut):
+    shut = closed
+    if not _followed(closed):
         return {}
     real = {tuple(x) for c in shut for x in c["real_stored"]}
     out = {}
@@ -575,20 +683,9 @@ def _valued(seen, out, noted, early, lone):
     """``(accesses, edges, Valued)`` of the facts ``noted`` holds, as
     :func:`~awhbitahl.runfacts.composed_valued` builds them from a composition's runs;
     ``early`` the bytes loaded before stored, ``lone`` the values no call stores."""
-    state, pc = seen.state, seen.pc
-    keys = noted["accesses"]
-    acc = {}
-    for q, store, a in zip((keys >> 17).tolist(), (keys >> 16 & 1).tolist(), (keys & 0xFFFF).tolist()):
-        acc.setdefault((q, bool(store)), set()).add(a)
-    acc = {k: frozenset(v) for k, v in acc.items()}
-    vol = M.mask(seen.volatile)
-    for (q, store), at in acc.items():
-        if not store and vol[list(at)].any():
-            raise Unproven(f"entry ${pc:04X} loads a volatile address at ${q:04X}")
-    e = noted["edges"]
-    edges = set(zip((e >> 16).tolist(), (e & 0xFFFF).tolist()))
-    mine = F.Facts(acc, frozenset({pc} | {q for x in edges for q in x}))
-    data, cand, stores, code = R._masks(state, mine, seen.volatile)  # pylint: disable=protected-access
+    acc, edges, mine, masks = _frame(seen, noted)
+    state = seen.state
+    data, cand, stores, code = masks
     slots = np.frombuffer(noted["slots"], np.uint64).astype(np.int64)
     twos = np.frombuffer(noted["pairs"], np.uint64).astype(np.int64)
     bad = set(noted["open"]) | {int(q) for q in np.unique(slots >> 36) if stores[q]}
@@ -600,7 +697,7 @@ def _valued(seen, out, noted, early, lone):
     image, feed = np.frombuffer(state, np.uint8), set(out.feed)
     seen_at, kind = R._seen(noted)  # pylint: disable=protected-access
     cells = np.flatnonzero(code & stores).tolist()
-    left = {a for a in cells if a not in feed and kind.get(a, 0) != 1}
+    left = _moving(out, noted, masks)
     fetch_wide = wide = tuple(sorted(out.masks.items()))
     if out.repeat is not None and out.repeat[2] == "determinism":
         fetch_wide, left = (() if left else wide), set()
@@ -620,72 +717,106 @@ def _valued(seen, out, noted, early, lone):
 
 
 def _one(state, pc, volatile, limit):
-    """``(model, seen, closed, noted, early, seconds)`` of one start state: observed until
-    its model chooses a proof, and proven by it."""
+    """``(model, seen, closed, noted, early, exact, seconds)`` of one start state: observed
+    until its model chooses a proof, and proven by it."""
     seen = Watched(state, pc, volatile)
     calls, spent = FIRST, {}
     while True:
         seen.run(calls)
         t = time.perf_counter()
-        out = model(seen)
+        out = model(seen, calls >= limit)
         spent["model"] = spent.get("model", 0) + time.perf_counter() - t
         if out.kind != "undecided":
             break
         if calls >= limit:
             raise Unproven(f"entry ${pc:04X}: no proof chosen within {limit} calls: {out.why}")
         calls = min(2 * calls, limit)
-    spent["observe"] = seen.seconds
     before = _noted(seen)
     early = set(before["loaded"])
     t = time.perf_counter()
     closed = prove(seen, out) if out.kind == "units linked" else []
+    closed = [c for c in closed if c is not None]
     spent["close"] = time.perf_counter() - t
     noted = _noted(seen) if closed else before
     early |= set(noted["early"]) - set(before["early"])
-    a, b = _sizes(before), _sizes(noted)
-    added = {k: b[k] - a[k] for k in a}
-    return out, seen, closed, noted, early, spent, added
+    t = time.perf_counter()
+    exact = _exact(seen, out, closed, limit)
+    spent["exact"] = time.perf_counter() - t
+    if closed:
+        noted = _noted(seen)
+        early |= set(noted["loaded"])
+    spent["observe"] = seen.seconds
+    return out, seen, closed, noted, early, exact, spent
 
 
-def certify(states, pc, volatile, limit=LIMIT):
-    """The :class:`~awhbitahl.facts.Facts` of entry ``pc`` called with ``A = 0`` from each of
-    ``states``, as :func:`~awhbitahl.runfacts.certify` gives them: each state observed once
-    and proven by the one proof its model chooses."""
-    # pylint: disable=too-many-locals,protected-access
-    states = [bytes(s) for s in states]
-    edges, certs, own, got = set(), {}, {}, {}
-    for state in _Bar(sorted(set(states)), desc="certify", unit="state", disable=len(states) < 2):
-        t = time.perf_counter()
-        out, seen, closed, noted, early, spent, added = _one(state, pc, volatile, limit)
-        t1 = time.perf_counter()
-        mine, mine_edges, got[state] = _valued(seen, out, noted, early, _unstored(closed))
-        spent["facts"] = time.perf_counter() - t1
-        edges.update(mine_edges)
-        shut = [c for c in closed if c is not None]
-        record = {
-            "entry": pc,
-            "calls": out.cost["calls"],
-            "feed": len(out.feed),
-            "ok": True,
-            "form": "planned",
+#: The forms of certificate a record names, by the kind of its model.
+FORMS = {
+    "whole state repeats": "certificate",
+    "units apart, each repeating": "segmented",
+    "units linked": "composed",
+}
+#: Per start state certified last, the seconds each stage took.
+TIMINGS = []
+
+
+def _record(pc, out, seen, closed, exact):
+    """The record of one start state: the keys :func:`~awhbitahl.runfacts.certify` gives,
+    with ``planned`` what the model held and each closure counted."""
+    situations = sum(c["situations"] for c in closed)
+    refined = sum(len(c["refined"]) for c in closed)
+    tried = {"route": out.strategy, "order": 1, "outcome": "proved", "used": True}
+    return {
+        "entry": pc,
+        "calls": out.cost["calls"],
+        "feed": len(out.feed),
+        "ok": True,
+        "form": FORMS[out.kind],
+        "closed": bool(closed),
+        "planned": {
             "kind": out.kind,
             "strategy": out.strategy,
             "units": [[list(u.segs), u.kind, u.orbit or u.lam] for u in out.units],
-            "closed": [{k: len(v) if isinstance(v, list) else v for k, v in c.items()} for c in shut],
-            **got[state].record(),
-            "assumed": [],
-            "cost": {
-                "calls": seen.calls,
-                "situations": sum(c["situations"] for c in shut),
-                "predicted": out.cost,
-                "repeated": {"calls": 0, "situations": 0},
-                "refined": sum(len(c["refined"]) for c in shut),
-                "seconds": {k: round(v, 3) for k, v in spent.items()},
-                "total": round(time.perf_counter() - t, 3),
-            },
-            "exact": _exact(out, closed, added),
-        }
-        certs[state] = record
+            "closures": [
+                {k: len(v) if isinstance(v, list) else v for k, v in c.items()} for c in closed
+            ],
+            "predicted": out.cost,
+        },
+        "assumed": [],
+        "cost": {
+            "attempts": [{**tried, "calls": seen.calls, "situations": situations}],
+            "passes": [{"by": "observation", "calls": seen.calls}],
+            "compositions": len(closed),
+            "calls": seen.calls,
+            "situations": situations,
+            "repeated": {"calls": 0, "situations": 0},
+            "discarded": {"attempts": 0, "situations": 0},
+            "refined": refined,
+            "restored": 0,
+            "stages": {"certify": {"calls": seen.calls, "situations": situations}},
+        },
+        "exact": exact,
+    }
+
+
+def certify(states, pc, volatile, limit=LIMIT, bound=False):
+    """The :class:`~awhbitahl.facts.Facts` of entry ``pc`` called with ``A = 0`` from each of
+    ``states``, as :func:`~awhbitahl.runfacts.certify` gives them: each state observed once
+    and proven by the one proof its model chooses. :class:`Unproven` where the facts are
+    only a bound, unless ``bound`` asks for them so marked."""
+    # pylint: disable=too-many-locals,protected-access
+    states = [bytes(s) for s in states]
+    edges, certs, own, got = set(), {}, {}, {}
+    TIMINGS.clear()
+    for state in _Bar(sorted(set(states)), desc="certify", unit="state", disable=len(states) < 2):
+        out, seen, closed, noted, early, exact, spent = _one(state, pc, volatile, limit)
+        if exact["claim"] != "exact" and not bound:
+            raise Unproven(f"entry ${pc:04X}: only a bound: {exact['only_claimed']}")
+        t = time.perf_counter()
+        mine, mine_edges, got[state] = _valued(seen, out, noted, early, _unstored(closed))
+        spent["facts"] = time.perf_counter() - t
+        TIMINGS.append({k: round(v, 3) for k, v in spent.items()})
+        edges.update(mine_edges)
+        certs[state] = {**_record(pc, out, seen, closed, exact), **got[state].record()}
         own[state] = (mine, mine_edges)
     executed = {pc} | {a for a, _ in edges} | {b for _, b in edges}
     each = [got[s] for s in states]

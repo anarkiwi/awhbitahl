@@ -2373,19 +2373,21 @@ fn columns_out<'py>(py: Python<'py>, c: &awhbitahl_core::planned::Columns) -> Co
     (c.tracked.clone(), c.from.clone(), cols)
 }
 
-/// ``(seg, start, end, pre, post, must, reads, writes)`` of one segment of a unit to close.
+/// ``(seg, start, end, pre, post, loose, must, reads, writes)`` of one segment of a unit to
+/// close.
 type SegPlanArgs = (
     usize,
     u16,
     Option<u16>,
     Vec<(u32, u8)>,
     Vec<(u32, u8)>,
+    Vec<(u32, u8, Vec<u8>)>,
     Vec<u32>,
     Vec<u32>,
     Vec<u32>,
 );
-/// ``(seg, location, mask, values)`` of one link of a unit to close.
-type LinkPlanArgs = (usize, u32, u8, Vec<u8>);
+/// ``(seg, location, mask, values, free)`` of one link of a unit to close.
+type LinkPlanArgs = (usize, u32, u8, Vec<u8>, bool);
 
 /// One run of an entry's calls cut into segments, and units closed over it
 /// (``awhbitahl_core::planned``): ``ram`` 64 KiB, ``regs`` ``(a, x, y, sp, p)``, ``tables``
@@ -2521,6 +2523,12 @@ impl PyObservation {
         Ok(out)
     }
 
+    /// ``(stored, fetched, classes)``: the values and classes of run that situations hold and
+    /// no call has made.
+    fn claimed(&self) -> (u64, u64, u64) {
+        self.0.claimed()
+    }
+
     /// Per segment, a bit-tracking learner's result (as ``Learner.learned``) over one run of
     /// each class, ``rounds`` times, with ``control`` (``{pc: branches}``); ``hold`` takes
     /// each run's registers as constants.
@@ -2561,12 +2569,13 @@ impl PyObservation {
             segs: segs
                 .into_iter()
                 .map(
-                    |(seg, start, end, pre, post, must, reads, writes)| SegPlan {
+                    |(seg, start, end, pre, post, loose, must, reads, writes)| SegPlan {
                         seg,
                         start,
                         end,
                         pre,
                         post,
+                        loose,
                         must,
                         reads,
                         writes,
@@ -2579,11 +2588,12 @@ impl PyObservation {
             rest,
             links: links
                 .into_iter()
-                .map(|(seg, loc, mask, values)| LinkPlan {
+                .map(|(seg, loc, mask, values, free)| LinkPlan {
                     seg,
                     loc,
                     mask,
                     values,
+                    free,
                 })
                 .collect(),
             variable,
@@ -2607,6 +2617,7 @@ impl PyObservation {
         out.set_item("only_stored", c.only_stored)?;
         out.set_item("only_fetched", c.only_fetched)?;
         out.set_item("real_stored", c.real_stored)?;
+        out.set_item("strays", c.strays)?;
         Ok(out)
     }
 }
