@@ -227,7 +227,13 @@ pub struct Noted {
     first: Vec<u32>,
     pub(crate) stamp: u32,
     pub(crate) last: Option<u64>,
+    /// Where kept, `(address, kind)` of each byte fetched and `(address, EARLY)` of each byte
+    /// loaded before stored, in the run being noted.
+    pub(crate) trail: Option<Vec<(u16, u8)>>,
 }
+
+/// The tag of a [`Noted::trail`] entry for a byte loaded before stored.
+pub(crate) const EARLY: u8 = 0x80;
 
 impl Noted {
     /// Nothing noted yet of the runs of a program writing `writable`.
@@ -244,6 +250,7 @@ impl Noted {
             first: vec![0; 0x10000],
             stamp: 0,
             last: None,
+            trail: None,
         }
     }
 
@@ -294,6 +301,9 @@ impl<B: Bus> Bus for Noting<'_, B> {
         if n.first[addr as usize] != n.stamp {
             n.first[addr as usize] = n.stamp;
             n.early[addr as usize] = true;
+            if let Some(t) = n.trail.as_mut() {
+                t.push((addr, EARLY));
+            }
         }
         self.inner.load(addr)
     }
@@ -330,7 +340,11 @@ impl<B: Bus> Bus for Noting<'_, B> {
             let n = &mut *self.n;
             n.fetched[a as usize][v as usize >> 6] |= 1 << (v & 63);
             let operand = j > 0 && n.ops.addressing[op];
-            n.kind[a as usize] |= 1 | (!operand as u8) << 1;
+            let kind = 1 | (!operand as u8) << 1;
+            n.kind[a as usize] |= kind;
+            if let Some(t) = n.trail.as_mut() {
+                t.push((a, kind));
+            }
         }
     }
 

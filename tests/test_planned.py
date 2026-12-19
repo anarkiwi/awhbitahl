@@ -2,6 +2,7 @@
 chooses, against play (:mod:`oracle`) and the routes; each proof's work in counts."""
 
 import fixtures as X
+import oracle as O
 import pytest
 import test_oracle as T
 
@@ -25,18 +26,17 @@ def test_the_facts_are_what_playing_the_calls_shows(name):
     T.same_as_played(facts, ram, pc, T.CASES[name][2] or max(1 << 13, rec["calls"]))
 
 
-#: Per case, the cells the routes leave open that a stored code byte fetched other than as an
-#: address puts in the feed, each bound to the values the calls store there.
-KEYED = {"patches": {0x100C}}
-
-
 @pytest.mark.parametrize("name", sorted(T.CASES))
-def test_the_facts_are_those_the_routes_certify(name):
-    """The same facts, but cells the routes leave open where a fetched code byte is keyed."""
+def test_the_facts_are_the_routes_but_cells_they_leave_open_that_play_binds(name):
+    """Every fact the routes certify, and beside them only cells they leave open, each
+    holding the values playing the calls stores there."""
     facts, ram, pc = certified(name)
     diff = F.diff(R.certify([ram], pc, X.VOLATILE), facts)
-    added = {a for a, _ in diff.pop("cell", {}).get("added", ())}
-    assert not diff and added == KEYED.get(name, set())
+    added = diff.pop("cell", {"added": [], "removed": []})
+    assert not diff and not added["removed"]
+    played = O.played(ram, pc, T.CASES[name][2] or max(1 << 13, facts.certificates[0]["calls"]))
+    for a, v in added["added"]:
+        assert v in played.stored[a], f"${a:04X} {v}"
 
 
 @pytest.mark.parametrize("name", sorted(T.REFUSED) + ["late-io"])
@@ -76,3 +76,20 @@ def test_each_proof_s_work_in_counts(name):
 def test_two_certifications_give_equal_records():
     one, two = (certified("mini")[0].certificates[0] for _ in range(2))
     assert one == two
+
+
+#: The fields every mode gives a start state, compared between modes.
+FIELDS = ("accesses", "executed", "edges", "slots", "bases", "cells", "fetches", "scratch")
+
+
+@pytest.mark.parametrize("name", sorted(T.CASES))
+def test_a_whole_state_repeat_s_facts_are_those_of_the_calls_to_it(name):
+    """Proven by every byte repeating, a state's facts are length mode's of the calls to the
+    repeat, field for field: one set of cells in both modes."""
+    facts, ram, pc = certified(name)
+    rec = facts.certificates[0]
+    if rec["exact"]["by"] != "determinism":
+        pytest.skip(f"proven by {rec['exact']['by']}")
+    played = R.certify([ram], pc, X.VOLATILE, calls=rec["calls"])
+    for field in FIELDS:
+        assert getattr(facts, field) == getattr(played, field), field

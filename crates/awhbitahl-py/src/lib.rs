@@ -2652,6 +2652,8 @@ impl PyObservation {
         out.set_item("only_fetched", c.only_fetched)?;
         out.set_item("real_stored", c.real_stored)?;
         out.set_item("strays", c.strays)?;
+        out.set_item("refused", c.failed)?;
+        out.set_item("pruned", c.pruned)?;
         Ok(out)
     }
 }

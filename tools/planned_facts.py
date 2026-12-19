@@ -2,6 +2,7 @@
 
 python tools/planned_facts.py SID... [--ref DIR] [--out DIR] [--kinds] [--songs N] [--record]
 python tools/planned_facts.py SID... --played CALLS [--songs N] [--out DIR]
+python tools/planned_facts.py SID... --modes [--songs N]
 """
 
 import argparse
@@ -78,6 +79,22 @@ def played(path, calls, songs, out=None):
         print(json.dumps(got), flush=True)
 
 
+def modes(path, songs):
+    """One line per song of ``path`` proven by every byte repeating: forever mode against
+    length mode at the calls to the repeat, field by field (docs/facts.md#length-mode)."""
+    name = pathlib.Path(path).stem
+    play, states = states_of(path)
+    for k, state in enumerate(states[:songs]):
+        forever = P.certify([state], play, volatile())
+        rec = forever.certificates[0]
+        got = {"tune": name, "song": k, "by": rec["exact"]["by"], "calls": rec["calls"]}
+        if rec["exact"]["by"] == "determinism":
+            length = R.certify([state], play, volatile(), calls=rec["calls"])
+            diff = F.diff(length, forever)
+            got["diff"] = {f: {h: len(v) for h, v in d.items()} for f, d in diff.items()} or "same"
+        print(json.dumps(got), flush=True)
+
+
 def row(path, ref, out, record=False):
     """One result line of ``path`` certified, compared with its reference in ``ref``."""
     name = pathlib.Path(path).stem
@@ -139,10 +156,13 @@ def main(argv=None):
     ap.add_argument("--speed", type=int, help="time this many calls observed, and plainly")
     ap.add_argument("--record", action="store_true", help="print the first song's record")
     ap.add_argument("--played", type=int, help="length mode: the facts of this many calls")
+    ap.add_argument("--modes", action="store_true", help="forever against length mode")
     ap.add_argument("--songs", type=int, default=1, help="with --kinds, the songs modelled")
     args = ap.parse_args(argv)
     for path in args.sids:
-        if args.played:
+        if args.modes:
+            modes(path, args.songs)
+        elif args.played:
             played(path, args.played, args.songs, args.out)
         elif args.speed:
             speed(path, args.speed)

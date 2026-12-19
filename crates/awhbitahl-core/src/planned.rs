@@ -8,8 +8,9 @@
 //! run reached, keyed on its core's phase, and says which of its situations the calls reach.
 
 use crate::compose::{
-    enter, refuse, run_segment, Exit, Noted, Noting, Ram, Refusal, Watcher, START_REGS,
+    enter, refuse, run_segment, Exit, Noted, Noting, Ram, Refusal, Watcher, EARLY, START_REGS,
 };
+use crate::facts::Placed;
 use crate::memo::{regs, set_regs};
 use crate::taint::{Fx, FxMap, FxSet, Learn, Learned, Observed, REG};
 use jennings_core::access::{access_key, base_of, Accesses, Base};
@@ -277,6 +278,33 @@ struct Look {
     calls: u32,
 }
 
+/// What a closure's run of a class not seen before noted, kept apart so that only a class
+/// some situation the calls reach runs adds it to the facts.
+struct Kept {
+    seg: u32,
+    n: u32,
+    accesses: Vec<u64>,
+    edges: Vec<u64>,
+    exit: Option<u16>,
+    log: Vec<u64>,
+    bases: Vec<u16>,
+    trail: Vec<(u16, u8)>,
+}
+
+/// The facts noted when a closure starts.
+struct Snapshot {
+    placed: Placed,
+    fetched: Vec<[u64; 4]>,
+    kind: Vec<u8>,
+    stored: Vec<[u64; 4]>,
+    early: Vec<bool>,
+    accesses: usize,
+    edges: usize,
+    access_seen: FxSet<u64>,
+    edge_seen: FxSet<u64>,
+    exits: FxSet<u16>,
+}
+
 /// One run of an entry's calls and what it showed.
 pub struct Observation {
     image: Box<[u8; 0x10000]>,
@@ -322,6 +350,7 @@ pub struct Observation {
     met: FxSet<(u32, u32)>,
     /// The situations every closure ran, those of a refused one included.
     pub situations: u64,
+    kept: Vec<Kept>,
 }
 
 /// How a run of calls ended early.
@@ -375,6 +404,7 @@ impl Observation {
             closing: false,
             met: FxSet::default(),
             situations: 0,
+            kept: Vec::new(),
         }
     }
 
@@ -498,7 +528,10 @@ impl Observation {
             enter(&mut self.cpu, &mut self.ram, &mut self.w, self.pc, self.acc);
         }
         let end = before.cycles + self.max_cycles;
-        let log = {
+        if self.closing {
+            self.noted.trail = Some(Vec::new());
+        }
+        let (log, bases) = {
             let mut acc = Accesses::with_bases(&mut self.ram, None);
             let mut noting = Noting {
                 inner: &mut acc,
@@ -515,8 +548,14 @@ impl Observation {
             let n = &mut self.noted;
             n.placed
                 .add(&acc.log, &acc.bases, &self.image[..], &n.slots);
-            std::mem::take(&mut acc.log)
+            let bases = if self.closing {
+                acc.bases.clone()
+            } else {
+                Vec::new()
+            };
+            (std::mem::take(&mut acc.log), bases)
         };
+        let trail = self.noted.trail.take();
         self.cpu = after;
         let mut was: FxMap<u16, u8> = FxMap::default();
         for &(a, old) in &self.log {
@@ -553,6 +592,21 @@ impl Observation {
             if self.edge_seen.insert(key) {
                 self.edges.push((key, call));
             }
+        }
+        if let Some(trail) = trail {
+            self.kept.push(Kept {
+                seg: k as u32,
+                n: self.segs[k].info.len() as u32,
+                accesses: self.w.accesses.clone(),
+                edges: self.w.edges.iter().chain(last.iter()).copied().collect(),
+                exit: match (exit, self.w.prev) {
+                    (Exit::Return, Some(p)) => Some(p),
+                    _ => None,
+                },
+                log: log.clone(),
+                bases,
+                trail,
+            });
         }
         let mut info = Info::default();
         let mut met = FxSet::default();
@@ -822,7 +876,18 @@ pub struct Closed {
     pub real_stored: Vec<(u16, u8)>,
     /// `(location, value)` a run left where its plan holds other values.
     pub strays: Vec<(u32, u8)>,
+    /// The situations refused by a check that no call reaches.
+    pub failed: u64,
+    /// Whether the facts are those of the calls and the situations they reach alone.
+    pub pruned: bool,
 }
+
+/// The node a refused situation steps to: none.
+const DEAD: u32 = u32::MAX;
+
+/// A situation run: per link whether it read it, the rest it leaves, and the check that
+/// refused it where one did.
+type Stepped = (Vec<bool>, Vec<u8>, Option<Refusal>);
 
 fn gcd(a: u64, b: u64) -> u64 {
     if b == 0 {
@@ -865,6 +930,8 @@ struct Closing<'a> {
     pending: Vec<(bool, u16, u8)>,
     ran: Vec<(u32, u32)>,
     strays: FxSet<(u32, u8)>,
+    /// `(situation, refusal)` of each situation a check refused.
+    failed: Vec<(u32, Refusal)>,
 }
 
 impl Observation {
@@ -962,6 +1029,19 @@ impl Observation {
             });
             self.known = self.segs.iter().map(Seg::classes).collect();
         }
+        let snap = Snapshot {
+            placed: self.noted.placed.clone(),
+            fetched: self.noted.fetched.clone(),
+            kind: self.noted.kind.clone(),
+            stored: self.noted.stored.clone(),
+            early: self.noted.early.clone(),
+            accesses: self.accesses.len(),
+            edges: self.edges.len(),
+            access_seen: self.access_seen.clone(),
+            edge_seen: self.edge_seen.clone(),
+            exits: self.exits.clone(),
+        };
+        self.kept.clear();
         let mut c = Closing {
             unit,
             nodes: FxMap::default(),
@@ -980,6 +1060,7 @@ impl Observation {
             pending: Vec::new(),
             ran: Vec::new(),
             strays: FxSet::default(),
+            failed: Vec::new(),
         };
         let rest: Vec<u8> = unit
             .rest
@@ -1008,10 +1089,74 @@ impl Observation {
             classes: c.classes,
             ..Closed::default()
         };
-        c.reach(start, &mut out);
+        let reached = c.reach(start, &mut out);
+        let walked = !reached.is_empty() && out.start_reached;
+        if let Some((_, r)) = c
+            .failed
+            .iter()
+            .find(|(k, _)| !walked || reached[*k as usize])
+        {
+            return Err(r.clone());
+        }
+        out.failed = c.failed.len() as u64;
+        if walked {
+            self.prune(&c, &reached, snap);
+            out.pruned = true;
+        }
         out.strays = c.strays.iter().copied().collect();
         out.strays.sort_unstable();
         Ok(out)
+    }
+
+    /// The facts noted as they were at `snap`, with what the situations `reached` add: the
+    /// values they store and fetch, and what each class they run first noted.
+    fn prune(&mut self, c: &Closing, reached: &[bool], snap: Snapshot) {
+        let n = &mut self.noted;
+        n.placed = snap.placed;
+        n.fetched = snap.fetched;
+        n.kind = snap.kind;
+        n.stored = snap.stored;
+        n.early = snap.early;
+        self.accesses.truncate(snap.accesses);
+        self.edges.truncate(snap.edges);
+        self.access_seen = snap.access_seen;
+        self.edge_seen = snap.edge_seen;
+        self.exits = snap.exits;
+        for &(k, st, a, v) in &c.news {
+            if reached[k as usize] {
+                let bits = if st { &mut n.stored } else { &mut n.fetched };
+                bits[a as usize][v as usize >> 6] |= 1 << (v & 63);
+            }
+        }
+        let run: FxSet<(u32, u32)> = c
+            .fresh
+            .iter()
+            .filter(|f| reached[f.0 as usize])
+            .map(|f| (f.1, f.2))
+            .collect();
+        let call = self.calls;
+        for kept in self.kept.iter().filter(|k| run.contains(&(k.seg, k.n))) {
+            n.placed
+                .add(&kept.log, &kept.bases, &self.image[..], &n.slots);
+            for &(a, kind) in &kept.trail {
+                if kind == EARLY {
+                    n.early[a as usize] = true;
+                } else {
+                    n.kind[a as usize] |= kind;
+                }
+            }
+            for &key in &kept.accesses {
+                if self.access_seen.insert(key) {
+                    self.accesses.push((key, call));
+                }
+            }
+            for &key in &kept.edges {
+                if self.edge_seen.insert(key) {
+                    self.edges.push((key, call));
+                }
+            }
+            self.exits.extend(kept.exit);
+        }
     }
 
     /// Run every situation of node `n`: its links at their first values, then each other
@@ -1028,7 +1173,7 @@ impl Observation {
         let mut todo = vec![(vec![0usize; links], vec![false; links])];
         while let Some((pick, fixed)) = todo.pop() {
             let values: Vec<u8> = (0..links).map(|k| sets[k][pick[k]].1).collect();
-            let (read, next) = self.step(c, i, &rest, &values)?;
+            let (read, next, failed) = self.step(c, i, &rest, &values)?;
             let new: Vec<usize> = (0..links)
                 .filter(|&k| read[k] && !fixed[k] && sets[k].len() > 1)
                 .collect();
@@ -1040,8 +1185,14 @@ impl Observation {
             for k in (0..links).filter(|&k| keyed[k]) {
                 c.conds.push((k as u8, sets[k][pick[k]].0));
             }
-            let next = c.node((i + 1) % unit.lam, &next);
             let k = c.steps.len() as u32;
+            let next = match failed {
+                None => c.node((i + 1) % unit.lam, &next),
+                Some(r) => {
+                    c.failed.push((k, r));
+                    DEAD
+                }
+            };
             let (pending, ran) = (std::mem::take(&mut c.pending), std::mem::take(&mut c.ran));
             c.news
                 .extend(pending.into_iter().map(|(st, a, v)| (k, st, a, v)));
@@ -1084,7 +1235,7 @@ impl Observation {
         i: u64,
         rest: &[u8],
         values: &[u8],
-    ) -> Result<(Vec<bool>, Vec<u8>), Refusal> {
+    ) -> Result<Stepped, Refusal> {
         let unit = c.unit;
         let width = unit.core.len();
         let row = &unit.rows[i as usize * width..(i as usize + 1) * width];
@@ -1185,7 +1336,11 @@ impl Observation {
             self.ram.0[a as usize] = old;
         }
         self.cpu = held;
-        got.map(|_| (read, next))
+        match got {
+            Ok(()) => Ok((read, next, None)),
+            Err(r) if r.failed == "core" => Err(r),
+            Err(r) => Ok((read, next, Some(r))),
+        }
     }
 
     /// Whether the run just made of the unit's segment `si` ended where its runs end and left
@@ -1265,13 +1420,13 @@ impl Closing<'_> {
     /// Which nodes and situations the calls from the closure's start reach, into `out`: a
     /// node at core phase `i` is met at the calls `i + lam * q`, `q` a witness phase, and the
     /// calls are followed a period of the core at a time, as sets of witness phases.
-    fn reach(&self, start: u32, out: &mut Closed) {
+    fn reach(&self, start: u32, out: &mut Closed) -> Vec<bool> {
         let unit = self.unit;
         let keyed: Vec<usize> = (0..unit.links.len())
             .filter(|&k| self.cands[k].iter().any(|s| s.len() > 1))
             .collect();
         if keyed.iter().any(|&k| unit.links[k].free) {
-            return;
+            return Vec::new();
         }
         let mut period = 1u64;
         for &k in &keyed {
@@ -1280,7 +1435,7 @@ impl Closing<'_> {
         }
         let m = period / gcd(period, unit.lam);
         if m > unit.witnesses {
-            return;
+            return Vec::new();
         }
         out.witnesses = m;
         let words = (m as usize).div_ceil(64);
@@ -1377,6 +1532,7 @@ impl Closing<'_> {
             }
         }
         out.only_classes = lone.difference(&run).count() as u64;
+        reached
     }
 
     /// The witness phases `q` at which link `link` holds masked value `v` at core phase `i`:
@@ -1454,6 +1610,9 @@ impl Lap<'_, '_> {
                     }
                     if !self.reached.is_empty() {
                         self.reached[k as usize] = true;
+                    }
+                    if s.next == DEAD {
+                        continue;
                     }
                     if i + 1 == lam {
                         rotate(&mut carried, self.m);

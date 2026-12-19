@@ -283,9 +283,9 @@ class Valued:
     """
 
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-    def __init__(self, placed, cells, fetches, dead, live, sandwich=0):
+    def __init__(self, placed, cells, fetches, dead, live, sandwich=0, every=True):
         self.slots, self.pairs, self.open = placed
-        every = {a for a, v in cells[0].items() if len(v) == 0x100}
+        every = {a for a, v in cells[0].items() if len(v) == 0x100} if every else set()
         self.cells = {a: v for a, v in cells[0].items() if a not in every}
         self.cells_open = set(cells[1]) | every
         self.fetches, self.fetches_open = fetches

@@ -549,9 +549,9 @@ def _walked(c):
 
 
 def _followed(closed):
-    """Whether the calls were followed through every closure and meet no class of run and
-    no fetched value that only a situation no call reaches holds."""
-    return all(_walked(c) and not c["only_classes"] and not c["only_fetched"] for c in closed)
+    """Whether the calls were followed through every closure, its facts those of the calls
+    and the situations they reach alone."""
+    return all(_walked(c) and c["pruned"] for c in closed)
 
 
 def _exact(seen, out, closed, limit, base):
@@ -565,13 +565,6 @@ def _exact(seen, out, closed, limit, base):
     if _followed(closed):
         laps = [c["laps"] for c in closed]
         return F.exactness("congruence", out.calls, closure_laps=laps)
-    lone = [c for c in closed if _walked(c) and (c["only_classes"] or c["only_fetched"])]
-    if lone:
-        got = lone[0]
-        raise Unproven(
-            f"entry ${seen.pc:04X}: situations no call reaches hold {got['only_classes']} "
-            f"classes of run and {len(got['only_fetched'])} fetched values"
-        )
     held = _claimed(seen, out, None)
     while _claimed(seen, out, base) != held and seen.calls < limit:
         seen.run(min(2 * seen.calls, limit))
@@ -680,23 +673,23 @@ def _valued(seen, out, noted, early, lone):
     image, feed = np.frombuffer(state, np.uint8), set(out.feed)
     seen_at, _ = R._seen(noted)  # pylint: disable=protected-access
     cells = np.flatnonzero(code & stores).tolist()
-    left = _moving(out, noted, masks)
-    fetch_wide = wide = tuple(sorted(out.masks.items()))
-    if out.repeat is not None and out.repeat[2] == "determinism":
-        fetch_wide, left = (() if left else wide), set()
+    every = out.repeat is not None and out.repeat[2] == "determinism"
+    left = set() if every else _moving(out, noted, masks)
+    wide = () if every else tuple(sorted(out.masks.items()))
     fetched = {a: sorted({int(image[a])} | seen_at.get(a, set())) for a in cells}
-    fetched = {a: tuple(v) for a, v in F.widened(fetched, fetch_wide).items() if a not in left}
+    fetched = {a: tuple(v) for a, v in F.widened(fetched, wide).items() if a not in left}
     held = dict(zip(noted["stored"][0], byte_sets(noted["stored"][1])))
     values = {
         a: tuple(sorted({int(image[a])} | held.get(a, set()) - lone.get(a, set())))
         for a in np.flatnonzero(data).tolist()
-        if a in feed or a not in held
+        if every or a in feed or a not in held
     }
     values = F.widened(values, wide)
     spots = np.flatnonzero(cand).tolist()
     dead, live = [a for a in spots if a not in early], [a for a in spots if a in early]
     open_ = set(np.flatnonzero(data).tolist()) - set(values)
-    return acc, edges, R.Valued((at, pairs, shut), (values, open_), (fetched, left), dead, live)
+    got = (values, open_), (fetched, left)
+    return acc, edges, R.Valued((at, pairs, shut), *got, dead, live, every=not every)
 
 
 def _one(state, pc, volatile, limit):
