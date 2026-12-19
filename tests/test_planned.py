@@ -307,3 +307,33 @@ def test_the_kind_says_which_state_repeats():
     assert rec["open"]["no bit needed"] == [labels["hi"]]
     ram, pc = X.short()
     assert R.certify([ram], pc, X.VOLATILE).certificates[0]["kind"] == "whole state repeats"
+
+
+def test_every_value_of_a_links_needed_bits_holds_each_pattern_once_more():
+    """Widening keeps the values held and adds one value per pattern of the needed bits
+    none of them holds."""
+    assert P._every([1, 3], 0x03) == [0, 1, 2, 3]
+    assert P._every([5], 0x01) == [0, 5]
+    assert P._every([0, 7], 0x00) == [0, 7]
+    assert len(P._every([9], 0xFF)) == 256
+
+
+def test_a_unit_counting_through_its_own_free_link_is_closed_over_it_once(monkeypatch):
+    """A unit whose runs leave its link's value plus one gains one stray per closure; the
+    link is widened to every value of its needed bits at the first, so it is closed twice,
+    not once per value."""
+    unit = P.Unit((0,), {}, ((0, 0x40, 0xFF),), kind="close")
+    out = P.Model(16, None)
+    out.units, out.loose = (unit,), {0x40: [0, 1, 2]}
+    rounds = []
+
+    def closed(_seen, model, _k):
+        held = model.loose[0x40]
+        rounds.append(len(held))
+        strays = [(0x40, max(held) + 1)] if max(held) < 255 else []
+        return {"situations": len(held), "strays": strays, "refined": [], "superseded": 0}
+
+    monkeypatch.setattr(P, "_closed", closed)
+    got = P.prove(None, out)
+    assert rounds == [3, 256] and out.loose[0x40] == list(range(256))
+    assert got[0]["refined"] == ["link values"] and got[0]["superseded"] == 3

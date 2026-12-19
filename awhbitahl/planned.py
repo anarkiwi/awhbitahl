@@ -501,7 +501,8 @@ def _loose_mask(out, cell):
 
 def prove(seen, out):
     """Close each unit of ``out`` to close, once: per unit its counts, with ``refined`` the
-    refinements it was closed again by and ``superseded`` the situations those discarded.
+    refinements it was closed again by and ``superseded`` the situations those discarded. A
+    free link a run leaves another value at is closed over every value of its needed bits.
     :class:`Unproven` where a run meets what the model lacks."""
     got, over = [None] * len(out.units), {}
     todo = [k for k, u in enumerate(out.units) if u.kind == "close"]
@@ -513,10 +514,16 @@ def prove(seen, out):
             if again is not None:
                 got[k]["refined"] = again["refined"] + ["link values"] + got[k]["refined"]
                 got[k]["superseded"] += again["superseded"] + again["situations"]
-            for c, v in map(tuple, got[k]["strays"]):
-                out.loose[c] = sorted({*out.loose[c], v})
+            for c in {c for c, _ in got[k]["strays"]}:
+                out.loose[c] = _every(out.loose[c], _loose_mask(out, c))
         todo = [k for k, c in enumerate(got) if c is not None and over[k] != _over(out, k)]
     return got
+
+
+def _every(values, mask):
+    """``values`` with a value of each pattern of the bits ``mask`` none of them holds."""
+    held = {v & mask for v in values}
+    return sorted({*values, *(v for v in range(256) if v & ~mask == 0 and v not in held)})
 
 
 def _over(out, k):
