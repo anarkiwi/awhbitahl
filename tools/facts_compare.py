@@ -1,4 +1,4 @@
-"""Compare awhbitahl.facts.routed (the routes before planned) with a reference copy of its module, per input.
+"""Compare awhbitahl.facts.routed, the routes before planned, with a reference copy, per input.
 
     python tools/facts_compare.py REF.py INPUT.pkl... [--also REF2.py]... [--jobs N] [--side S]
         [--dump DIR] [--against DIR] [--timeout S] [--whole] [--memo-limit N]
