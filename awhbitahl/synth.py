@@ -605,15 +605,15 @@ class _Search:
     def _selected(self, mem, regs, log):
         """Per resolved dispatch whose handler's straight-line code stores a byte the side's
         chain reads by name, not song data (:func:`_named_reads`), each entry giving that
-        handler set at each selector byte of the call (:meth:`_sites`) and the next ones its
-        load reads (:meth:`_selects`)."""
+        handler where the situation's tables hold it, set at each selector byte of the call
+        (:meth:`_sites`) and the next ones its load reads (:meth:`_selects`)."""
         dom, image = self.ctx.dom, self.ctx.image
         cells = {
             r.at for r in self.need.roots if "value" in r.uses and r.kind in ("cell", "operand")
         } | _named_reads(image, self.need.path)
         cells = {a for a in cells if not dom.song[a]}
         out = {}
-        for loads, by in selected(self.ctx.dispatch, image) if cells else ():
+        for loads, by in selected(self.ctx.dispatch, mem) if cells else ():
             values = sorted(
                 i
                 for t, ix in by.items()
@@ -640,8 +640,8 @@ class _Search:
                 changes += ((a, 0xFF, s),)
                 out.append(changes)
             _, log, _ = _run(*_apply(mem, regs, changes), self.ctx.pc)
-            at, store, ea = access_fields(log)
-            reads = np.flatnonzero((at == site) & (store == 0))
+            ea = log & 0xFFFF
+            reads = _data_reads(self.ctx.image, log, site)
             mine = reads[ea[reads] == a]
             later = reads[reads > mine[0]] if mine.size else reads[:0]
             if not later.size:
@@ -951,6 +951,14 @@ def _handler_stores(image, written, pc):
             out.add(image[at[1]] | (image[at[2]] << 8 if len(at) > 2 else 0))
         q = (q + len(at)) & 0xFFFF
     return out
+
+
+def _data_reads(image, log, site):
+    """The positions in ``log`` of the data loads of the instruction at ``site``: of an
+    indirect one, not its pointer's."""
+    at, store, _ = access_fields(log)
+    mine = np.flatnonzero((at == site) & (store == 0))
+    return mine[2::3] if OPCODES[image[site]][1] in ("indx", "indy") else mine
 
 
 def _named_reads(image, path):
