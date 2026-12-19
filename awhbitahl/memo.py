@@ -9,6 +9,7 @@ repeated state is confirmed by comparing the states (see ``docs/memo.md``).
 import importlib
 
 from awhbitahl import native
+from awhbitahl.layout import STATE_REGS, first_repeat
 
 #: Where calls are cut into units: a whole call; at subroutine entries and returns; at those
 #: and backward branch targets; or at those and inside the units of a start PC that come to be
@@ -50,8 +51,6 @@ def orbit(mpu, pc, acc, max_cycles, limit, grain="split", fibre=None, **state):
 #: Calls the whole-state memo runs before the flow of the calls is tried, and the calls that
 #: flow is learned over (:func:`awhbitahl.facts.flowed`).
 QUICK = 1 << 18
-#: The registers that carry state from one call into the next: X, Y and the flags but B.
-STATE_REGS = (1, 2, 8, 9, 10, 11, 13, 14)
 #: Census access kinds that read memory (``pc << 19 | kind << 16 | address``).
 _READS = (0, 1, 4)
 
@@ -76,12 +75,8 @@ def _orbit_keys(census_accesses, volatile):
 
 def _first_repeat(rows):
     """``(i, j)``: the first row ``j`` of uint8 ``rows`` equal to an earlier row ``i``, or None."""
-    np = importlib.import_module("numpy")
-    rows = np.ascontiguousarray(rows)
-    keys = rows.view(np.dtype((np.void, rows.shape[1]))).ravel()
-    _, first, inverse = np.unique(keys, return_index=True, return_inverse=True)
-    again = np.flatnonzero(first[inverse] < np.arange(len(keys)))
-    return None if again.size == 0 else (int(first[inverse[again[0]]]), int(again[0]))
+    got = first_repeat(rows)
+    return None if got is None else (got[0], got[0] + got[1])
 
 
 class _Seen:  # pylint: disable=too-few-public-methods

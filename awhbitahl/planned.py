@@ -17,7 +17,8 @@ from awhbitahl import compose as K
 from awhbitahl import facts as F
 from awhbitahl import runfacts as R
 from awhbitahl._native import Observation  # pylint: disable=no-name-in-module
-from awhbitahl.native import REG, periods_of
+from awhbitahl.layout import accesses_of, byte_sets, edges_of, first_repeat, flat
+from awhbitahl.native import REG
 
 __all__ = ["Model", "Unit", "Unproven", "Watched", "certify", "model", "observe", "prove", "table"]
 
@@ -125,7 +126,7 @@ class Watched:
     """One run of the calls of ``pc`` from ``state``, run on as more is asked of it."""
 
     def __init__(self, state, pc, volatile=()):
-        self.state, self.pc = bytes(state)[:0x10000], pc
+        self.state, self.pc = flat(state), pc
         self.volatile = tuple(volatile)
         m = C.machine(self.state)
         regs = (m.a, m.x, m.y, m.sp, m.p)
@@ -189,7 +190,7 @@ def _repeat(rows):
     is or the rows from ``mu`` on do not all repeat ``lam`` later."""
     if rows.shape[1] == 0:
         return (0, 1)
-    first = periods_of(rows, [list(range(rows.shape[1]))])[0][0]
+    first = first_repeat(rows)
     if first is None:
         return None
     mu, lam = first
@@ -200,7 +201,7 @@ def _learned(seen):
     """Per segment, the taint of one run of each class the observation saw."""
     firsts = seen.obs.firsts()
     e = np.frombuffer(firsts["edges"][0], np.uint64)
-    edges = list(zip((e >> 16).tolist(), (e & 0xFFFF).tolist()))
+    edges = edges_of(e)
     cd = control_dependence(edges + [(x, -1) for x in firsts["exits"]])
     hold = seen.obs.cut is not None
     return seen.obs.learn({p: sorted(b) for p, b in cd.items()}, hold, ROUNDS)
@@ -693,19 +694,13 @@ def _frame(seen, noted):
     """``(accesses, edges, facts, masks)`` of what ``noted`` holds: ``masks`` the data bytes
     asked for, the scratch candidates, the bytes stored and those of code."""
     state, pc = seen.state, seen.pc
-    keys = noted["accesses"]
-    acc = {}
-    for q, store, a in zip(
-        (keys >> 17).tolist(), (keys >> 16 & 1).tolist(), (keys & 0xFFFF).tolist()
-    ):
-        acc.setdefault((q, bool(store)), set()).add(a)
-    acc = {k: frozenset(v) for k, v in acc.items()}
+    acc = accesses_of(noted["accesses"])
     vol = M.mask(seen.volatile)
     for (q, store), at in acc.items():
         if not store and vol[list(at)].any():
             raise Unproven(f"entry ${pc:04X} loads a volatile address at ${q:04X}")
     e = noted["edges"]
-    edges = set(zip((e >> 16).tolist(), (e & 0xFFFF).tolist()))
+    edges = set(edges_of(e))
     mine = F.Facts(acc, frozenset({pc} | {q for x in edges for q in x}))
     return (
         acc,
@@ -761,9 +756,7 @@ def _valued(seen, out, noted, early, lone):
         fetch_wide, left = (() if left else wide), set()
     fetched = {a: sorted({int(image[a])} | seen_at.get(a, set())) for a in cells}
     fetched = {a: tuple(v) for a, v in F.widened(fetched, fetch_wide).items() if a not in left}
-    held = dict(
-        zip(noted["stored"][0], R._bits(noted["stored"][1], len(noted["stored"][0])))
-    )  # pylint: disable=protected-access
+    held = dict(zip(noted["stored"][0], byte_sets(noted["stored"][1])))
     values = {
         a: tuple(sorted({int(image[a])} | held.get(a, set()) - lone.get(a, set())))
         for a in np.flatnonzero(data).tolist()
