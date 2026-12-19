@@ -22,6 +22,26 @@ facts.slots, facts.bases   # {(pc, store, i): frozenset}, and per state state_sl
 masks.runs(F.song_data(facts, state0))  # [(lo, n)] of the bytes read, never written or run
 ```
 
+## Length mode
+
+`runfacts.certify(states, pc, volatile, calls=N)` gives the facts of the first `N` calls from
+each start state (`calls` one count, or one per state) and makes no claim past them: one
+observation plays the calls (`awhbitahl.observe.played`), and the facts are what those calls
+do. Without `calls` every call is claimed, as the rest of this page describes. Per state:
+
+| field | length mode |
+|---|---|
+| `accesses`, `executed`, `edges` | those the calls make |
+| `slots`, `bases` | each access by its place in its instruction, an instruction whose opcode byte some call stores, or whose accesses no fixed count splits, left out |
+| `cells` | each byte some call stores, the stack page, the volatile spans and code bytes not also loaded as data aside: the value the state holds there and every value a call stores |
+| `fetches` | each code byte some call stores: the value the state holds there and every value an instruction fetch meets |
+| `scratch` | the bytes loaded and stored, code and the volatile spans aside, that no call loads before storing |
+
+No value set is widened past what the calls store or fetch. A call that loads a volatile byte
+or does not return is refused (`Unproven`). States join as in [one facts type](#one-facts-type).
+Each record has `form` and `kind` `"played"`, `calls` and `scope` `{"calls": N}`, and `exact`
+`{"claim": "exact", "by": "play", "checked": {"calls": N}}`; `proven` is unchanged.
+
 ## Certificate
 
 `certificate(image, pc, volatile=(), taint=None, *, limit, max_cycles, inputs)` certifies

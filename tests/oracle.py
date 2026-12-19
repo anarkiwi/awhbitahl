@@ -27,6 +27,7 @@ class Played:
     stored: dict
     fetched: dict
     scratch: frozenset
+    image: bytes
 
 
 def played(image, pc, calls, volatile=()):
@@ -65,6 +66,7 @@ def played(image, pc, calls, volatile=()):
         stored,
         fetched,
         _scratch(image, pc, calls, acc, (executed, fetched), volatile),
+        image,
     )
 
 

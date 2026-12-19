@@ -45,10 +45,13 @@ def _exclude(volatile):
     return (C.STACK, *(range(lo, min(hi, 0x10000)) for lo, hi in volatile))
 
 
-def certify(states, pc, volatile, limit=LIMIT):
+def certify(states, pc, volatile, limit=LIMIT, *, calls=None):
     """The :class:`~awhbitahl.facts.Facts` of entry ``pc`` called with ``A = 0`` from each of
-    ``states`` (images of the whole address space), each certified and verified, with the
-    values its certified calls give (:func:`valued`)."""
+    ``states`` (images of the whole address space): of every call, each state certified and
+    verified with the values its certified calls give (:func:`valued`), or with ``calls``, one
+    count or one per state, of that many calls played (:func:`played`)."""
+    if calls is not None:
+        return played(states, pc, volatile, calls)
     vol, states = masks.mask(volatile), [bytes(s) for s in states]
     edges, certs, own, got = set(), {}, {}, {}
     for state in tqdm(sorted(set(states)), desc="certify", unit="state"):
@@ -134,6 +137,40 @@ def _form(cert):
         got = {"situations": list(cert.situations), "closed": cert.closed, "folds": folds}
         return {"form": form, **got}
     return {"form": form}
+
+
+def played(states, pc, volatile, calls):
+    """The :class:`~awhbitahl.facts.Facts` of ``calls`` calls of ``pc`` from each of
+    ``states``, one count or one per state: what those calls do (docs/facts.md#length-mode)."""
+    from awhbitahl import observe  # pylint: disable=import-outside-toplevel
+
+    states = [bytes(s) for s in states]
+    counts = [calls] * len(states) if isinstance(calls, int) else list(calls)
+    if len(counts) != len(states):
+        raise ValueError(f"{len(counts)} call counts for {len(states)} states")
+    got = {}
+    for key in tqdm(sorted(set(zip(states, counts))), desc="play", unit="state"):
+        got[key] = observe.played(key[0], pc, volatile, key[1])
+    keys = list(zip(states, counts))
+    facts = F.joined([got[k][0] for k in keys], states)
+    joined = {"cells": facts.cells, "fetches": facts.fetches}
+    certs = []
+    for key in keys:
+        part, live = got[key]
+        given = {k: _given(getattr(part, k), key[0], j) for k, j in joined.items()}
+        own = {
+            "edges": sorted([int(a), int(b)] for a, b in part.edges),
+            **{k: {int(a): sorted(map(int, v)) for a, v in g.items()} for k, g in given.items()},
+            "dead": sorted(map(int, part.scratch)),
+            "live": sorted(map(int, live)),
+        }
+        certs.append({**part.certificates[0], "own": own})
+    return dataclasses.replace(
+        facts,
+        certificates=tuple(certs),
+        proven={pc: "certificate"},
+        assumed=ASSUMED,
+    )
 
 
 def _certified(state, pc, volatile, limit):
@@ -478,13 +515,13 @@ HELD = ("cells", "cells_open")
 FIRST = 1 << 12
 
 
-def _sandwiched(ctx, upper, ask, played, ran=None):
+def _sandwiched(ctx, upper, ask, prefix, ran=None):
     """The calls played whose :class:`Valued` is ``upper``, a closed composition's, the
     sandwich: what the closure's runs show is an upper bound on its calls' facts, what its
     first ``n`` calls played show a lower bound, and the two equal make it exact at any
     ``n``. ``n`` starts at :data:`FIRST` and doubles until they agree; raises
     :class:`Unproven` where :data:`~awhbitahl.compose.SANDWICH` calls do not, or all the calls
-    before the whole state repeats (``played``, the verdict's, tells where), naming the fields
+    before the whole state repeats (``prefix``, the verdict's, tells where), naming the fields
     that differ. ``ran`` is a :class:`~.components.Calls` of them whose census gives their
     classes.
 
@@ -496,7 +533,7 @@ def _sandwiched(ctx, upper, ask, played, ran=None):
     asked, bad = ask
     image = np.frombuffer(bytes(state)[:0x10000], np.uint8)
     code = np.flatnonzero(asked[1][0]).tolist()
-    whole = K.SANDWICH if _played(played) else played
+    whole = K.SANDWICH if _played(prefix) else prefix
 
     def lower(got):
         fetched = {a: sorted({int(image[a])} | set(got[3].get(a, (set(), 0))[0])) for a in code}

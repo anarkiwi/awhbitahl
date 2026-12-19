@@ -1,6 +1,7 @@
 """Facts of PSID files by one observation and the proof its model chooses (docs/planned.md).
 
 python tools/planned_facts.py SID... [--ref DIR] [--out DIR] [--kinds] [--songs N] [--record]
+python tools/planned_facts.py SID... --played CALLS [--songs N] [--out DIR]
 """
 
 import argparse
@@ -13,8 +14,10 @@ import time
 import numpy as np
 from reference_facts import states_of, volatile
 
+from awhbitahl import components as C
 from awhbitahl import facts as F
 from awhbitahl import planned as P
+from awhbitahl import runfacts as R
 
 
 def kinds(path, songs, limit):
@@ -46,6 +49,33 @@ def speed(path, calls):
     plain = time.perf_counter() - t
     name = pathlib.Path(path).stem
     print(f"{name}: observation {calls / mine:,.0f} calls/s, stored pass {calls / plain:,.0f}")
+
+
+def played(path, calls, songs, out=None):
+    """One line per song of ``path``: ``calls`` calls of it in length mode, their counts, and
+    the calls a second of length mode and of plain play (the native orbit) of them."""
+    name = pathlib.Path(path).stem
+    play, states = states_of(path)
+    for k, state in enumerate(states[:songs]):
+        t = time.perf_counter()
+        facts = R.certify([state], play, volatile(), calls=calls)
+        mine = time.perf_counter() - t
+        t = time.perf_counter()
+        C.machine(state).orbit(play, 0, F.MAX_CYCLES, calls)
+        plain = time.perf_counter() - t
+        if out is not None:
+            with open(pathlib.Path(out) / f"{name}-{k}-{calls}.pkl", "wb") as f:
+                pickle.dump(facts, f)
+        got = {
+            "tune": name,
+            "song": k,
+            "calls": calls,
+            "seconds": round(mine, 3),
+            "calls_per_second": round(calls / mine),
+            "plain_calls_per_second": round(calls / plain),
+            **{f: len(getattr(facts, f)) for f in ("accesses", "edges", "cells", "fetches")},
+        }
+        print(json.dumps(got), flush=True)
 
 
 def row(path, ref, out, record=False):
@@ -108,10 +138,13 @@ def main(argv=None):
     ap.add_argument("--limit", type=int, default=P.LIMIT, help="with --kinds, the most calls")
     ap.add_argument("--speed", type=int, help="time this many calls observed, and plainly")
     ap.add_argument("--record", action="store_true", help="print the first song's record")
+    ap.add_argument("--played", type=int, help="length mode: the facts of this many calls")
     ap.add_argument("--songs", type=int, default=1, help="with --kinds, the songs modelled")
     args = ap.parse_args(argv)
     for path in args.sids:
-        if args.speed:
+        if args.played:
+            played(path, args.played, args.songs, args.out)
+        elif args.speed:
             speed(path, args.speed)
         elif args.kinds:
             kinds(path, args.songs, args.limit)

@@ -6,6 +6,7 @@ import fixtures as X
 import oracle as O
 import pytest
 
+from awhbitahl import facts as F
 from awhbitahl import runfacts as R
 
 #: Per routine its source, ``(a, b)``, and the calls to play where not the certificate's own.
@@ -91,3 +92,59 @@ def test_a_routine_certified_or_not_is_never_certified_wrong(name):
     except R.Unproven:
         return
     same_as_played(facts, ram, pc, calls)
+
+
+#: The calls each routine plays in length mode: fewer than some take to repeat.
+LENGTH = 3000
+
+
+def same_as(facts, got):
+    """Assert length-mode ``facts`` are exactly the played ``got`` (:class:`oracle.Played`)."""
+    assert facts.executed == got.executed and facts.edges == got.edges
+    assert facts.accesses == got.accesses
+    assert facts.slots == got.slots and facts.bases == got.bases
+    assert facts.scratch == got.scratch
+    assert {a: set(v) for a, v in facts.cells.items()} == {a: got.stored[a] for a in facts.cells}
+    assert set(got.stored) - set(facts.cells) <= {
+        a for a in got.stored if a in X.IO or a in facts.fetches
+    }
+    assert {a: set(v) for a, v in facts.fetches.items()} == {
+        a: got.fetched.get(a, set()) | {got.image[a]} for a in facts.fetches
+    }
+
+
+@pytest.mark.parametrize("name", sorted(CASES))
+def test_length_mode_is_exactly_the_calls_played(name):
+    src, per, _ = CASES[name]
+    ram, pc = image(src, per)
+    facts = R.certify([ram], pc, X.VOLATILE, calls=LENGTH)
+    same_as(facts, O.played(ram, pc, LENGTH, X.VOLATILE))
+    rec = facts.certificates[0]
+    assert (rec["form"], rec["calls"], rec["scope"]) == ("played", LENGTH, {"calls": LENGTH})
+    assert rec["exact"] == {"claim": "exact", "by": "play", "checked": {"calls": LENGTH}}
+    assert facts.proven == {pc: "certificate"} and facts.assumed == R.ASSUMED
+
+
+@pytest.mark.parametrize("name", sorted(REFUSED) + ["late-io"])
+def test_length_mode_refuses_a_volatile_load_or_a_stall(name):
+    ram, pc = image(*{**REFUSED, "late-io": EITHER["late-io"][:2]}[name])
+    with pytest.raises(R.Unproven):
+        R.certify([ram], pc, X.VOLATILE, calls=LENGTH)
+
+
+def test_length_mode_takes_a_count_per_state_and_joins_them():
+    """Two start states of PEER, each played its own count, join as the forever join does."""
+    one, pc = image(X.PEER, (7, 11))
+    two = bytearray(one)
+    two[0x20] ^= 1
+    two = bytes(two)
+    facts = R.certify([one, two], pc, X.VOLATILE, calls=[40, 90])
+    assert [c["calls"] for c in facts.certificates] == [40, 90]
+    a = R.certify([one], pc, X.VOLATILE, calls=40)
+    b = R.certify([two], pc, X.VOLATILE, calls=90)
+    assert facts.accesses == F.union(a, b).accesses
+    assert facts.states == (a.states[0], b.states[0])
+    for at, values in facts.cells.items():
+        assert set(values) == set(a.cells.get(at, (one[at],))) | set(b.cells.get(at, (two[at],)))
+    with pytest.raises(ValueError):
+        R.certify([one, two], pc, X.VOLATILE, calls=[40])
