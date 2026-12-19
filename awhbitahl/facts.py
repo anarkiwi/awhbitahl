@@ -114,7 +114,7 @@ class Facts:
 
 
 class Unproven(RuntimeError):
-    """A run fact asked for that no verified certificate proves."""
+    """A run fact asked for that no check proves."""
 
 
 class Segmenting(Unproven):
@@ -147,25 +147,45 @@ def per_state(a, b):
     return a or b
 
 
-def _both(a, b, join):
-    """``join(a, b)``, None where either is None."""
-    return None if a is None or b is None else join(a, b)
-
-
 def value_sets(a, b, name):
     """The value sets ``name`` (``cells`` or ``fetches``) of facts ``a`` and ``b`` together:
     a byte one side bounds where the other bounds it too (the values of both) or never reads
     it (no data access takes it; for ``fetches``, no executed instruction may hold it)."""
-    x, y = getattr(a, name), getattr(b, name)
-    if x is None or y is None:
+    return _values((a, b), None, name)
+
+
+def _unbound(part, image, name):
+    """bool [65536]: the bytes facts ``part`` of a run from ``image`` may change that its
+    value set ``name`` would bound: for ``cells`` those it stores, a byte only run aside, for
+    ``fetches`` those of its instructions it stores."""
+    loaded, stored, code = footprint(Facts(part.accesses, part.executed), image)
+    return stored & (code if name == "fetches" else ~code | loaded)
+
+
+def _values(parts, images, name):
+    """The value sets ``name`` of ``parts`` together, None where one has none: each byte some
+    part bounds, with the values of every part that bounds it. A part that does not drops
+    the byte where it may change it; else, with ``images``, it adds the value its own holds
+    there, and without them drops the byte where it reads it."""
+    if any(getattr(p, name) is None for p in parts):
         return None
+    left = [_unbound(p, m, name) for p, m in zip(parts, images or ())]
     out = {}
-    for at in x.keys() | y.keys():
-        if at in x and at in y:
-            out[at] = tuple(sorted(set(x[at]) | set(y[at])))
-        elif not (b if at in x else a).reads(at, name == "fetches"):
-            out[at] = tuple(x.get(at, y.get(at)))
-    return dict(sorted(out.items()))
+    for at in sorted(set().union(*(getattr(p, name) for p in parts))):
+        values = set()
+        for i, part in enumerate(parts):
+            got = getattr(part, name).get(at)
+            if got is not None:
+                values.update(got)
+            elif images is None and part.reads(at, name == "fetches"):
+                break
+            elif images is not None and left[i][at]:
+                break
+            elif images is not None:
+                values.add(images[i][at])
+        else:
+            out[at] = tuple(sorted(values))
+    return out
 
 
 def kept_scratch(facts, other):
@@ -244,29 +264,78 @@ def diff(a, b):
     return out
 
 
+def _open(part):
+    """The instructions of facts ``part`` with a data access and no slot: those its proof
+    places no access of."""
+    placed = {q for q, _, _ in part.slots}
+    return {q for q, _ in part.accesses if q not in placed}
+
+
+def _placed(placed, shut):
+    """``placed`` (``{(pc, store, i): set}``) without the instructions ``shut``."""
+    return {k: v for k, v in placed.items() if k[0] not in shut}
+
+
+def joined(parts, images=None, apart=False):
+    """:class:`Facts` ``parts`` together (docs/facts.md#one-facts-type): the song set of the
+    runs from ``images``, one per part and held on its own, or without them of parts that may
+    share a run. Per-state facts follow part by part, or with ``apart`` are joined state by
+    state (:func:`per_state`); an instruction a part leaves open has no slot in any."""
+    parts = tuple(parts)
+    shut = set()
+    if all(p.slots is not None for p in parts):
+        shut.update(*map(_open, parts))
+    got = {}
+    for name in ("slots", "bases", "entry", "driver"):
+        held = [getattr(p, name) for p in parts]
+        got[name] = None if any(e is None for e in held) else held
+    for name in ("states", "state_slots", "state_bases"):
+        held = [getattr(p, name) for p in parts]
+        if any(e is None for e in held):
+            got[name] = None
+        elif apart:
+            got[name] = reduce(per_state, held, ())
+        else:
+            got[name] = tuple(s for e in held for s in e)
+    for name in ("slots", "bases"):
+        if got[name] is not None:
+            got[name] = reduce(merge, (_placed(e, shut) for e in got[name]), {})
+        if got[f"state_{name}"] is not None:
+            got[f"state_{name}"] = tuple(_placed(s, shut) for s in got[f"state_{name}"])
+    dead = None
+    if all(p.scratch is not None for p in parts):
+        touched = [frozenset().union(*p.accesses.values()) for p in parts]
+        dead = frozenset(
+            x
+            for p in parts
+            for x in p.scratch
+            if all(x in q.scratch or x not in at for q, at in zip(parts, touched))
+        )
+    return Facts(
+        reduce(merge, (p.accesses for p in parts), {}),
+        frozenset().union(*(p.executed for p in parts)),
+        frozenset().union(*(p.edges for p in parts)),
+        {k: v for p in parts for k, v in p.proven.items()},
+        tuple(c for p in parts for c in p.certificates),
+        got["states"],
+        tuple(dict.fromkeys(a for p in parts for a in p.assumed)),
+        got["slots"],
+        got["bases"],
+        got["state_slots"],
+        got["state_bases"],
+        _values(parts, images, "cells"),
+        dead,
+        _values(parts, images, "fetches"),
+        reduce(_entries, got["entry"]) if got["entry"] else None,
+        reduce(frozenset.union, got["driver"]) if got["driver"] else None,
+    )
+
+
 def union(a, b):
     """:class:`Facts` ``a`` and ``b`` together, as the facts of the song set they come from
-    (docs/facts.md#one-facts-type): ``proven`` updated by ``b``, values by :func:`value_sets`,
-    scratch by :func:`kept_scratch`, per-state facts by :func:`per_state`, the rest joined."""
-    kept = _both(kept_scratch(a, b), kept_scratch(b, a), frozenset.union)
-    return Facts(
-        merge(a.accesses, b.accesses),
-        a.executed | b.executed,
-        a.edges | b.edges,
-        {**a.proven, **b.proven},
-        tuple(a.certificates) + tuple(b.certificates),
-        per_state(a.states, b.states),
-        tuple(dict.fromkeys(tuple(a.assumed) + tuple(b.assumed))),
-        _both(a.slots, b.slots, merge),
-        _both(a.bases, b.bases, merge),
-        _both(a.state_slots, b.state_slots, per_state),
-        _both(a.state_bases, b.state_bases, per_state),
-        value_sets(a, b, "cells"),
-        kept,
-        value_sets(a, b, "fetches"),
-        _both(a.entry, b.entry, _entries),
-        _both(a.driver, b.driver, frozenset.union),
-    )
+    (docs/facts.md#one-facts-type): :func:`joined` of the two, their per-state facts joined
+    state by state."""
+    return joined((a, b), apart=True)
 
 
 def exclude(volatile):
@@ -501,41 +570,41 @@ def certify(
     def prove(state):
         return _proved(state, start, volatile, values, run, memo_limit)
 
-    own, edges, records = {}, set(), {}
+    parts = {}
     for state, (acc, more, rec) in zip(todo, each(prove, todo, workers)):
         if code:
             acc, more, rec = _unstubbed(pc, range(start, start + len(code)), (acc, more, rec))
-        own[state], records[state] = acc, rec
-        edges.update(more)
-    per = tuple(own[bytes(s)] for s in states)
-    hows = sorted({records[bytes(s)]["how"] for s in states})
-    facts = Facts(
-        reduce(merge, per, {}),
-        _executed(pc, edges),
-        frozenset(edges),
-        {pc: "+".join(hows)},
-        tuple(records[bytes(s)] for s in states),
-        per,
-        tuple(assumed),
+        edges = frozenset(map(tuple, more))
+        one = Facts(acc, _executed(pc, edges), edges, {pc: rec["how"]}, (rec,), (acc,))
+        if values:
+            cells = cell_sets(one)
+            one = dataclasses.replace(
+                one,
+                fetches=None if cells is None else {a: tuple(v) for a, v in cells.items()},
+                scratch=scratch_set(one),
+                **dict(zip(SLOTS, slot_sets(one))),
+            )
+        parts[state] = one
+    images = [bytes(s) for s in states]
+    facts = joined([parts[s] for s in images], images)
+    hows = sorted({r["how"] for r in facts.certificates})
+    facts = dataclasses.replace(
+        facts,
+        executed=facts.executed | {pc},
+        proven={pc: "+".join(hows)},
+        assumed=tuple(assumed),
+        cells=facts.fetches,
+        fetches=None,
     )
     if code:
         facts = dataclasses.replace(facts, entry=entry_sets([regs]))
     if machine is not None:
-        got = [records[bytes(s)].get("entry") for s in states]
+        got = [r.get("entry") for r in facts.certificates]
         if all(e is not None for e in got):
             entry = entry_sets(tuple(e) for es in got for e in es)
-            hosts = [records[bytes(s)]["driver"] for s in states]
-            driver = frozenset((a, s) for h in hosts for a, s in h)
+            driver = frozenset((a, s) for r in facts.certificates for a, s in r["driver"])
             facts = dataclasses.replace(facts, entry=entry, driver=driver)
-    if not values:
-        return facts
-    sets = cell_sets(facts)
-    return dataclasses.replace(
-        facts,
-        cells=None if sets is None else {a: tuple(v) for a, v in sets.items()},
-        scratch=scratch_set(facts),
-        **dict(zip(SLOTS, slot_sets(facts))),
-    )
+    return facts
 
 
 def _unstubbed(pc, span, proved):
@@ -1013,10 +1082,10 @@ def slot_values(
 def differ(got, known, bad):
     """The instructions but `bad` whose slots `got` do not join to their accesses `known`
     (``{(pc, store): addresses}``)."""
-    joined = {}
+    seen = {}
     for (q, st, _), at in got.items():
-        joined[(q, st)] = joined.get((q, st), frozenset()) | at
-    return {q for (q, st), at in known.items() if q not in bad and joined.get((q, st)) != at}
+        seen[(q, st)] = seen.get((q, st), frozenset()) | at
+    return {q for (q, st), at in known.items() if q not in bad and seen.get((q, st)) != at}
 
 
 def _slot(q):

@@ -52,9 +52,9 @@ it proves none.
 | `assumed` | what the facts rest on beside the check, `assumed` |
 | `entry` | with a machine or `entry`, `{register: tuple of values}` the calls enter with, for `a`, `x`, `y` and the flags `c`, `z`, `i`, `d`, `v`, `n`, from the states' closures ([devices](devices.md#factscertify-and-certificatecertify)); None without one or where a state's orbit stays open |
 | `driver` | with a machine whose device runs the host's code between calls, the `(addr, store)` it read or wrote, joined over the states' closures ([devices](devices.md#the-hosts-code-between-calls)); None as `entry` is |
-| `cells` | `{addr: tuple of values}` joined over the states (`cell_sets`), None without `values` or where a state leaves a cell open |
-| `scratch` | the bytes dead at entry from every state (`scratch_set`), None without `values` |
-| `slots`, `bases` | `{(pc, store, i): frozenset}` of addresses and of `(base, index)` over every state (`slot_sets`), None without `values` |
+| `cells` | `{addr: tuple of values}` joined over the states ([`joined`](#one-facts-type)), None without `values` or where a state leaves a cell open |
+| `scratch` | the bytes dead at entry from every state, None without `values` |
+| `slots`, `bases` | `{(pc, store, i): frozenset}` of addresses and of `(base, index)` over every state, None without `values` |
 | `state_slots`, `state_bases` | per state, its own `slots` and `bases`, None without `values` |
 | `fetches` | `{addr: tuple of values}` of each executed byte a store may write, every value fetched there; None from `certify`, given by `runfacts.certify` |
 
@@ -227,20 +227,34 @@ Its queries: `addresses(pcs)` (the data addresses of instructions `pcs`), `touch
 access takes `a`), `reads(a, fetched=False)` (also, with `fetched`, an executed instruction may
 hold `a`), `ran(pc)` and `summary()` (JSON-ready counts and records).
 
-`union(a, b)` (also `a | b`) is the facts of a song set from those of its parts: songs, or
-entries proven apart.
+`joined(parts, images=None, apart=False)` is the one join of facts: the facts of a song set
+from those of its parts. `certify` and `runfacts.certify` give it each start state's own
+facts and images; `union(a, b)` (also `a | b`) is `joined((a, b), apart=True)`, for songs
+or entries proven apart.
 
-- `accesses`, `executed`, `edges`, `slots` and `bases` are joined (`merge` on the dicts).
-- `proven` is `a`'s updated by `b`'s; `certificates` and `assumed` are in order.
-- `states`, `state_slots` and `state_bases` are joined state by state where both give as
-  many states, else the side that gives any (`per_state`).
-- `cells` and `fetches` (`value_sets`): a byte both sides bound holds the values of both. A
-  byte one side bounds stays where the other never reads it: no data access takes it and,
-  for `fetches`, no executed instruction may hold it. Otherwise the byte has no bound.
-- `scratch` (`kept_scratch`): a byte stays scratch where the other side holds it scratch too
-  or never loads it.
+- `accesses`, `executed`, `edges`, `slots` and `bases` are joined (`merge` on the dicts). An
+  instruction with a data access and no slot in some part is open there, and has no slot in
+  the join, joined or per state.
+- `proven` is updated part by part; `certificates` and `assumed` are in order.
+- `states`, `state_slots` and `state_bases` follow part by part: each part's states are the
+  song set's. With `apart` they are joined state by state where both give as many states,
+  else the side that gives any (`per_state`).
+- `cells` and `fetches`: a byte some part bounds holds the values of every part that bounds
+  it. Of a part that does not:
+  - with `images` (one per part, each part a run of its own from its image), the byte has
+    no bound where the part may change it (`cells`: it stores it, a byte only run aside;
+    `fetches`: it stores it and an instruction it runs holds it); else the byte holds the
+    image's value for the whole run, and that value is added;
+  - without `images` the parts may share a run: the byte stays where the part never reads
+    it (no data access takes it and, for `fetches`, no executed instruction may hold it),
+    else it has no bound.
+- `scratch` (`kept_scratch`): a byte stays scratch where every other part holds it scratch
+  too or never loads it.
 - `entry` and `driver` are joined register by register.
-- A field None on either side is None.
+- A field None in any part is None.
+
+`certify` takes each state's part from its record (`cell_sets`, `scratch_set` and
+`slot_sets` of the one record), joins the cells as `fetches` and gives them as `cells`.
 
 Synthetic facts join the song facts by `synth.join`, not `union` ([synth.md](synth.md#the-join)).
 

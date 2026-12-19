@@ -1,6 +1,8 @@
 """Run facts of an entry called again and again, proven from each start state by a certificate
 and its verification (docs/facts.md)."""
 
+import dataclasses
+
 import numpy as np
 from cloudchaymber import masks
 from jennings.memory import NativeMemory
@@ -11,7 +13,7 @@ from awhbitahl import components as C
 from awhbitahl import compose as K
 from awhbitahl import cost
 from awhbitahl import facts as F
-from awhbitahl.facts import LIMIT, MAX_CYCLES, TAINT, Facts, merge
+from awhbitahl.facts import LIMIT, MAX_CYCLES, TAINT, Facts
 from awhbitahl.native import Stored
 from awhbitahl.native import Valued as NativeValued
 from awhbitahl.native import mpu_of
@@ -34,8 +36,8 @@ ASSUMED = (
 )
 
 
-class Unproven(RuntimeError):
-    """A run fact asked for that no check proves."""
+#: A run fact asked for that no check proves: one class under both modules' names.
+Unproven = F.Unproven
 
 
 def _exclude(volatile):
@@ -78,39 +80,37 @@ def certify(states, pc, volatile, limit=LIMIT):
         record["exact"] = _exact(cert, verdict, got[state])
         certs[state] = record
         own[state] = (mine, cert.edges)
-    executed = {pc} | {a for a, _ in edges} | {b for _, b in edges}
-    each = [got[s] for s in states]
-    cells, fetches = (_joined_values(each, states, k) for k in ("cells", "fetches"))
+    parts = []
+    for s in states:
+        v, (mine, edges) = got[s], own[s]
+        parts.append(
+            Facts(
+                accesses=mine,
+                executed=frozenset({pc} | {q for e in edges for q in e}),
+                edges=frozenset(edges),
+                proven={pc: "certificate"},
+                certificates=(certs[s],),
+                states=(mine,),
+                assumed=ASSUMED,
+                slots=v.slots,
+                bases=v.pairs,
+                state_slots=(v.slots,),
+                state_bases=(v.pairs,),
+                cells=v.cells,
+                scratch=v.dead,
+                fetches=v.fetches,
+            )
+        )
+    facts = F.joined(parts, states)
     for s in set(states):
-        v, joined = got[s], {"cells": cells, "fetches": fetches}
+        v, joined = got[s], {"cells": facts.cells, "fetches": facts.fetches}
         given = {k: _given(getattr(v, k), s, j) for k, j in joined.items()}
         certs[s] = {**certs[s], "own": _own(own[s][1], v, given)}
-        own[s] = own[s][0]
-    per = tuple(own[s] for s in states)
-    acc = {}
-    for mine in per:
-        acc = merge(acc, mine)
-    shut = set().union(*(v.open for v in each))
-    at = tuple(_kept(v.slots, shut) for v in each)
-    pairs = tuple(_kept(v.pairs, shut) for v in each)
-    joined = [{}, {}]
-    for a, b in zip(at, pairs):
-        joined = [merge(joined[0], a), merge(joined[1], b)]
-    return Facts(
-        accesses=acc,
-        executed=frozenset(executed),
-        edges=frozenset(edges),
-        proven={pc: "certificate"},
+    return dataclasses.replace(
+        facts,
         certificates=tuple(certs[s] for s in states),
-        states=per,
+        proven={pc: "certificate"},
         assumed=ASSUMED,
-        slots=joined[0],
-        bases=joined[1],
-        state_slots=at,
-        state_bases=pairs,
-        cells=cells,
-        scratch=_scratch(each, per),
-        fetches=fetches,
     )
 
 
