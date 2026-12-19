@@ -28,7 +28,7 @@ def certified(state, play, volatile, composed):
         exclude = R._exclude(volatile)  # pylint: disable=protected-access
         cert = V.certify(state, play, R.LIMIT, max_cycles=R.MAX_CYCLES, exclude=exclude)
         took = time.perf_counter() - t
-        facts = R.certify([state], play, volatile) if not isinstance(cert, V.Open) else None
+        facts = R.routed([state], play, volatile) if not isinstance(cert, V.Open) else None
         return cert, facts, took
     finally:
         V.COMPOSED_FIRST = False

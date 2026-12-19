@@ -268,7 +268,7 @@ pub struct Slots {
 /// What [`slot_calls`] gathers: slot keys `pc << 36 | store << 35 | i << 32 | addr`, pair
 /// keys with the address replaced by `base << 16 | index`, and the PCs no fixed count splits;
 /// with `pairs_only`, no slot keys.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Placed {
     pub keys: FxSet<u64>,
     pub pairs: FxSet<u64>,

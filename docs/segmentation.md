@@ -1,5 +1,8 @@
 # Composed orbits
 
+> The composition below is unused by any certify or synth route since 0.8.0 and removed in
+> 0.8.1 ([removed-0.8.md](removed-0.8.md)); its successor is [planned.md](planned.md).
+
 `awhbitahl.compose` certifies a routine called again and again whose joint orbit is far
 longer than any of its parts: three voices that each repeat within a few thousand calls can
 repeat together only millions of calls away. [Segments](coverage.md#segments) cut calls at a
@@ -51,14 +54,55 @@ as the unit's segments alone on a template of the memory with an undo log; every
 that meets it is a lookup. A run is refused where it ends anywhere but its cut or the return,
 reads a volatile address before writing it, or stores outside the writable memory.
 
-A unit is followed through the phases of the units it reads. Upstream units of short orbit are
-folded into its state; reads of the others are events. Between events the unit steps through
-situations that read no unfolded link, and each such stretch is followed once and jumped over
-after. Its orbit is the first repeat of its state at an event with the phase of its unfolded
-upstream units; the least preperiod is found by bisection. The joint orbit is the largest
-preperiod and the least common multiple of the periods, made least over the owned cells.
+An upstream unit is *exact* for a unit that reads it where every cell read of it is followed:
+the unit is followed, or it is closed and the cells read are among its projection (below).
+Exact upstream units of short orbit beside the others read, or whose period is no more than
+the combinations of masked values the links read of them, are folded into the unit's state.
+For each other exact upstream unit, folding it and keying its links on their values are both
+sound; every combination of these choices is closed a situation at a time together, the one
+that has run the fewest situations stepping next, and the first to close is kept. Folding
+every one of them, the exact orbit, is kept over another that closed first where it closes
+within `FOLD_FIRST` situations. Each run's accesses, edges and taint are checked once per
+class of run. The kept folds are recorded, and a composition replayed from its record takes
+them as given; a composition given folds that do not fit its units races instead.
 
-The segments' longest runs together must stay within the cycle limit.
+A unit whose links all come from folded units is followed: it steps from its start, each
+situation run once, and its orbit is the first repeat of its state.
+
+A unit with any other link is closed. Such a link is keyed on the read-value classes of its
+cell: the values, under the link's mask, that the cell takes over the source unit's nodes (and
+those the units that may store it first leave). Where the unit has a projection (below) of
+period `lam_p` and the link's source unit has a cycle of its own of period `lam_w` (its orbit,
+or its projection where it is closed), the link is instead keyed on the unit's own phase
+(*congruence*): at a node met at phase `i` of the projection, the link holds the values its
+source holds at the calls `t` with `t ≡ i + next (mod g)`, `g = gcd(lam_p, lam_w)` (the call
+`i` itself within the preperiods). A closed source contributes the nodes its closure reaches
+at those calls of its own projection. The projection is found by closing the unit once over
+the read-value classes; the unit is then closed again with congruence, and only that closure
+is kept. Each link's `g` is recorded in the composition's `moduli` (0 where the link is
+folded or keyed on its classes). From the unit's
+start, every state reachable with each such link holding any of its values is stepped, and
+each situation is run once: at a state, the situation is run with the links read so far at
+every combination of their values, and a run that reads another link widens them. The
+situations of a closed unit are its claim; its orbit is recorded as `(0, 0)` and the joint
+period as 0. The joint period is never needed for the proof: every call's node of the unit is
+one the closure reaches, since each call's link values are among those it steps with.
+
+What a closed unit claims: the nodes reachable with each link at the values its source can
+hold at the node's phase. That is the set of nodes its calls meet where the correlation
+between the unit and its links runs through their periods: a link whose values at a phase
+class are correlated with each other or with the unit's columns other than through the phase
+(two links that always hold equal values, say) still lets the closure reach nodes no call
+meets. Whether the facts are exact is not left to that: the sandwich (below) proves them
+exact or refuses the certificate.
+
+A closed unit's *projection* is the most columns of its node whose next values are, in every
+situation run, a function of their own values and the folded phase. They have an orbit of
+their own, followed from the start, and a later unit that reads only them may fold it.
+
+The joint orbit, where no unit is closed, is the largest preperiod and the least common
+multiple of the periods, made least over the owned cells. The segments' longest runs together
+must stay within the cycle limit.
 
 ## The certificate and its check
 
@@ -68,17 +112,20 @@ joint one, and every access and edge the runs make. `verify` composes again from
 layout and checks that:
 
 - every run ends where its segment ends and holds to the run rules above;
-- the units' orbits and the joint orbit are those recorded;
+- the units' orbits (and, for a closed unit, its situations) and the joint orbit are those
+  recorded;
 - the accesses and edges are those recorded;
 - the taint of the runs gives exactly the recorded masks and, laid out again, the recorded
   units;
 - every situation run, run again alone on a memory whose writable and stack bytes outside the
   units' cells, exports, links and segment stack bytes are changed, steps to the node it
   stepped to through the same class of run (`verify_transitions`);
-- at `SAMPLES` calls spread over the first `PREFIX` calls of the orbit, the units' cells of the
-  calls run whole are the composed nodes;
+- at `SAMPLES` calls spread over the first `PREFIX` calls of the orbit, a followed unit's cells
+  of the calls run whole are the composed nodes, and at every call of the first `PREFIX`, a
+  closed unit's cells are among the nodes its closure reaches;
 - the first `PREFIX` calls, run whole, make no access and take no edge the claim lacks, and
-  each returns.
+  each returns;
+- where a unit is closed, the sandwich holds (below).
 
 The transition reruns carry the proof. The composition follows only its tabulated transitions
 (a situation to its next node, with its accesses and edges), so checking each transition once,
@@ -91,6 +138,30 @@ They do not compare the whole memory's orbit. The composed orbit is that of the 
 cells, which repeat no later than the whole memory and often sooner: a byte no later run reads
 (an output, or a counter that steers nothing) can keep the whole memory from repeating while
 every access already has, so requiring the two orbits to be equal would refuse a correct claim.
+
+## The sandwich
+
+A closed unit's closure over-approximates: what its situation runs show is an upper bound `U`
+on its calls' facts, and what its first `N` calls played show is a lower bound `L`. Where they
+are equal the facts are exact, whatever the node sets.
+
+- Accesses and edges (`certificate.verify`): the first `N = PREFIX` calls are run whole; while
+  the closure claims an access or edge they do not make, `N` doubles. The certificate fails
+  `"inexact"` where `SANDWICH` calls still do not make them, or where the whole state repeats
+  first (no more calls can).
+- Value facts (`runfacts.valued`): slots, base and index pairs, fetches, cells, their open
+  sets and scratch are each built twice by the same steps, from the runs and lead (`U`) and
+  from `N` calls played (`L`), starting at `FIRST` calls and doubling. Equal at any `N`,
+  `L` is no more than the facts and `U` no less. Each part of `L` only grows with `N` and
+  stays within `U`, so a part equal at one `N` is equal at every later one: once only the
+  cells (`HELD`) differ, the calls after are played on the same machine recording only the
+  values stored to the data bytes, a pass several times faster. The certificate is
+  `Unproven` where they still differ at `SANDWICH` calls or after the whole state repeats,
+  naming the facts that differ.
+
+A call played that makes an access, edge or value the closure lacks is refused at once. The
+record of a sandwiched certificate says `"claim": "sandwich"` and the `"sandwich"` calls
+played, `[accesses, values]`; the lift never receives facts of a closure that the played calls did not reach.
 
 ## Run facts
 
@@ -107,8 +178,9 @@ it before storing it.
 ## Reference cases
 
 - commando: the header and the three voices are each a unit of their own.
-- commando `skydive_vibrato_pwl`: the header, then voice 2, voice 1 reading voice 2's note
-  through a frequency-table overrun and the header, and voice 0 reading voices 2 and 1 and
-  the header.
+- commando `skydive_vibrato_pwl`: the header (followed), then voice 2 (followed, the header
+  folded), voice 1 reading voice 2's note through a frequency-table overrun (closed over its
+  value classes, the header folded), and voice 0 reading voice 2's note the same way and
+  voice 1's (closed, the header and voice 1's projection, its sequencer, folded).
 - emomyst `tempo_fx`: certified by its cover point at preperiod 517,759, period 151,768.
 - ghouls song 20: no PC cuts its calls alike; its cover point certifies it.

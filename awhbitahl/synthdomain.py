@@ -15,6 +15,7 @@ from cloudchaymber.isa import OPCODES
 
 from awhbitahl import components as C
 from awhbitahl.facts import footprint
+from awhbitahl.layout import flat
 
 __all__ = ["Domain", "base_key", "dispatched", "domain", "memory", "proof_args", "accesses_of"]
 
@@ -24,8 +25,10 @@ class Domain(NamedTuple):
     ``song`` the song data init leaves alone, ``init`` the values of the init-only bytes the
     states disagree on, ``fixed`` the init-only bytes every state holds alike, the song
     set's footprint, ``storable`` the bytes a synthetic run may store outside the stack
-    page and the volatile ranges, and ``targets`` ``{pc: targets}`` the patched transfers'
-    targets of the dispatch tables."""
+    page and the volatile ranges, ``targets`` ``{pc: targets}`` the patched transfers'
+    targets of the dispatch tables, ``constant`` the bytes play never stores that every
+    state holds alike outside the stack page and the volatile ranges, and ``code`` the song
+    set's instruction bytes."""
 
     stored: frozenset
     held: dict
@@ -38,6 +41,8 @@ class Domain(NamedTuple):
     volatile: np.ndarray
     storable: np.ndarray
     targets: dict
+    constant: np.ndarray
+    code: np.ndarray
 
     def variable(self):
         """The addresses a synthetic state may change, as ascending ranges."""
@@ -78,7 +83,7 @@ class Domain(NamedTuple):
 
 def memory(state):
     """The address space of a start state: a :class:`~awhbitahl.provenance.State` or bytes."""
-    return bytes(getattr(state, "memory", state))[:0x10000]
+    return flat(getattr(state, "memory", state))
 
 
 def base_key(image, q):
@@ -147,7 +152,7 @@ def dispatched(dispatch):
 
 
 def domain(
-    states, facts, volatile, pc, objects=(), dispatch=(), tables=()
+    states, facts, volatile, pc, objects=(), dispatch=(), tables=(), played=()
 ):  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     """The :class:`Domain` of the song set ``states`` (start states, the first the image)
     whose certified facts of entry ``pc`` are ``facts``; ``objects`` the memory objects
@@ -155,7 +160,8 @@ def domain(
     bytes play never stores variable over the values of those it does; ``dispatch``
     darc-cyty's dispatch tables; ``tables`` ``[(pc, addresses)]`` each load's table bytes,
     those of them that are song data loads there may read (docs/synth.md, *Objects and
-    dispatch tables*)."""
+    dispatch tables*); ``played`` bytes some run of play stores, certified or not, which are
+    not song data: where no certified call stores one, it holds the states' values."""
     mems = [memory(s) for s in states]
     loaded, written, code = footprint(facts, mems[0])
     vol = masks.mask(volatile)
@@ -168,6 +174,7 @@ def domain(
         by_init.update(getattr(s, "stored", None) or ())
     song = loaded & ~written & ~code & keep
     song[sorted(by_init)] = False
+    song[sorted(played)] = False
     mates = {a: m for a, m in _mates(written, keep, objects).items() if not song[a]}
     stored = frozenset(np.flatnonzero(written & keep).tolist()) | frozenset(mates)
     init_only = [a for a in sorted(by_init) if keep[a] and a not in stored and not code[a]]
@@ -197,4 +204,7 @@ def domain(
         reach.setdefault(base_key(mems[0], q), set()).update(at[free[at]].tolist())
     reach = {k: frozenset(v) for k, v in reach.items()}
     room = _storable(written, keep, objects)
-    return Domain(stored, held, song, init, fixed, loaded, written, reach, vol, room, targets)
+    constant = keep & ~room & ~differ
+    return Domain(
+        stored, held, song, init, fixed, loaded, written, reach, vol, room, targets, constant, code
+    )

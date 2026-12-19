@@ -1,8 +1,12 @@
 # Proofs with devices
 
+> `facts.certify`'s `machine` keyword is removed in 0.8.0, and `memo.orbit` and
+> `certificate.certify` are unused by any certify or synth route and removed in 0.8.1
+> ([removed-0.8.md](removed-0.8.md)). `MPU.orbit` with `machine=` stays.
+
 A machine's devices (jennings' docs/devices.md: the parts, the C ABI, the call schedule and the
 bus cycles) answer the reads of the orbits and proofs here when given as `machine=`:
-`memo.orbit`, `memo.flow`, `MPU.orbit`, `facts.certify` and `certificate.certify`. With no
+`memo.orbit`, `MPU.orbit`, `facts.certify` and `certificate.certify`. With no
 machine every one of them behaves exactly as it does without devices.
 
 ## What changes with a machine
@@ -27,8 +31,8 @@ that loads one there ends the orbit as `"volatile"`, as today; the bus tells, si
 knows the port at the load. Outside the part's banks the address is tracked memory like any
 other. Each proof run on the machine takes as volatile, by address, the caller's `volatile`
 less the addresses the machine answers (`Machine.volatile(spans)`), and its state cells
-include RAM under the answered addresses. The certificate and the taint routes, which run on
-flat RAM, take every answered address as volatile or an input whatever the port holds
+include RAM under the answered addresses. The certificate, which runs on flat RAM, takes
+every answered address as volatile or an input whatever the port holds
 (`Machine.volatile(spans, inputs=True)` with the answered ranges). Without a machine the
 caller's `volatile` is taken by address, as before.
 
@@ -63,26 +67,13 @@ relevant parts, as `(device, part)`.
 
 ### The cycle cap
 
-The routes that run without devices take `max_cycles` lowered to the cap: the largest `m`
-with `m + Σ steal_bound(m) <= max_cycles`, each bound asked of a fresh clone of the device
-in its starting state (`Machine.cap`). The bound holds only for runs that write no control
-address. A result such a route gives is therefore kept only if none of its stores (all the
-calls' stores, which is what it proves) reaches a control address
-(`Machine.writes_controls`). Otherwise the route hands the result on, as it does when a call
-fails. A per-instance bound is far tighter than one from any state. A video chip from any
+The certificate, which runs without devices, takes `max_cycles` lowered to the cap: the
+largest `m` with `m + Σ steal_bound(m) <= max_cycles`, each bound asked of a fresh clone of the
+device in its starting state (`Machine.cap`). The bound holds only for runs that write no
+control address. A certificate is therefore kept only if none of its stores (all the calls'
+stores, which is what it proves) reaches a control address (`Machine.writes_controls`), and
+refused otherwise. A per-instance bound is far tighter than one from any state. A video chip from any
 state would have to allow the most DMA it can make on every line.
-
-### `memo.flow`
-
-The memo routes (`memo-first`, `fallback`) run on the machine. The taint routes (`fed`,
-`kept`, and their far forms) run, as before, on flat RAM under the cap, with the caller's
-`volatile` and the answered addresses volatile. A call they run that loads an answered
-address hands the result on to the memo routes, as a volatile load does today. So does a
-call that runs past the cap, and a result with a store to a control address. On a hosted
-machine no run without the machine stands for its calls, so `flow` goes from `memo-first`
-straight to the memo's `fallback`. The state cells
-of the memo routes leave out only the machine's volatile addresses, so RAM under banked-out
-I/O is state.
 
 ### `facts.certify` and `certificate.certify`
 
@@ -151,22 +142,13 @@ gives, as `NativeMPU.orbit(machine=)` runs them: the same end, accesses, edges a
    the calls up to `b` hold every access and edge there are.
 4. **Stolen cycles are counted wherever cycles are.** They are in `cpu.cycles`, so
    `max_cycles` stops a call on the machine exactly as plain execution does, and a replay is
-   refused if it would take the call past the limit, as before. The taint routes and the
-   certificate run without devices, under the cap `m`. A result of theirs is kept only where
-   no store of any call reaches a control address. The machine's calls then write no
-   control address either, because their stores are those calls' stores (point 5). So each
+   refused if it would take the call past the limit, as before. The certificate runs without
+   devices, under the cap `m`, and is kept only where no store it certifies reaches a control
+   address. The machine's calls then write no control address either, because the certificate
+   holds for whatever an input reads, so their stores are among those it certifies. So each
    device's bound holds from its starting state for the whole run, and a call that finishes
    within `m` of its own cycles finishes within `max_cycles` however many cycles the devices
    take. A call that does not finish within `m` fails the route instead of being assumed.
-5. **The taint routes see no device.** The only results the taint routes keep are ones where
-   no call they ran loaded an answered address. Such a call reads no device, so on flat RAM
-   it reads exactly what it reads on the machine. Its writes to answered addresses go to RAM
-   there and to the device on the machine, and either way no load of theirs reads them back.
-   Its events are therefore those of the machine's calls, and the routes' arguments
-   ([memo.md](memo.md#proven-orbit-from-the-flow-of-the-calls)) apply unchanged. With banked
-   parts, the routes take a part's whole ranges as volatile whatever the port holds. A call
-   that loads one, banked in or not, hands the result on, so no flat load stands for a device
-   read.
 
 What it rests on beyond [memo.md](memo.md#what-the-result-depends-on): the device's
 guarantees above, and the cycle table being the 6510's. `tests/test_devices.py` checks the

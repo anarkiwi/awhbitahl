@@ -156,7 +156,7 @@ def test_data_values_bound_the_feed_and_the_code_play_loads():
     census run along."""
     image, play, syms = _writer()
     cert, _ = F.certificate(image, play, VOLATILE)
-    facts = F.certify([image], play, VOLATILE, memo_limit=0)
+    facts = F.routed([image], play, VOLATILE, memo_limit=0)
     ran = C.Calls(image, play, max_cycles=F.MAX_CYCLES)
     values, open_ = F.data_values(image, play, cert, facts, VOLATILE, calls=ran)
     loaded, stored, code = F.footprint(facts, image)
@@ -179,7 +179,7 @@ def test_data_values_in_the_shared_pass_are_those_of_their_own():
     asked after, they take a pass of their own."""
     image, play, _ = _writer()
     cert, _ = F.certificate(image, play, VOLATILE)
-    facts = F.certify([image], play, VOLATILE, memo_limit=0)
+    facts = F.routed([image], play, VOLATILE, memo_limit=0)
     alone = F.data_values(image, play, cert, facts, VOLATILE)
     ran = C.Calls(image, play, max_cycles=F.MAX_CYCLES)
     passes = F.Passes(image, play, cert, facts, calls=ran)

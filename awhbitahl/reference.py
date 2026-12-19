@@ -1,4 +1,4 @@
-"""The orbit of an entry on a machine of Python devices, run in Python over jennings'
+"""The orbit of an entry on a machine of Python devices, run in Python over the jennings
 ``NativeMPU.step`` with every access of the devices' addresses answered by their methods: the
 reference the native orbit and memo are tested against (docs/devices.md)."""
 

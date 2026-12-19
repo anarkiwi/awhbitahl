@@ -1,5 +1,8 @@
 # Memoising orbit
 
+> `awhbitahl.memo` and the flow and kept routes are unused by any certify or synth route since
+> 0.8.0 and removed in 0.8.1 ([removed-0.8.md](removed-0.8.md)); `MPU.orbit` stays.
+
 `awhbitahl.memo.orbit(mpu, pc, acc, max_cycles, limit, grain="split", fibre=None, keep=None,
 volatile=None, remap=None, cells=None)` returns what `NativeMPU.orbit` returns for the same
 arguments ([native.md](native.md#drivers)), `(end, states, accesses, edges)`, plus a dict of
@@ -299,33 +302,27 @@ hashes then being equal, as equal states' hashes always are.
 
 ## Proven orbit from the flow of the calls
 
-`awhbitahl.memo.flow(mpu, pc, acc, max_cycles, limit, keep=..., volatile=...)` gives every access
-and edge of the calls, with nothing sampled. The state is the memory of `keep` outside
-`volatile` together with the registers one call hands the next (X, Y and the flags but B),
-which is `memo.state_cells`. `stats["route"]` names the route each result took:
+`awhbitahl.facts.flowed` (over `memo._fed` and `memo._far`) gives every access and edge of the
+calls, with nothing sampled, or nothing where no route completes. The state is the memory
+outside `volatile` together with the registers one call hands the next (X, Y and the flags but
+B), which is `memo.state_cells`. The route a result took is one of:
 
-- `memo-first`: the memo over that state, run to 2^18 calls (`quick`) or `limit`, where it ends
-  within them. Its result is returned as it is.
-- `fed`: past those calls, the core's taint (`awhbitahl.components.learn`, data and
+- `fed`: the core's taint (`awhbitahl.components.learn`, data and
   control, the stack included) is taken over every call stepped. The fed cells are the
   persistent locations that taint a load or store address or a branch, together with every
   location their next values depend on. The calls are stepped until the fed cells first repeat
   within the calls learned from (`learn`, 2^18). The result is the events of the calls before
-  that repeat; `states` is 0.
+  that repeat.
 - `kept`: where the fed cells do not repeat, the sink groups among them are left out (below).
-- `fallback`: the memo over the whole state to `limit` calls, where a call fails, loads a
-  volatile address or neither the fed nor the kept route completes. Its result is returned
-  unless it stays open.
-- `fed-far`: where the fallback stays open, the memo over the fed cells alone (`cells`), from
-  the state the calls start in, to their first repeat within `limit` calls; the calls are
-  learned again up to that repeat, and the memo run again over the fed cells those calls give,
-  until no call before the repeat adds one. The result is the events of the calls before it;
-  `states` is 0.
-- `kept-far`: where the fed cells do not repeat within `limit` calls either, the memo over the
-  kept cells alone (`cells`) to their first repeat within `limit` calls, and the kept route over
+- `fed-far`: where neither the fed nor the kept route completes and `far` calls are given, the
+  memo over the fed cells alone (`cells`), from the state the calls start in, to their first
+  repeat within `far` calls; the calls are learned again up to that repeat, and the memo run
+  again over the fed cells those calls give, until no call before the repeat adds one. The
+  result is the events of the calls before it.
+- `kept-far`: where the fed cells do not repeat within `far` calls either, the memo over the
+  kept cells alone (`cells`) to their first repeat within `far` calls, and the kept route over
   the calls to it, learned from them all. A kept repeat within calls already learned from, where
-  the kept route has failed, is not taken again. Where this fails too, the open fallback is the
-  result.
+  the kept route has failed, is not taken again.
 
 Why a `fed` result is the whole orbit's. In every call stepped, the path taken and the
 addresses accessed depend only on the fed cells, since nothing else taints a branch or an
@@ -352,22 +349,11 @@ control down it taints that branch and is fed. The tests run routines carrying s
 bytes, in operands and opcodes they write and in registers between calls, a store a branch
 skips, a counter compared against a value it reaches only late, a call running out of cycles,
 and hundreds of random routines, all against `NativeMPU.orbit` over the same state. A call
-that fails or loads a volatile address sends the result to the memo.
-
-### Route order
-
-The order of the routes changes only how long a result takes, and which route and `states`
-it is reported with. Every route either returns or hands on. A route that returns gives sets
-equal to the orbit's: the memo routes by determinism ([Closure](#closure)), `fed` and `kept`
-and their far forms by the arguments above. Two routes that both return therefore give equal
-sets, whichever is tried first. None hands anything to another but a starting state and
-learning, which each takes from the same state before the calls (`_far` runs from a copy made
-before the fallback memo runs). Where no route returns, the result is the fallback memo's open
-one over `limit` calls, which every order runs before it can return that.
+that fails or loads a volatile address completes no route.
 
 A reference over RAM alone under-reports: where a register carries state from one call to the
 next, two calls with equal RAM can differ, and a RAM-only memo closes at the first equal RAM.
-A reference to compare `flow` with is therefore over the whole state.
+A reference to compare the routes with is therefore over the whole state.
 
 ### Leaving out the sink groups
 

@@ -145,11 +145,11 @@ def test_a_device_gives_the_entry_registers():
     got = memo.orbit(machine(ram), PLAY, 0, MAX_CYCLES, 3000, volatile=IO, machine=mach)
     assert set(map(tuple, got[4]["devices"]["entry"])) == seen
     assert {x & 1 for _, x, _, p in seen} == {p & 1 for _, _, _, p in seen} == {0, 1}
-    facts = F.certify([ram], PLAY, machine=mach, workers=1)
+    facts = F.routed([ram], PLAY, machine=mach, workers=1)
     assert facts.entry == F.entry_sets(seen)
     assert facts.entry["c"] == (0, 1) and facts.entry["a"] == (0,)
     assert facts.driver == {(2, False), (2, True)}
-    assert F.certify([image("inc $10\nrts")[0]], PLAY, workers=1).entry is None
+    assert F.routed([image("inc $10\nrts")[0]], PLAY, workers=1).entry is None
 
 
 def test_a_device_writes_memory_as_calls_leave_only_where_it_says_so():
@@ -171,16 +171,10 @@ def test_entry_registers_from_a_device_refuse_the_runs_without_it():
     regs = M.Machine([M.Irq(0xBC04, 1000)])
     assert regs.hosted() and not M.Machine([latch()], 1000).hosted()
     ram = image(LONG)[0]
-    got = by_fallback(LONG, regs, 1 << 17, quick=10)
-    cells = memo.state_cells([range(0x10000)], regs.volatile(IO))
-    want = memo.orbit(
-        machine(ram), PLAY, 0, MAX_CYCLES, 1 << 17, volatile=IO, cells=cells, machine=regs
-    )
-    assert got[:2] == want[:2]
     with pytest.raises(ValueError):
         V.certify(ram, PLAY, 1000, machine=regs)
     with pytest.raises(F.Unproven):
-        F.certify([ram], PLAY, machine=regs, memo_limit=10, workers=1)
+        F.routed([ram], PLAY, machine=regs, memo_limit=10, workers=1)
 
 
 def test_an_input_is_volatile_only_in_its_parts_banks():
@@ -237,46 +231,9 @@ LONG = """
 """
 
 
-def test_flow_without_device_reads_is_flow_without_a_machine():
-    ram = image(LONG)[0]
-    kw = {"keep": [range(0x10000)], "volatile": IO, "quick": 1000, "learn": 1 << 10}
-    bare = memo.flow(machine(ram), PLAY, 0, MAX_CYCLES, 1 << 17, **kw)
-    got = memo.flow(
-        machine(ram), PLAY, 0, MAX_CYCLES, 1 << 17, machine=M.Machine([latch()], 9), **kw
-    )
-    assert bare[4]["route"] == got[4]["route"] == "fed"
-    assert bare[:2] == got[:2] and list(bare[2]) == list(got[2]) and list(bare[3]) == list(got[3])
-
-
-def by_fallback(src, mach, limit, quick=1000):
-    """The flow of ``src`` on ``mach``, after asserting it closes by the memo's fallback."""
-    kw = {"keep": [range(0x10000)], "volatile": IO, "quick": quick, "learn": 1 << 10}
-    got = memo.flow(machine(image(src)[0]), PLAY, 0, MAX_CYCLES, limit, machine=mach, **kw)
-    assert got[4]["route"] == "fallback" and got[0] == "closed"
-    return got
-
-
-def test_flow_refuses_a_result_that_writes_a_control():
-    by_fallback("lda #1\nsta $b011\n" + LONG, M.Machine([stealer()], 1000), 70_000)
-
-
-def test_flow_closes_by_the_memo_on_the_machine():
-    got = memo.flow(
-        machine(image(LATCHED)[0]),
-        PLAY,
-        0,
-        MAX_CYCLES,
-        1000,
-        volatile=IO,
-        machine=M.Machine([latch()], 1000),
-    )
-    assert got[:2] == ("closed", 257) and got[4]["route"] == "memo-first"
-    assert got[4]["devices"]["relevant"] == [(0, 0)] and got[4]["devices"]["reads"] >= 256
-
-
 def test_facts_closure_on_the_machine():
     ram = bytes(image(LATCHED)[0])
-    facts = F.certify([ram], PLAY, ((0xB000, 0xC000),), machine=M.Machine([latch()], 1000))
+    facts = F.routed([ram], PLAY, ((0xB000, 0xC000),), machine=M.Machine([latch()], 1000))
     assert facts.proven == {PLAY: "closure"} and facts.certificates[0]["calls"] == 257
     assert facts.accesses[(PLAY, False)] == {0xB020}
 
@@ -284,12 +241,12 @@ def test_facts_closure_on_the_machine():
 def test_facts_values_on_the_machine_take_the_certificate_where_a_device_is_read():
     ram = bytes(image("lda $b020\nsta $b400\n" + LONG)[0])
     mach = M.Machine([latch()], 1000)
-    facts = F.certify(
+    facts = F.routed(
         [ram], PLAY, ((0xB000, 0xC000),), True, memo_limit=1 << 17, machine=mach, workers=1
     )
     assert facts.proven == {PLAY: "certificate"}
     quiet = bytes(image(LONG)[0])
-    facts = F.certify(
+    facts = F.routed(
         [quiet], PLAY, ((0xB000, 0xC000),), True, memo_limit=1 << 17, machine=mach, workers=1
     )
     assert facts.proven == {PLAY: "closure"}

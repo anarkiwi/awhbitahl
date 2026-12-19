@@ -17,47 +17,21 @@ from awhbitahl import runfacts as R
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import compose_compare  # noqa: E402  pylint: disable=wrong-import-position
+from fixtures import (
+    CALLED,
+    FOLLOWS,
+    LEADS,
+    LONG,
+    OUTS,
+    PATCHES,
+    PHASED,
+    PHASED_NODES,
+    TWINS,
+    TWINS_FETCH,
+)
 
 PLAY = G.PLAY
 IO = (0xB000, 0xC000)
-
-#: As :data:`~test_segments.VOICES`, each voice putting out the other's position.
-OUTS = G.HEAD + """
-    ldy peer,x
-    lda pos,y
-    sta $b402,x
-""" + G.TAIL
-
-#: The voice run second turns ``skew`` over where the first's position is odd, and puts out
-#: a byte where it is set: it reads a unit before it.
-FOLLOWS = G.HEAD + """
-    cpx #0
-    bne +
-    lda pos+1
-    and #1
-    beq +
-    lda skew
-    eor #1
-    sta skew
-    and #1
-    beq +
-    sta $b404
-+
-""" + G.TAIL
-
-#: As :data:`FOLLOWS`, but the voice run first reading the position of the one run after it.
-LEADS = FOLLOWS.replace("cpx #0", "cpx #1").replace("pos+1", "pos").replace("skew\n", "skew+1\n")
-
-#: As :data:`~test_segments.VOICES`, the header stepping the operand of an immediate load.
-PATCHES = """
-    lda imm+1
-    clc
-    adc #1
-    and #3
-    sta imm+1
-imm lda #0
-    sta $b406
-""" + G.HEAD + G.TAIL
 
 
 def orbit_of(rows):
@@ -257,16 +231,6 @@ def test_the_tool_sets_the_routes_side_by_side(tmp_path, capsys):
     assert "joint" not in json.loads(capsys.readouterr().out.split(" ", 1)[1])
 
 
-#: :data:`~test_segments.VOICES` as a subroutine of play: the cut falls inside it, and the
-#: last segment returns through the address the first pushed.
-CALLED = """
-    jsr voices
-    sta $b408
-    rts
-voices
-""" + G.VOICES
-
-
 def test_a_segment_returning_from_a_subroutine_entered_before_its_cut_takes_its_stack():
     """Segments after the first start with the return address the first pushed, whatever
     the image's stack page held, and each run hands it on unchanged."""
@@ -311,10 +275,162 @@ def test_a_composition_s_nodes_are_compared_with_the_calls_run_whole():
     """The units' cells of the calls run whole, at sampled calls, are the composed nodes."""
     ram, comp, _run, _units, got = _transitions(G.PEER, 7, 11)
     probes = K._probes(comp)
-    how = (PLAY, 0, C.MAX_CYCLES)
+    how = (PLAY, 0, C.MAX_CYCLES, None)
     assert K._probed_alike(ram, comp, how, probes, got["probed"])
     bad = [bytes(v ^ 0xFF for v in b) for b in got["probed"]]
     assert not K._probed_alike(ram, comp, how, probes, bad)
+    cells = [c for cs in comp.cells for c in cs]
+    census = (PLAY, 0, C.MAX_CYCLES, C.Calls(ram, PLAY, cells))
+    assert K._probed_alike(ram, comp, census, probes, got["probed"])
+    assert not K._probed_alike(ram, comp, census, probes, bad)
     assert K._probed_alike(
         ram, dataclasses.replace(comp, cells=((),) * len(comp.cells)), how, [0], []
     )
+
+
+FOLD_FIRST = 1 << 16
+
+
+@pytest.fixture(scope="module")
+def long_composed():
+    ram, s = G.T.image(LONG)
+    return ram, s, K.compose(ram, PLAY, probes=(0, 1, 5))
+
+
+def test_a_unit_reading_a_long_orbit_on_few_values_is_closed_over_them(long_composed):
+    ram, s, got = long_composed
+    assert got.groups == ((0,), (1,), (2,)) and got.cells[1] == (
+        s["cnt"],
+        s["cnt"] + 1,
+        s["cnt"] + 2,
+    )
+    (link,) = got.links[2]
+    assert link[1] == s["cnt"] + 2 and link[2] == 1, "only the top byte's low bit is read"
+    assert got.orbits == ((0, 1), (0, 1 << 17), (0, 0)) and (got.preperiod, got.period) == (0, 0)
+    assert K.closed(got) == [False, False, True]
+    assert got.folds == ((), (), ()), "the counter is keyed on its link's two values"
+    assert got.stats["closed"] == [False, False, True]
+    assert got.stats["nodes"][2] == 2 and got.stats["runs"][2] <= 4
+    assert K.check(ram, got, PLAY) is None
+
+
+def test_folds_given_are_followed_and_a_hint_that_does_not_fit_is_raced(long_composed):
+    ram, _s, got = long_composed
+    again = K.compose(ram, PLAY, probes=(0, 1, 5), folds=got.folds)
+    assert (again.orbits, again.folds) == (got.orbits, got.folds)
+    wrong = K.compose(ram, PLAY, probes=(0, 1, 5), folds=((), (), (7,)))
+    assert (wrong.orbits, wrong.folds) == (got.orbits, got.folds)
+
+
+def test_a_cheap_exact_orbit_is_followed_rather_than_closed():
+    """Folding is taken where it closes within FOLD_FIRST situations: the joint orbit."""
+    ram, _s, got, probes = composed(FOLLOWS, 7, 11)
+    assert got.folds[2] == (1,) and not any(K.closed(got))
+    check(ram, got, probes)
+
+
+def test_a_closed_composition_certifies_its_situations_and_entries(long_composed):
+    ram, s, _got = long_composed
+    cert = V.by_composition(ram, PLAY)
+    assert cert.closed and cert.period == 0 and cert.folds == ((), (), ())
+    assert cert.situations[1] == (1 << 17, 1 << 17) and cert.situations[2][1] == 2
+    assert V.verify(ram, cert).ok
+    record = R._form(cert)  # pylint: disable=protected-access
+    assert record == {
+        "form": "composed",
+        "situations": list(cert.situations),
+        "closed": True,
+        "folds": [[], [], []],
+    }
+    comp = cert.composition()
+    mem, regs, sits = K.situations(ram, comp, PLAY)
+    assert len(regs) == 5 and {u for u, _, _ in sits} == {0, 1, 2}
+    mine = [(node, links) for u, node, links in sits if u == 2]
+    assert sorted(mine) == [(b"\x00", b"\x00"), (b"\x00", b"\x01"), (b"\x01", b"\x01")]
+    for node, links in mine:
+        entry = K.situation_entry(mem, comp.units[2], node, links)
+        assert (entry[s["skew"]], entry[s["cnt"] + 2] & 1) == (node[0], links[0])
+
+
+@pytest.fixture(scope="module")
+def phased():
+    """``(ram, composition)`` of :data:`PHASED` with voice 0 closed over its links."""
+    ram, _s = G.T.image(PHASED)
+    got = K.compose(ram, PLAY, probes=(0,), folds=((), (), ()), volatile=(range(*IO),))
+    return ram, got
+
+
+def _closed_nodes(got, u):
+    n, b = len(got.cells[u]), got.stats["probed"][u]
+    return {b[k : k + n] for k in range(0, len(b), n)}
+
+
+def test_a_closed_unit_reaches_every_node_a_call_meets(phased):
+    ram, got = phased
+    assert K.closed(got) == [False, False, True] and got.folds == ((), (), ())
+    _, lam = got.orbits[1]
+    rows = direct(ram, got, got.lead + 2 * lam)
+    cols = sum(len(cs) for cs in got.cells[:2])
+    met = {bytes(r[cols:]) for r in rows[got.lead :]}
+    assert met == PHASED_NODES
+    assert _closed_nodes(got, 2) >= met
+
+
+def test_a_closed_unit_reaches_only_the_nodes_some_call_meets(phased):
+    """Voice 0 keys the counter's low bit on its own phase (``tog``'s period 2, the
+    counter's 1 << 17): each phase meets one value, and the closure is exact."""
+    _ram, got = phased
+    assert got.stats["moduli"][2] == [2, 2]
+    assert _closed_nodes(got, 2) == PHASED_NODES
+
+
+def _closed_cert(src):
+    ram, _s = G.T.image(src)
+    cert = R.composed(ram, PLAY, [IO], folds=((), (), ()))
+    assert cert.closed
+    return ram, cert
+
+
+def _valued(ram, cert, verdict):
+    mine = {(q, kind == C.STORE): frozenset(at) for (q, kind), at in cert.accesses.items()}
+    return R.valued(ram, PLAY, cert, mine, [IO], sandwich=verdict.sandwich)
+
+
+def test_the_sandwich_refuses_a_closure_that_claims_an_access_no_call_makes():
+    """The whole state repeats after 256 calls, none of which store to ``$b406``: the
+    closure's accesses are not theirs, and no more calls can make them so."""
+    ram, cert = _closed_cert(TWINS)
+    got = V.verify(ram, cert)
+    assert not got.ok and got.failed == "inexact"
+    assert got.sandwich == 257
+    assert "1 accesses" in got.detail
+
+
+def test_the_sandwich_refuses_a_closure_that_claims_a_value_no_call_fetches():
+    """Accesses and edges agree, but the closure fetches ``imm``'s operand with a value no
+    call does: the value facts are refused, naming them."""
+    ram, cert = _closed_cert(TWINS_FETCH)
+    verdict = V.verify(ram, cert)
+    assert verdict.ok and verdict.sandwich == 257
+    with pytest.raises(R.Unproven, match="fetches"):
+        _valued(ram, cert, verdict)
+
+
+def test_an_exact_closure_is_sandwiched_and_says_so():
+    """:data:`PHASED`'s closure is exact: its first :data:`~awhbitahl.compose.PREFIX` calls
+    make every access it claims, the first calls its value half doubles to every value fact,
+    and the record says so."""
+    ram, cert = _closed_cert(PHASED)
+    verdict = V.verify(ram, cert)
+    assert verdict.ok and verdict.sandwich == K.PREFIX
+    got = _valued(ram, cert, verdict).record()
+    assert got["claim"] == "sandwich" and got["sandwich"][0] == K.PREFIX
+    assert got["sandwich"][1] == 1 << 16
+
+
+@pytest.mark.parametrize(
+    "n, played",
+    [(K.PREFIX, True), (4 * K.PREFIX, True), (3 * K.PREFIX, False), (257, False)],
+)
+def test_played_tells_a_doubled_prefix_from_a_repeat(n, played):
+    assert R._played(n) is played  # pylint: disable=protected-access

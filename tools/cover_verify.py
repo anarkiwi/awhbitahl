@@ -36,15 +36,12 @@ def _row(path, args):
         kw = {"exclude": exclude, "inputs": inputs}
         (cert, _), took = _timed(V.by_segments, state, args.pc, args.limit, **kw)
     else:
-        kw = {"exclude": exclude, "driven": args.driven, "inputs": inputs}
+        kw = {"exclude": exclude, "inputs": inputs}
         cert, took = _timed(V.certify, state, args.pc, args.limit, **kw)
     if isinstance(cert, V.Open):
         unrepeated = ["+".join("%04X" % c for c in cells) for cells in cert.unrepeated]
         print("%s: no segments: %s" % (path, cert.segments), file=sys.stderr)
         return [path, "open at %d" % cert.calls, "%.1f" % took, "", unrepeated, cert.period]
-    for cells, held in zip(getattr(cert, "driven", ()), getattr(cert, "tuples", ())):
-        names = "+".join("%04X" % c for c in cells)
-        print("%s: driven %s, %d tuples" % (path, names, len(held)), file=sys.stderr)
     if args.save:
         with open(path + ".cert.json", "w", encoding="utf-8") as f:
             json.dump(cert.to_dict(), f)
@@ -77,7 +74,6 @@ def main(argv=None):
     ap.add_argument("--closure", type=int, metavar="LIMIT", help="also run to state closure")
     ap.add_argument("--save", action="store_true", help="write STATE.cert.json")
     ap.add_argument("--segments", action="store_true", help="certify by segments only")
-    ap.add_argument("--driven", action="store_true", help="certify with driven groups too")
     ap.add_argument(
         "--inputs", type=_span, action="append", metavar="LO:HI", help="hex, input addresses"
     )

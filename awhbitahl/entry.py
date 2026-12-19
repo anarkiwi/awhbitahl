@@ -1,5 +1,7 @@
 """The stub a routine is entered through with given registers (docs/facts.md#entry-registers)."""
 
+from awhbitahl.layout import flat
+
 #: Opcodes of :func:`stub`.
 _LDX, _LDY, _LDA, _PHA, _PLP, _JMP = 0xA2, 0xA0, 0xA9, 0x48, 0x28, 0x4C
 
@@ -13,7 +15,7 @@ def stub(pc, regs):
 
 def entered(image, at, code):
     """The flat `image` with `code` (:func:`stub`) at `at`."""
-    out = bytearray(bytes(image)[:0x10000])
+    out = bytearray(flat(image))
     if not 0 <= at <= len(out) - len(code):
         raise ValueError("the stub lies within the image")
     out[at : at + len(code)] = code

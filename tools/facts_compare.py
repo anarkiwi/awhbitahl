@@ -1,4 +1,4 @@
-"""Compare awhbitahl.facts.certify with a reference copy of its module, per input.
+"""Compare awhbitahl.facts.routed, the routes before planned, with a reference copy, per input.
 
     python tools/facts_compare.py REF.py INPUT.pkl... [--also REF2.py]... [--jobs N] [--side S]
         [--dump DIR] [--against DIR] [--timeout S] [--whole] [--memo-limit N]
@@ -74,7 +74,9 @@ def timed(mod, doc, certs):
     own, mod.certificate = mod.certificate, given(mod, certs)
     t = time.perf_counter()
     try:
-        got = mod.certify(doc["states"], doc["pc"], doc["volatile"], doc["values"], **doc["kwargs"])
+        got = getattr(mod, "routed", getattr(mod, "certify", None))(
+            doc["states"], doc["pc"], doc["volatile"], doc["values"], **doc["kwargs"]
+        )
     except mod.Unproven as e:
         got = f"{type(e).__name__}: {e}"
     finally:
@@ -146,7 +148,7 @@ def _compare(rec, ref, path, side, also, dump, against, whole=False, memo=None):
         side, also, t = "new", (), time.perf_counter()
         try:
             got = {
-                "new": F.certify(
+                "new": F.routed(
                     doc["states"], doc["pc"], doc["volatile"], doc["values"], **doc["kwargs"]
                 )
             }

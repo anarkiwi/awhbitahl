@@ -13,8 +13,7 @@ from functools import reduce
 
 import numpy as np
 from cloudchaymber.flow.graph import LEN, instruction_bytes, stored_first
-from cloudchaymber.flow.memory import INDEXED
-from cloudchaymber.isa import OPCODES, RMW_MNEMONICS, length
+from cloudchaymber.isa import OPCODES, length
 from jennings.machine import cap
 from tqdm import tqdm
 
@@ -22,6 +21,7 @@ from awhbitahl import certificate as V
 from awhbitahl import components as C
 from awhbitahl import memo
 from awhbitahl.entry import entered, stub
+from awhbitahl.layout import FLAG_BITS, INDEXES, N_ACC, access_keys, bitsets, flat
 from awhbitahl.native import Cancel, Stored, Valued
 from awhbitahl.threads import _beside
 
@@ -114,7 +114,7 @@ class Facts:
 
 
 class Unproven(RuntimeError):
-    """A run fact asked for that no verified certificate proves."""
+    """A run fact asked for that no check proves."""
 
 
 class Segmenting(Unproven):
@@ -147,25 +147,45 @@ def per_state(a, b):
     return a or b
 
 
-def _both(a, b, join):
-    """``join(a, b)``, None where either is None."""
-    return None if a is None or b is None else join(a, b)
-
-
 def value_sets(a, b, name):
     """The value sets ``name`` (``cells`` or ``fetches``) of facts ``a`` and ``b`` together:
     a byte one side bounds where the other bounds it too (the values of both) or never reads
     it (no data access takes it; for ``fetches``, no executed instruction may hold it)."""
-    x, y = getattr(a, name), getattr(b, name)
-    if x is None or y is None:
+    return _values((a, b), None, name)
+
+
+def _unbound(part, image, name):
+    """bool [65536]: the bytes facts ``part`` of a run from ``image`` may change that its
+    value set ``name`` would bound: for ``cells`` those it stores, a byte only run aside, for
+    ``fetches`` those of its instructions it stores."""
+    loaded, stored, code = footprint(Facts(part.accesses, part.executed), image)
+    return stored & (code if name == "fetches" else ~code | loaded)
+
+
+def _values(parts, images, name):
+    """The value sets ``name`` of ``parts`` together, None where one has none: each byte some
+    part bounds, with the values of every part that bounds it. A part that does not drops
+    the byte where it may change it; else, with ``images``, it adds the value its own holds
+    there, and without them drops the byte where it reads it."""
+    if any(getattr(p, name) is None for p in parts):
         return None
+    left = [_unbound(p, m, name) for p, m in zip(parts, images or ())]
     out = {}
-    for at in x.keys() | y.keys():
-        if at in x and at in y:
-            out[at] = tuple(sorted(set(x[at]) | set(y[at])))
-        elif not (b if at in x else a).reads(at, name == "fetches"):
-            out[at] = tuple(x.get(at, y.get(at)))
-    return dict(sorted(out.items()))
+    for at in sorted(set().union(*(getattr(p, name) for p in parts))):
+        values = set()
+        for i, part in enumerate(parts):
+            got = getattr(part, name).get(at)
+            if got is not None:
+                values.update(got)
+            elif images is None and part.reads(at, name == "fetches"):
+                break
+            elif images is not None and left[i][at]:
+                break
+            elif images is not None:
+                values.add(images[i][at])
+        else:
+            out[at] = tuple(sorted(values))
+    return out
 
 
 def kept_scratch(facts, other):
@@ -182,29 +202,140 @@ def _entries(a, b):
     return {r: tuple(sorted(set(a.get(r, ())) | set(b.get(r, ())))) for r in a.keys() | b.keys()}
 
 
+#: What makes a record's claim hold (docs/facts.md#exactness).
+EXACT_BY = (
+    "determinism",
+    "prefix replay",
+    "verified transitions",
+    "sandwich",
+    "taint",
+    "congruence",
+)
+
+
+def exactness(by, prefix_calls, **checked):
+    """A record's ``exact``: its claim, ``exact``, the check ``by`` (:data:`EXACT_BY`) that
+    makes it hold, the calls ``prefix_calls`` that check played from the start state and what
+    else it ``checked``, and ``only_claimed``, the elements the claim holds that the calls
+    played do not make: none, as every check refuses a claim that holds more."""
+    if by not in EXACT_BY:
+        raise ValueError(f"no check {by!r}")
+    return {
+        "claim": "exact",
+        "by": by,
+        "checked": {"prefix_calls": int(prefix_calls), **checked},
+        "only_claimed": dict.fromkeys(("accesses", "edges", "cells", "fetches"), 0),
+    }
+
+
+#: The kinds of element a :class:`Facts` holds (docs/factsources.md).
+KINDS = ("executed", "edge", "access", "slot", "base", "cell", "fetch", "scratch")
+
+
+def _keyed(placed, wide):
+    """Element keys ``(pc, store, i, *item)`` of ``{(pc, store, i): frozenset}``."""
+    return {(*k, *(x if wide else (x,))) for k, got in (placed or {}).items() for x in got}
+
+
+def elements(facts):
+    """``{kind: set of element keys}`` of :class:`~awhbitahl.facts.Facts` ``facts``."""
+    return {
+        "executed": {(pc,) for pc in facts.executed},
+        "edge": set(facts.edges),
+        "access": {(pc, s, a) for (pc, s), at in facts.accesses.items() for a in at},
+        "slot": _keyed(facts.slots, False),
+        "base": _keyed(facts.bases, True),
+        "cell": {(a, v) for a, vs in (facts.cells or {}).items() for v in vs},
+        "fetch": {(a, v) for a, vs in (facts.fetches or {}).items() for v in vs},
+        "scratch": {(a,) for a in facts.scratch or ()},
+    }
+
+
+def diff(a, b):
+    """``{kind: {"added": [...], "removed": [...]}}``: the element keys (:func:`elements`)
+    :class:`Facts` ``b`` holds and ``a`` does not, and those ``a`` holds and ``b`` does not,
+    ascending, for each kind either holds one of."""
+    x, y = elements(a), elements(b)
+    out = {}
+    for kind in KINDS:
+        added, removed = sorted(y[kind] - x[kind]), sorted(x[kind] - y[kind])
+        if added or removed:
+            out[kind] = {"added": added, "removed": removed}
+    return out
+
+
+def _open(part):
+    """The instructions of facts ``part`` with a data access and no slot: those its proof
+    places no access of."""
+    placed = {q for q, _, _ in part.slots}
+    return {q for q, _ in part.accesses if q not in placed}
+
+
+def _placed(placed, shut):
+    """``placed`` (``{(pc, store, i): set}``) without the instructions ``shut``."""
+    return {k: v for k, v in placed.items() if k[0] not in shut}
+
+
+def joined(parts, images=None, apart=False):
+    """:class:`Facts` ``parts`` together (docs/facts.md#one-facts-type): the song set of the
+    runs from ``images``, one per part and held on its own, or without them of parts that may
+    share a run. Per-state facts follow part by part, or with ``apart`` are joined state by
+    state (:func:`per_state`); an instruction a part leaves open has no slot in any."""
+    parts = tuple(parts)
+    shut = set()
+    if all(p.slots is not None for p in parts):
+        shut.update(*map(_open, parts))
+    got = {}
+    for name in ("slots", "bases", "entry", "driver"):
+        held = [getattr(p, name) for p in parts]
+        got[name] = None if any(e is None for e in held) else held
+    for name in ("states", "state_slots", "state_bases"):
+        held = [getattr(p, name) for p in parts]
+        if any(e is None for e in held):
+            got[name] = None
+        elif apart:
+            got[name] = reduce(per_state, held, ())
+        else:
+            got[name] = tuple(s for e in held for s in e)
+    for name in ("slots", "bases"):
+        if got[name] is not None:
+            got[name] = reduce(merge, (_placed(e, shut) for e in got[name]), {})
+        if got[f"state_{name}"] is not None:
+            got[f"state_{name}"] = tuple(_placed(s, shut) for s in got[f"state_{name}"])
+    dead = None
+    if all(p.scratch is not None for p in parts):
+        touched = [frozenset().union(*p.accesses.values()) for p in parts]
+        dead = frozenset(
+            x
+            for p in parts
+            for x in p.scratch
+            if all(x in q.scratch or x not in at for q, at in zip(parts, touched))
+        )
+    return Facts(
+        reduce(merge, (p.accesses for p in parts), {}),
+        frozenset().union(*(p.executed for p in parts)),
+        frozenset().union(*(p.edges for p in parts)),
+        {k: v for p in parts for k, v in p.proven.items()},
+        tuple(c for p in parts for c in p.certificates),
+        got["states"],
+        tuple(dict.fromkeys(a for p in parts for a in p.assumed)),
+        got["slots"],
+        got["bases"],
+        got["state_slots"],
+        got["state_bases"],
+        _values(parts, images, "cells"),
+        dead,
+        _values(parts, images, "fetches"),
+        reduce(_entries, got["entry"]) if got["entry"] else None,
+        reduce(frozenset.union, got["driver"]) if got["driver"] else None,
+    )
+
+
 def union(a, b):
     """:class:`Facts` ``a`` and ``b`` together, as the facts of the song set they come from
-    (docs/facts.md#one-facts-type): ``proven`` updated by ``b``, values by :func:`value_sets`,
-    scratch by :func:`kept_scratch`, per-state facts by :func:`per_state`, the rest joined."""
-    kept = _both(kept_scratch(a, b), kept_scratch(b, a), frozenset.union)
-    return Facts(
-        merge(a.accesses, b.accesses),
-        a.executed | b.executed,
-        a.edges | b.edges,
-        {**a.proven, **b.proven},
-        tuple(a.certificates) + tuple(b.certificates),
-        per_state(a.states, b.states),
-        tuple(dict.fromkeys(tuple(a.assumed) + tuple(b.assumed))),
-        _both(a.slots, b.slots, merge),
-        _both(a.bases, b.bases, merge),
-        _both(a.state_slots, b.state_slots, per_state),
-        _both(a.state_bases, b.state_bases, per_state),
-        value_sets(a, b, "cells"),
-        kept,
-        value_sets(a, b, "fetches"),
-        _both(a.entry, b.entry, _entries),
-        _both(a.driver, b.driver, frozenset.union),
-    )
+    (docs/facts.md#one-facts-type): :func:`joined` of the two, their per-state facts joined
+    state by state."""
+    return joined((a, b), apart=True)
 
 
 def exclude(volatile):
@@ -212,9 +343,8 @@ def exclude(volatile):
     return ((C.STACK.start, C.STACK.stop), *volatile)
 
 
-def _flat(image):
-    """`image`'s address space as bytes."""
-    return bytes(image)[:0x10000]
+#: :func:`awhbitahl.layout.flat`, by the name its importers use.
+_flat = flat
 
 
 def census(calls, n):
@@ -251,7 +381,7 @@ def certificate(
     where there is no cover point within `limit` calls or the verdict is not clean, and
     :class:`Segmenting` where `segments` is False and segments would be searched. `calls`, a
     :class:`~.components.Calls` of the entry, holds the census ``"classes"`` taints."""
-    image = _flat(image)
+    image = flat(image)
     try:
         cert = V.certify(
             image,
@@ -268,7 +398,7 @@ def certificate(
     except RuntimeError as e:
         raise Unproven(f"play at ${pc:04X} is not certified: {e}") from e
     if isinstance(cert, V.Open):
-        raise Unproven(f"play at ${pc:04X} has no cover point within {limit} calls")
+        raise Unproven(f"play at ${pc:04X} has no cover point within {limit} calls: {cert}")
     kw = {} if taint is None else {"taint": taint}
     if taint == "classes" and calls is not None:
         cen = census(calls, int(cert.calls))[0]
@@ -277,7 +407,7 @@ def certificate(
     if verdict.dependent:
         raise Dependent(pc, verdict.dependent)
     if not verdict.ok:
-        raise Unproven(f"play at ${pc:04X}: {verdict.failed}")
+        raise Unproven(f"play at ${pc:04X}: {verdict.failed}: {verdict.detail}")
     if verdict.assumed:
         held = " ".join(C.location(a) for a in verdict.assumed)
         raise Unproven(f"play at ${pc:04X} assumes {held} hold what flat RAM holds")
@@ -309,7 +439,7 @@ def closure(
     spans = [range(lo, hi) for lo, hi in (*volatile, *inputs)]
     held = spans if machine is None else machine.volatile(spans)
     cells = memo.state_cells(keep=(range(0x10000),), volatile=held)
-    m, more = C.machine(_flat(image)), {} if machine is None else {"machine": machine}
+    m, more = C.machine(flat(image)), {} if machine is None else {"machine": machine}
     got = memo.orbit(m, pc, 0, max_cycles, limit, cells=cells, volatile=spans, **more)
     end, calls, acc, edges, stats = got
     if end != "closed":
@@ -344,15 +474,15 @@ class Flowed:
 def flowed(
     image, pc, volatile=(), *, learn=None, max_cycles=MAX_CYCLES, inputs=(), far=0, beyond=0
 ):
-    """:class:`Flowed` of entry `pc` called with ``A = 0`` from the flat `image` by
-    :func:`awhbitahl.memo.flow`'s fed or kept route over `learn` calls (None: :data:`QUICK`),
+    """:class:`Flowed` of entry `pc` called with ``A = 0`` from the flat `image` by the fed or
+    kept route of the flow of the calls (docs/memo.md) over `learn` calls (None: :data:`QUICK`),
     `volatile` and `inputs` volatile, and with `far` by its ``fed-far`` or ``kept-far`` route
     within `far` calls; a kept route may run `beyond` situations beyond its calls (None:
     ``kept.RUNS``). None where no route completes, a call loads a volatile address or does
     not return (docs/facts.md)."""
     spans = [range(lo, hi) for lo, hi in (*volatile, *inputs)]
     learn = QUICK if learn is None else learn
-    mpu, cache = C.machine(_flat(image)), {}
+    mpu, cache = C.machine(flat(image)), {}
     found = memo._fed(mpu, pc, 0, max_cycles, learn, spans, cache, runs=beyond)
     if found is None and far:
         found = memo._far(mpu, pc, 0, max_cycles, far, learn, spans, cache, beyond)
@@ -370,9 +500,8 @@ def flowed(
     return Flowed(int(calls), out, edges, stats["route"], feed)
 
 
-#: The entry registers :func:`entry_sets` gives, and each flag's bit in P.
+#: The entry registers :func:`entry_sets` gives.
 REGISTERS = ("a", "x", "y", "c", "z", "i", "d", "v", "n")
-_FLAG_BITS = {"c": 0, "z": 1, "i": 2, "d": 3, "v": 6, "n": 7}
 
 
 def entry_sets(entries):
@@ -383,7 +512,7 @@ def entry_sets(entries):
         out["a"].add(a)
         out["x"].add(x)
         out["y"].add(y)
-        for f, bit in _FLAG_BITS.items():
+        for f, bit in FLAG_BITS.items():
             out[f].add(p >> bit & 1)
     return {r: tuple(sorted(v)) for r, v in out.items()}
 
@@ -398,7 +527,32 @@ def accesses(cert):
 
 
 # pylint: disable-next=too-many-arguments
-def certify(
+def certify(states, pc, volatile=(), values=False, *, limit=LIMIT, assumed=ASSUMED, calls=None):
+    """The :class:`Facts` of entry `pc` from each of `states` (flat images, in order) as
+    :func:`awhbitahl.runfacts.certify` gives them, of every call or of `calls`; of every call
+    without `values`, no field of values (docs/facts.md)."""
+    # pylint: disable-next=import-outside-toplevel,cyclic-import
+    from awhbitahl import runfacts
+
+    got = runfacts.certify(states, pc, volatile, limit, calls=calls)
+    if calls is None and not values:
+        got = dataclasses.replace(got, **{k: None for k in VALUE_FIELDS})
+    return dataclasses.replace(got, assumed=tuple(assumed))
+
+
+#: The fields of :class:`Facts` that hold values.
+VALUE_FIELDS = (
+    "slots",
+    "bases",
+    "state_slots",
+    "state_bases",
+    "cells",
+    "scratch",
+    "fetches",
+)
+
+
+def routed(
     states,
     pc,
     volatile=(),
@@ -423,7 +577,7 @@ def certify(
     closure's reads (docs/devices.md). With `entry`, ``((A, X, Y, P), address)``, every call
     enters `pc` with those registers by the :func:`stub` at ``address`` of each state, which no
     call may load or store (docs/facts.md#entry-registers); not with a `machine`, which gives
-    its own."""
+    its own: as the routes before :mod:`~awhbitahl.planned` gave them."""
     run = {"limit": limit, "max_cycles": max_cycles, "inputs": inputs}
     if machine is not None:
         run["machine"] = machine
@@ -439,41 +593,41 @@ def certify(
     def prove(state):
         return _proved(state, start, volatile, values, run, memo_limit)
 
-    own, edges, records = {}, set(), {}
+    parts = {}
     for state, (acc, more, rec) in zip(todo, each(prove, todo, workers)):
         if code:
             acc, more, rec = _unstubbed(pc, range(start, start + len(code)), (acc, more, rec))
-        own[state], records[state] = acc, rec
-        edges.update(more)
-    per = tuple(own[bytes(s)] for s in states)
-    hows = sorted({records[bytes(s)]["how"] for s in states})
-    facts = Facts(
-        reduce(merge, per, {}),
-        _executed(pc, edges),
-        frozenset(edges),
-        {pc: "+".join(hows)},
-        tuple(records[bytes(s)] for s in states),
-        per,
-        tuple(assumed),
+        edges = frozenset(map(tuple, more))
+        one = Facts(acc, _executed(pc, edges), edges, {pc: rec["how"]}, (rec,), (acc,))
+        if values:
+            cells = cell_sets(one)
+            one = dataclasses.replace(
+                one,
+                fetches=None if cells is None else {a: tuple(v) for a, v in cells.items()},
+                scratch=scratch_set(one),
+                **dict(zip(SLOTS, slot_sets(one))),
+            )
+        parts[state] = one
+    images = [bytes(s) for s in states]
+    facts = joined([parts[s] for s in images], images)
+    hows = sorted({r["how"] for r in facts.certificates})
+    facts = dataclasses.replace(
+        facts,
+        executed=facts.executed | {pc},
+        proven={pc: "+".join(hows)},
+        assumed=tuple(assumed),
+        cells=facts.fetches,
+        fetches=None,
     )
     if code:
         facts = dataclasses.replace(facts, entry=entry_sets([regs]))
     if machine is not None:
-        got = [records[bytes(s)].get("entry") for s in states]
+        got = [r.get("entry") for r in facts.certificates]
         if all(e is not None for e in got):
             entry = entry_sets(tuple(e) for es in got for e in es)
-            hosts = [records[bytes(s)]["driver"] for s in states]
-            driver = frozenset((a, s) for h in hosts for a, s in h)
+            driver = frozenset((a, s) for r in facts.certificates for a, s in r["driver"])
             facts = dataclasses.replace(facts, entry=entry, driver=driver)
-    if not values:
-        return facts
-    sets = cell_sets(facts)
-    return dataclasses.replace(
-        facts,
-        cells=None if sets is None else {a: tuple(v) for a, v in sets.items()},
-        scratch=scratch_set(facts),
-        **dict(zip(SLOTS, slot_sets(facts))),
-    )
+    return facts
 
 
 def _unstubbed(pc, span, proved):
@@ -555,12 +709,13 @@ def _proved(state, pc, volatile, values, run, memo_limit):
     bare = {**run, "max_cycles": cap(machine, run["max_cycles"])}
     if shut is not None:
         record = {"how": "closure", "calls": shut.calls, "ok": True, "reads": []}
+        record["exact"] = exactness("determinism", shut.calls)
         if entry is not None:
             record.update(entry=entry, driver=driver)
         if values:
             record.update(_closed_values(state, pc, shut, volatile, bare["max_cycles"]))
         return shut.accesses, shut.edges, record
-    ran = C.Calls(_flat(state), pc, max_cycles=bare["max_cycles"])
+    ran = C.Calls(flat(state), pc, max_cycles=bare["max_cycles"])
     far = machine is None and memo_limit > QUICK
     try:
         cert, verdict = certificate(
@@ -586,11 +741,27 @@ def _proved(state, pc, volatile, values, run, memo_limit):
         "ok": bool(verdict.ok),
         "reads": sorted({tuple(map(int, r)) for r in cert.reads}),
     }
+    record["exact"] = exact_of(cert)
     if entry is not None:
         record.update(entry=entry, driver=driver)
     if values:
         record.update(_valued(state, pc, cert, acc, volatile, bare, ran))
     return acc, list(map(tuple, cert.edges)), record
+
+
+def exact_of(cert, played=0):
+    """``exact`` (:func:`exactness`) of a verified certificate: a cover point's calls replayed
+    whole, a segmented one's transitions verified, a composed one's runs verified with
+    ``played`` calls replayed, sandwiched where a unit is closed."""
+    form = type(cert).__name__
+    if form == "Composed":
+        if cert.closed:
+            nodes = sum(n for (_, n), (_, lam) in zip(cert.situations, cert.orbits) if lam == 0)
+            return exactness("sandwich", played, closure_states=int(nodes))
+        return exactness("verified transitions", played or cert.calls)
+    if form == "Segmented":
+        return exactness("verified transitions", cert.calls)
+    return exactness("prefix replay", cert.calls)
 
 
 def _flowed(state, pc, volatile, values, how, **more):
@@ -601,6 +772,7 @@ def _flowed(state, pc, volatile, values, how, **more):
     if flow is None:
         return None
     record = {"how": "flow", "route": flow.route, "calls": flow.calls, "ok": True, "reads": []}
+    record["exact"] = exactness("taint", flow.calls)
     if values:
         got = _flow_values(state, pc, flow, volatile, how["max_cycles"], bool(more.get("far")))
         if got is None:
@@ -618,7 +790,7 @@ def _flow_values(state, pc, flow, volatile, max_cycles, open_=False):
     mine = Facts(flow.accesses, _executed(pc, flow.edges), frozenset(flow.edges))
     loaded, stored, code = footprint(mine, state)
     mask = code & stored
-    ran = C.Calls(_flat(state), pc, max_cycles=max_cycles)
+    ran = C.Calls(flat(state), pc, max_cycles=max_cycles)
     seen = valued(state, pc, flow.calls, mask, max_cycles=max_cycles, ran=ran)
     cells, left = _cells(seen, state, mask, flow.feed)
     if left and not open_:
@@ -642,7 +814,7 @@ def _replayed_apart(machine, shut):
     """Whether the values of `shut`, a closure on `machine`, cannot be had by replaying its
     calls on flat RAM under the cap: a call read a device or stored to a control address, or
     the machine is hosted."""
-    keys = [pc << 17 | store << 16 | a for (pc, store), at in shut.accesses.items() for a in at]
+    keys = access_keys(shut.accesses)
     return bool(shut.reads) or machine.hosted() or machine.writes_controls(keys)
 
 
@@ -662,7 +834,7 @@ def footprint(facts, image):
     for (_, store), at in facts.accesses.items():
         (stored if store else loaded)[list(at)] = True
     ran[list(facts.executed)] = True
-    code = instruction_bytes(np.frombuffer(_flat(image), np.uint8), ran)
+    code = instruction_bytes(np.frombuffer(flat(image), np.uint8), ran)
     fetched = getattr(facts, "fetches", None) or {}
     for pc in facts.executed & fetched.keys():
         for op in fetched[pc]:
@@ -685,7 +857,7 @@ def _closed_values(state, pc, shut, volatile, max_cycles):
     mine = Facts(shut.accesses, _executed(pc, shut.edges))
     _, stored, code = footprint(mine, state)
     mask = code & stored
-    ran = C.Calls(_flat(state), pc, max_cycles=max_cycles)
+    ran = C.Calls(flat(state), pc, max_cycles=max_cycles)
     seen = valued(state, pc, shut.calls, mask, max_cycles=max_cycles, ran=ran)
     got = _cells(seen, state, mask, ())[0]
     dead, live = scratch(state, pc, shut, mine, volatile, max_cycles=max_cycles, calls=ran)
@@ -796,22 +968,6 @@ class Passes:
         return self.shut[0]
 
 
-def _per_op():
-    """Per opcode: the data accesses the native core logs per execution (pointer bytes
-    first), and whether its mode indexes or points."""
-    n, ix = np.zeros(256, np.int64), np.zeros(256, bool)
-    for op in range(256):
-        mn, mode = OPCODES[op]
-        data = 2 if mn in RMW_MNEMONICS else 1
-        if mode in ("indx", "indy"):
-            n[op] = 2 + data
-        elif mode in ("zp", "zpx", "zpy", "abs", "absx", "absy"):
-            n[op] = data
-        ix[op] = mode in INDEXED or mode in ("indx", "indy")
-    return n, ix
-
-
-N_ACC, INDEXES = _per_op()
 #: Index masks by opcode: zero-page indexed modes wrap in the page.
 WRAP = np.array([0xFF if OPCODES[op][1] in ("zpx", "zpy") else 0xFFFF for op in range(256)])
 #: Opcodes of the ``(zp,X)`` mode: their pair is the pointer's address and the pointer.
@@ -829,8 +985,8 @@ def slots(image, pc, calls, stored, *, max_cycles=MAX_CYCLES, ran=None, pairs=No
     if pairs is None:
         pairs = valued(image, pc, calls, np.zeros(0x10000, bool), max_cycles=max_cycles)
     cen, n = classes(image, pc, calls, max_cycles, ran)
-    _, k, b, bad = C.machine(_flat(image)).slot_calls(
-        pc, 0, max_cycles, n, _flat(image), *SLOT_TABLES, census=cen
+    _, k, b, bad = C.machine(flat(image)).slot_calls(
+        pc, 0, max_cycles, n, flat(image), *SLOT_TABLES, census=cen
     )
     keys, bad = [np.frombuffer(k, np.uint64).astype(np.int64)], set(bad)
     b2, wrong = pairs.pairs()
@@ -888,7 +1044,7 @@ def _decoded(keys, bad, value):
 def _closed(image, cert, limit, inputs):
     """The :func:`~awhbitahl.certificate.closure` of `cert`'s calls from `image`, None
     where it does not close within `limit` calls on the certificate's accesses and edges."""
-    shut = V.closure(_flat(image), cert, limit, inputs=inputs)
+    shut = V.closure(flat(image), cert, limit, inputs=inputs)
     return shut if shut.end == "closed" and not shut.accesses and not shut.edges else None
 
 
@@ -911,7 +1067,7 @@ def slot_values(
     as :func:`classes` takes them; `passes`, :class:`Passes` shared with :func:`cell_values`."""
     stored = footprint(facts, image)[1]
     if calls is None:
-        calls = C.Calls(_flat(image), pc, max_cycles=max_cycles)
+        calls = C.Calls(flat(image), pc, max_cycles=max_cycles)
     if passes is None:
         passes = Passes(image, pc, cert, facts, limit=limit, max_cycles=max_cycles, inputs=inputs)
     n = int(cert.calls)
@@ -933,10 +1089,10 @@ def slot_values(
 def differ(got, known, bad):
     """The instructions but `bad` whose slots `got` do not join to their accesses `known`
     (``{(pc, store): addresses}``)."""
-    joined = {}
+    seen = {}
     for (q, st, _), at in got.items():
-        joined[(q, st)] = joined.get((q, st), frozenset()) | at
-    return {q for (q, st), at in known.items() if q not in bad and joined.get((q, st)) != at}
+        seen[(q, st)] = seen.get((q, st), frozenset()) | at
+    return {q for (q, st), at in known.items() if q not in bad and seen.get((q, st)) != at}
 
 
 def _slot(q):
@@ -989,15 +1145,21 @@ def scratch(image, pc, cert, facts, volatile=(), *, max_cycles=MAX_CYCLES, calls
     for lo, hi in exclude(volatile):
         cand[lo:hi] = False
     early = np.zeros(0x10000, bool)
-    cen, n = classes(image, pc, int(cert.calls), max_cycles, calls)
-    _, acc, counts = C.machine(_flat(image)).class_accesses(cen, pc, 0, max_cycles, n)
+    first = loaded_first(image, pc, int(cert.calls), max_cycles=max_cycles, calls=calls)
+    early[first] = True
+    return np.flatnonzero(cand & ~early).tolist(), np.flatnonzero(cand & early).tolist()
+
+
+def loaded_first(image, pc, n, *, max_cycles=MAX_CYCLES, calls=None):
+    """The bytes, ascending, some one of `n` calls of entry `pc` from the flat `image` loads
+    before it stores them; each class's first call run once (`calls`, as :func:`classes`)."""
+    cen, k = classes(image, pc, n, max_cycles, calls)
+    _, acc, counts = C.machine(flat(image)).class_accesses(cen, pc, 0, max_cycles, k)
     acc = acc.astype(np.int64)
     addr = acc & 0xFFFF
-    keep = cand[addr]
-    call = np.repeat(np.arange(len(counts), dtype=np.int64), counts.astype(np.int64))[keep]
-    _, first = np.unique(call << 16 | addr[keep], return_index=True)
-    early[addr[keep][first][(acc[keep][first] >> 16 & 1) == 0]] = True
-    return np.flatnonzero(cand & ~early).tolist(), np.flatnonzero(cand & early).tolist()
+    call = np.repeat(np.arange(len(counts), dtype=np.int64), counts.astype(np.int64))
+    _, first = np.unique(call << 16 | addr, return_index=True)
+    return np.unique(addr[first][(acc[first] >> 16 & 1) == 0]).tolist()
 
 
 def classes(image, pc, n, max_cycles=MAX_CYCLES, calls=None):
@@ -1005,7 +1167,7 @@ def classes(image, pc, n, max_cycles=MAX_CYCLES, calls=None):
     `image` (`calls` a :class:`~.components.Calls` of them to run on, None for a new one);
     raises :class:`Unproven` where a call does not return."""
     if calls is None:
-        calls = C.Calls(_flat(image), pc, max_cycles=max_cycles)
+        calls = C.Calls(flat(image), pc, max_cycles=max_cycles)
     cen, k = census(calls, n)
     if cen is None:
         raise Unproven(f"play at ${pc:04X}: a call of {n} does not return")
@@ -1028,9 +1190,9 @@ def fetches(image, pc, calls, mask, *, max_cycles=MAX_CYCLES):
     """``(addr, value, operand)`` arrays: each fetch, over `calls` calls of entry `pc` from the
     flat `image`, of a byte of bool `mask` as an executed instruction's opcode or operand,
     the value it held then, and whether it formed an address or transfer."""
-    m = C.machine(_flat(image))
+    m = C.machine(flat(image))
     cells = np.asarray(mask, np.uint8).tobytes()
-    held = [_flat(image)]
+    held = [flat(image)]
     out = ([], [], [])
 
     def run(n):
@@ -1079,13 +1241,13 @@ def valued(image, pc, calls, mask, *, max_cycles=MAX_CYCLES, ran=None, pairs=Tru
     call's pairs and, where given, the values the bytes of bool `stored` hold
     (:func:`stored_values`); `ran`, a :class:`~.components.Calls` of the entry yet to run, has
     its census run along."""
-    flat = _flat(image)
+    space = flat(image)
     cells = np.asarray(mask, np.uint8).tobytes()
-    got = Valued(cells, flat, *FETCH_TABLES, flat, *SLOT_TABLES, pairs)
+    got = Valued(cells, space, *FETCH_TABLES, space, *SLOT_TABLES, pairs)
     if stored is not None:
-        got.store(np.asarray(stored, np.uint8).tobytes(), flat)
+        got.store(np.asarray(stored, np.uint8).tobytes(), space)
     _pass(
-        flat,
+        space,
         calls,
         ran,
         max_cycles,
@@ -1096,13 +1258,13 @@ def valued(image, pc, calls, mask, *, max_cycles=MAX_CYCLES, ran=None, pairs=Tru
 
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-def _pass(flat, calls, ran, max_cycles, desc, run):
+def _pass(space, calls, ran, max_cycles, desc, run):
     """``run(machine, n, census)`` over `calls` calls from the flat image: on `ran`'s machine
     with its census run along where `ran` is a :class:`~.components.Calls` yet to run plainly
     (a call that does not return then fails it), else on a machine of its own without one."""
     plain = {"acc": 0, "max_cycles": max_cycles, "remap": None}
     if ran is None or ran.calls or ran.failed is not None or ran.kw != plain:
-        m = C.machine(flat)
+        m = C.machine(space)
         _replayed(lambda n: run(m, n, None), calls, desc)
         return
     try:
@@ -1117,10 +1279,10 @@ def stored_values(image, pc, calls, mask, *, max_cycles=MAX_CYCLES, ran=None):
     flat `image` and every value a write of `calls` calls of entry `pc` from it stores there,
     observed in one native pass (:class:`~awhbitahl.native.Stored`); `ran`, a
     :class:`~.components.Calls` of the entry yet to run, has its census run along."""
-    flat = _flat(image)
-    got = Stored(np.asarray(mask, np.uint8).tobytes(), flat)
+    space = flat(image)
+    got = Stored(np.asarray(mask, np.uint8).tobytes(), space)
     _pass(
-        flat,
+        space,
         calls,
         ran,
         max_cycles,
@@ -1133,7 +1295,7 @@ def stored_values(image, pc, calls, mask, *, max_cycles=MAX_CYCLES, ran=None):
 def _stored_of(got):
     """``{addr: values}`` of the ``(cells, values)`` of a native ``Stored``."""
     cells, bits = got
-    bits = np.unpackbits(np.frombuffer(bits, np.uint8), bitorder="little").reshape(-1, 256)
+    bits = bitsets(bits)
     return {
         a: tuple(np.flatnonzero(b).tolist())
         for a, b in zip(np.frombuffer(cells, np.uint16).tolist(), bits)
@@ -1182,8 +1344,8 @@ def _cells(got, image, mask, feed):
     the feed, fetched other than as an address)."""
     cells, bits, fetched, other = got.cells()
     cells = np.frombuffer(cells, np.uint16).tolist()
-    bits = np.unpackbits(np.frombuffer(bits, np.uint8), bitorder="little").reshape(-1, 256)
-    start = np.frombuffer(_flat(image), np.uint8)
+    bits = bitsets(bits)
+    start = np.frombuffer(flat(image), np.uint8)
     fed = {f for f in feed if f < 0x10000}
     values, open_ = {}, []
     for i, addr in enumerate(cells):

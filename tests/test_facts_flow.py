@@ -70,9 +70,7 @@ def _player(src=SWEEPS):
 
 def _both(ram, play, values=True):
     """The facts of ``ram`` as :func:`facts.certify` proves them and by the certificate."""
-    return F.certify([ram], play, values=values), F.certify(
-        [ram], play, values=values, memo_limit=0
-    )
+    return F.routed([ram], play, values=values), F.routed([ram], play, values=values, memo_limit=0)
 
 
 @pytest.mark.parametrize("quick,route,calls", [(64, "kept", 64), (1024, "fed", JOINT)])
@@ -86,6 +84,7 @@ def test_the_flow_proves_what_the_certificate_proves(monkeypatch, quick, route, 
     assert got.proven == {syms["play"]: "flow"} and want.proven == {syms["play"]: "certificate"}
     rec = got.certificates[0]
     assert (rec["how"], rec["route"], rec["calls"], rec["ok"]) == ("flow", route, calls, True)
+    assert (rec["exact"]["by"], rec["exact"]["checked"]["prefix_calls"]) == ("taint", calls)
     assert rec["slots_by"] == "flow" and not rec["slots_open"] and not rec["cells_open"]
     for name in SAME:
         assert getattr(got, name) == getattr(want, name), name
@@ -95,9 +94,9 @@ def test_the_flow_proves_what_the_certificate_proves(monkeypatch, quick, route, 
 
 def test_a_state_that_closes_within_the_quick_calls_is_proven_by_its_closure(monkeypatch):
     ram, syms = _player()
-    assert F.certify([ram], syms["play"]).proven == {syms["play"]: "closure"}
+    assert F.routed([ram], syms["play"]).proven == {syms["play"]: "closure"}
     monkeypatch.setattr(F, "QUICK", WHOLE - 1)
-    assert F.certify([ram], syms["play"]).proven == {syms["play"]: "flow"}
+    assert F.routed([ram], syms["play"]).proven == {syms["play"]: "flow"}
 
 
 def test_no_flow_is_tried_past_a_memo_limit_within_the_quick_calls(monkeypatch):
@@ -105,7 +104,7 @@ def test_no_flow_is_tried_past_a_memo_limit_within_the_quick_calls(monkeypatch):
     monkeypatch.setattr(F, "flowed", None)
     ram, syms = _player()
     for memo_limit, how in ((0, "certificate"), (64, "certificate")):
-        got = F.certify([ram], syms["play"], memo_limit=memo_limit)
+        got = F.routed([ram], syms["play"], memo_limit=memo_limit)
         assert got.proven == {syms["play"]: how}
 
 
@@ -134,7 +133,7 @@ def test_a_unit_meeting_a_situation_the_calls_did_not_is_no_flow(monkeypatch):
     assert F.flowed(ram, play, learn=64).route == "kept"
     assert F.flowed(ram, play, learn=8) is None
     monkeypatch.setattr(F, "QUICK", 8)
-    assert F.certify([ram], play, memo_limit=2 * WHOLE).proven == {play: "closure"}
+    assert F.routed([ram], play, memo_limit=2 * WHOLE).proven == {play: "closure"}
 
 
 def test_a_flow_whose_slots_do_not_join_gives_no_values(monkeypatch):
@@ -187,9 +186,9 @@ e !byte 0
 def test_a_byte_is_dead_where_every_path_to_its_loads_stores_it_alone_first():
     ram, syms = H.image(ARMS)
     ram[syms["sel"]] = 1
-    taken = F.certify([bytes(ram)], 0x1000, memo_limit=0)
+    taken = F.routed([bytes(ram)], 0x1000, memo_limit=0)
     ram[syms["sel"]] = 0
-    other = F.certify([bytes(ram)], 0x1000, memo_limit=0)
+    other = F.routed([bytes(ram)], 0x1000, memo_limit=0)
     accesses = {
         k: taken.accesses.get(k, frozenset()) | other.accesses.get(k, frozenset())
         for k in {*taken.accesses, *other.accesses}
@@ -256,7 +255,7 @@ def test_a_flow_takes_the_far_route_within_the_calls_given():
 def test_a_state_its_certificate_refuses_is_proven_by_its_far_flow(monkeypatch, values):
     ram, syms = _player()
     play = syms["play"]
-    want = F.certify([ram], play, values=values, memo_limit=0)
+    want = F.routed([ram], play, values=values, memo_limit=0)
     monkeypatch.setattr(F, "QUICK", 4)
 
     def refuse(*_a, **_k):
@@ -264,8 +263,8 @@ def test_a_state_its_certificate_refuses_is_proven_by_its_far_flow(monkeypatch, 
 
     monkeypatch.setattr(F, "certificate", refuse)
     with pytest.raises(F.Unproven):
-        F.certify([ram], play, values=values, memo_limit=4)
-    got = F.certify([ram], play, values=values, memo_limit=1024)
+        F.routed([ram], play, values=values, memo_limit=4)
+    got = F.routed([ram], play, values=values, memo_limit=1024)
     rec = got.certificates[0]
     assert got.proven == {play: "flow"} and (rec["how"], rec["route"]) == ("flow", "fed-far")
     for name in SAME:
@@ -282,13 +281,13 @@ def test_a_state_depending_on_input_is_not_tried_by_its_far_flow(monkeypatch):
 
     monkeypatch.setattr(F, "certificate", refuse)
     with pytest.raises(F.Dependent):
-        F.certify([ram], syms["play"], memo_limit=1024)
+        F.routed([ram], syms["play"], memo_limit=1024)
 
 
 def test_the_far_flow_is_tried_before_the_certificate_searches_segments(monkeypatch):
     ram, syms = _player()
     play = syms["play"]
-    want = F.certify([ram], play, memo_limit=0)
+    want = F.routed([ram], play, memo_limit=0)
     monkeypatch.setattr(F, "QUICK", 4)
     asked, whole = [], F.certificate
 
@@ -299,15 +298,15 @@ def test_the_far_flow_is_tried_before_the_certificate_searches_segments(monkeypa
         return whole(*a, **k)
 
     monkeypatch.setattr(F, "certificate", needs_segments)
-    got = F.certify([ram], play, memo_limit=1024)
+    got = F.routed([ram], play, memo_limit=1024)
     assert got.proven == {play: "flow"} and asked == [False]
     monkeypatch.setattr(F, "flowed", lambda *a, **k: None)
     asked.clear()
-    got = F.certify([ram], play, memo_limit=1024)
+    got = F.routed([ram], play, memo_limit=1024)
     assert got.proven == {play: "certificate"} and asked == [False, True]
     assert (got.accesses, got.edges) == (want.accesses, want.edges)
     asked.clear()
-    F.certify([ram], play, memo_limit=4)
+    F.routed([ram], play, memo_limit=4)
     assert asked == [True]
 
 

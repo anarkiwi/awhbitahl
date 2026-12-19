@@ -152,14 +152,14 @@ def _patched(src=PATCHER):
     """(state, play, certificate, facts, symbols) of the start song of `src`."""
     (image,), play, syms = _states(src)
     cert, _ = F.certificate(image, play, VOLATILE)
-    return image, play, cert, F.certify([image], play, VOLATILE), syms
+    return image, play, cert, F.routed([image], play, VOLATILE), syms
 
 
 def test_certify_gives_each_state_its_accesses():
     """Play's facts from a state: the table's four reads through one site, the stores, song
     data the table alone; no values asked, none set."""
     (state,), play, syms = _states(PLAYER)
-    facts = F.certify([state], play, VOLATILE, memo_limit=0)
+    facts = F.routed([state], play, VOLATILE, memo_limit=0)
     tab = syms["tab"]
     assert play in facts.executed and facts.proven == {play: "certificate"}
     assert facts.accesses[(play + 3, False)] == set(range(tab, tab + 4))
@@ -176,7 +176,7 @@ def test_dependent_input_is_unproven():
     """A raster read steering a RAM store is refused, naming the input."""
     (state,), play, _ = _states(STEERED)
     with pytest.raises(F.Dependent, match="depends on input") as got:
-        F.certify([state], play, VOLATILE, inputs=VOLATILE)
+        F.routed([state], play, VOLATILE, inputs=VOLATILE)
     assert got.value.sites and isinstance(got.value, F.Unproven)
 
 
@@ -226,7 +226,7 @@ def test_certify_records_cell_values():
     """With values, each state's record carries its cells' values and how they are proven,
     `cell_sets` joins them and ``cells`` holds them as tuples; without, there are none."""
     image, play, _, facts, syms = _patched()
-    got = F.certify([image], play, VOLATILE, values=True)
+    got = F.routed([image], play, VOLATILE, values=True)
     (rec,) = got.certificates
     assert rec["cells_by"] == "closure" and not rec["cells_open"]
     sets = F.cell_sets(got)
@@ -240,7 +240,7 @@ def test_certify_records_cell_values():
 def test_open_cells_set_no_cells():
     """A state leaving a cell open sets no cell values, its record naming the cell."""
     image, play, _, _, syms = _patched()
-    got = F.certify([image], play, VOLATILE, values=True, limit=8, memo_limit=0)
+    got = F.routed([image], play, VOLATILE, values=True, limit=8, memo_limit=0)
     assert got.cells is None and got.certificates[0]["cells_open"] == [f"{syms['imm']:04x}"]
     assert got.scratch is not None and got.slots is not None
 
@@ -251,7 +251,7 @@ def test_scratch_dead_at_entry():
     image, play, cert, facts, syms = _patched(SCRATCH)
     dead, live = F.scratch(image, play, cert, facts, VOLATILE)
     assert dead == [syms["tmp"]] and set(live) == {syms["pos"], syms["half"]}
-    got = F.certify([image], play, VOLATILE, values=True)
+    got = F.routed([image], play, VOLATILE, values=True)
     assert F.scratch_set(got) == got.scratch == frozenset({syms["tmp"]})
     other = {"scratch": [f"{syms['half']:04x}"], "live": []}
     joined = dataclasses.replace(got, certificates=(*got.certificates, other))
@@ -265,7 +265,7 @@ def test_slots_split_each_instructions_accesses():
     bases a byte apart, a pointer's bytes apart from the read through it, its bases per song,
     a read-modify-write's load and store; proven by the certificate."""
     states, play, syms = _states(RECORDS, (0, 1))
-    facts = F.certify(states, play, VOLATILE, values=True, memo_limit=0)
+    facts = F.routed(states, play, VOLATILE, values=True, memo_limit=0)
     rec, tab, at = syms["rec"], syms["tab"], play + 3
     assert all(r["slots_by"] == "certificate" and not r["slots_open"] for r in facts.certificates)
     slots, bases, at_per, per = F.slot_sets(facts)
@@ -342,7 +342,7 @@ def test_slot_order_is_stable_across_runs_and_states():
     states, play, _ = _states(RECORDS, (0, 1))
 
     def places():
-        facts = F.certify(states, play, VOLATILE, values=True)
+        facts = F.routed(states, play, VOLATILE, values=True)
         out = []
         for d in facts.state_slots:
             got = {}
@@ -360,7 +360,7 @@ def test_states_in_order_with_repeats():
     """Each state's own accesses, its pointer's bytes and the bytes through it, follow `states`'
     order, a repeated state certified once."""
     states, play, syms = _states(RECORDS, (1, 0, 1))
-    facts = F.certify(states, play, VOLATILE)
+    facts = F.routed(states, play, VOLATILE)
     ind = play + 24
     tab, ptr = syms["tab"], {0xFB, 0xFC}
     assert [s[(ind, False)] for s in facts.states] == [
@@ -651,14 +651,19 @@ def test_the_whole_state_repeat_proves_what_the_certificate_does(name):
     else:
         ram, syms = H.image(src)
         states, play = [bytes(ram)], syms["play"]
-    shut = F.certify(states, play, VOLATILE, values=True)
-    cert = F.certify(states, play, VOLATILE, values=True, memo_limit=0)
+    shut = F.routed(states, play, VOLATILE, values=True)
+    cert = F.routed(states, play, VOLATILE, values=True, memo_limit=0)
     assert all(getattr(shut, n) == getattr(cert, n) for n in SAME)
     assert shut.proven == {play: "closure"} and cert.proven == {play: "certificate"}
     for rec, other in zip(shut.certificates, cert.certificates):
         assert rec["how"] == "closure" and rec["ok"] and rec["reads"] == []
         assert rec["calls"] >= 1 and "feed" not in rec and other["how"] == "certificate"
         assert rec["cells_by"] == rec["slots_by"] == "closure"
+        assert (rec["exact"]["by"], rec["exact"]["checked"]["prefix_calls"]) == (
+            "determinism",
+            rec["calls"],
+        )
+        assert other["exact"]["by"] == "prefix replay" and other["exact"]["claim"] == "exact"
     closed = F.closure(states[0], play, VOLATILE)
     assert closed.accesses == shut.states[0] and set(closed.edges) <= shut.edges
 
@@ -676,7 +681,7 @@ def test_states_that_do_not_repeat_take_the_certificate_route(monkeypatch):
 
     monkeypatch.setattr(F, "closure", first_only)
     monkeypatch.setattr(F, "flowed", lambda *a, **k: None)
-    got = F.certify(states, play, VOLATILE, values=True)
+    got = F.routed(states, play, VOLATILE, values=True)
     assert got.proven == {play: "certificate+closure"}
     assert [r["how"] for r in got.certificates] == ["closure", "certificate"]
 
@@ -688,8 +693,8 @@ def test_parallel_states_equal_the_states_one_after_another():
     mixed = [states[1], states[0], states[1], states[2]]
     for memo_limit in (F.MEMO_LIMIT, 0):
         kw = {"values": True, "memo_limit": memo_limit}
-        one = F.certify(mixed, play, VOLATILE, workers=1, **kw)
-        many = F.certify(mixed, play, VOLATILE, workers=4, **kw)
+        one = F.routed(mixed, play, VOLATILE, workers=1, **kw)
+        many = F.routed(mixed, play, VOLATILE, workers=4, **kw)
         assert one == many and len(set(one.certificates[0]["slots"])) > 1
         assert one.states[0] == one.states[2] != one.states[1]
 

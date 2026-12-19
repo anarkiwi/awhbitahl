@@ -121,23 +121,6 @@ def test_the_orbit_ends_at_the_call(src, states, end):
         assert got[:2] == want[:2], grain
 
 
-@pytest.mark.parametrize("src,states,end", STAYS, ids=NAMES)
-def test_flow_reports_the_call_by_every_route(src, states, end):
-    ram = _ram(src)
-    for quick in (0, 4, 1 << 18):
-        got = memo.flow(machine(ram), PLAY, 0, MAX_CYCLES, 1000, quick=quick, learn=16)
-        assert got[:2] == (end, states), (quick, got[4]["route"])
-
-
-def test_flow_past_the_learned_calls_does_not_close(monkeypatch):
-    monkeypatch.setattr(memo, "FIRST", 16)
-    ram = _ram(LATE)
-    got = memo.flow(machine(ram), PLAY, 0, MAX_CYCLES, 100, quick=0, learn=16)
-    assert got[0] == "open" and got[4]["route"] == "fallback"
-    got = memo.flow(machine(ram), PLAY, 0, MAX_CYCLES, 1000, quick=0, learn=16)
-    assert got[:2] == ("cycles", 256) and got[4]["route"] == "fallback"
-
-
 @pytest.mark.parametrize("engine", ["native", "python"])
 def test_a_followed_unit_that_stays_is_refused(engine, monkeypatch):
     follow = kept.kept_orbit
@@ -154,7 +137,7 @@ def _refused(src, **more):
     assert F.closure(ram, PLAY + 1, max_cycles=MAX_CYCLES, **more) is None
     for memo_limit in (F.MEMO_LIMIT, 0):
         with pytest.raises(F.Unproven, match="not its RTS"):
-            F.certify([ram], PLAY + 1, max_cycles=MAX_CYCLES, memo_limit=memo_limit, **more)
+            F.routed([ram], PLAY + 1, max_cycles=MAX_CYCLES, memo_limit=memo_limit, **more)
     return True
 
 
@@ -170,16 +153,16 @@ def test_certify_refuses_a_state_that_stays_beside_one_that_returns():
         m = machine(ram)
         m.run_to_rts(syms["init"], song, MAX_CYCLES)
         states.append(bytes(m.memory))
-    facts = F.certify(states[:1], syms["play"], max_cycles=MAX_CYCLES)
+    facts = F.routed(states[:1], syms["play"], max_cycles=MAX_CYCLES)
     assert facts.proven == {syms["play"]: "closure"}
     with pytest.raises(F.Unproven, match="not its RTS"):
-        F.certify(states, syms["play"], max_cycles=MAX_CYCLES)
+        F.routed(states, syms["play"], max_cycles=MAX_CYCLES)
 
 
 def test_memo_limit_zero_takes_the_certificate():
     ram = _player("    inc n\n    rts\nn !byte 0\n")
-    assert F.certify([ram], PLAY + 1, memo_limit=0).proven == {PLAY + 1: "certificate"}
-    assert F.certify([ram], PLAY + 1).proven == {PLAY + 1: "closure"}
+    assert F.routed([ram], PLAY + 1, memo_limit=0).proven == {PLAY + 1: "certificate"}
+    assert F.routed([ram], PLAY + 1).proven == {PLAY + 1: "closure"}
 
 
 def test_the_certificate_closure_reports_the_call():
@@ -199,8 +182,6 @@ def test_the_machine_paths_end_at_the_call(src, states, end):
     ref = R.reference_orbit(ram, PLAY, 0, MAX_CYCLES, 1000, mach, IO)
     assert ref == (want[0], want[1], list(want[2]), list(want[3]))
     got = memo.orbit(machine(ram), PLAY, 0, MAX_CYCLES, 1000, volatile=IO, machine=mach)
-    assert got[:2] == want[:2]
-    got = memo.flow(machine(ram), PLAY, 0, MAX_CYCLES, 1000, quick=4, machine=mach, volatile=IO)
     assert got[:2] == want[:2]
     assert _refused(src, machine=mach)
 

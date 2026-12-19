@@ -49,10 +49,10 @@ end:
 VALUED_JUMP = VALUED.replace("keep:   STX cur\n", "keep:   STX cur\n        JSR jmp\n")
 
 
-def valued_facts(src=VALUED_JUMP):
-    """``(facts, labels)`` of ``src`` at $1000, play certified from the image."""
+def valued_facts(src=VALUED_JUMP, certify=runfacts.certify):
+    """``(facts, labels)`` of ``src`` at $1000, play certified from the image by ``certify``."""
     img, labels = W.assemble(src, 0x1000)
-    return runfacts.certify([bytes(img)], labels["play"], [W.IO]), labels
+    return certify([bytes(img)], labels["play"], [W.IO]), labels
 
 
 def test_certified_slots_and_bases_place_each_access():
@@ -85,9 +85,9 @@ def test_certified_values_bound_the_feeds_cells_and_the_patched_code():
 
 
 def test_a_byte_steering_nothing_is_no_cell():
-    """The scratch byte's value steers no address nor transfer: the certificate does not bound
-    its values, so it is no cell; never jumped through, the patched operand is no fetch."""
-    facts, labels = valued_facts(VALUED)
+    """By the routes: the scratch byte's value steers no address nor transfer, so it is no cell;
+    never jumped through, the patched operand is no fetch."""
+    facts, labels = valued_facts(VALUED, runfacts.routed)
     assert labels["tmp"] not in facts.cells and labels["flag"] in facts.cells
     assert not facts.fetches
     assert facts.certificates[0]["cells_open"] >= 1
@@ -107,7 +107,7 @@ cnt:    .byte 0
 def test_a_cell_that_may_hold_every_value_is_open():
     """A counter indexing a read takes all 256 values: it bounds nothing, so it is open, not
     a cell of 256 values."""
-    facts, labels = valued_facts(EVERY)
+    facts, labels = valued_facts(EVERY, runfacts.routed)
     assert labels["cnt"] not in facts.cells
     assert facts.slots[(labels["play"] + 3, False, 0)] == frozenset(
         range(labels["play"], labels["play"] + 256)

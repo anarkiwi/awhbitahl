@@ -19,55 +19,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import cover_compare  # noqa: E402  pylint: disable=wrong-import-position
 import cover_segments  # noqa: E402  pylint: disable=wrong-import-position
 import cover_verify  # noqa: E402  pylint: disable=wrong-import-position
+from fixtures import HEAD, IDLE, LEANS, ONCE, PEER, READS_BACK, READS_IO
+from fixtures import SEGMENT_SCRATCH as SCRATCH
+from fixtures import STALE, TAIL, VOICES, WAVERS
 
 PLAY = T.PLAY
 X, SP, D = REG + 1, REG + 3, REG + 11
-
-HEAD = """
-    ldx #1
-loop inc pos,x
-    lda pos,x
-    cmp len,x
-    bne +
-    lda #0
-    sta pos,x
-+   tay
-    lda tab,y
-    sta $b400,x
-"""
-TAIL = """
-    dex
-    bpl loop
-out rts
-pos !byte 0, 0
-len !byte {a}, {b}
-peer !byte 1, 0
-skew !byte 0, 0
-tab !fill 128, 0
-"""
-#: Two voices, each stepping its own position through its own length.
-VOICES = HEAD + TAIL
-#: As :data:`VOICES`, each voice also putting out a table byte at the other's position.
-PEER = HEAD + """
-    ldy peer,x
-    lda pos,y
-    cmp #200
-    beq out
-    tay
-    lda tab,y
-    sta $b402,x
-""" + TAIL
-#: As :data:`VOICES`, each voice's own ``skew`` turning over where the other's position is odd.
-LEANS = HEAD + """
-    ldy peer,x
-    lda pos,y
-    and #1
-    beq +
-    lda skew,x
-    eor #1
-    sta skew,x
-+
-""" + TAIL
 
 
 def image(src, a=7, b=11):
@@ -225,23 +182,6 @@ def test_a_state_that_does_not_go_on_as_its_first_repeat_has_it_is_refused(monke
     assert e.value.failed == "autonomy" and e.value.call is not None
 
 
-SCRATCH = """
-    ldx #1
-loop lda tmp
-    sta $b401,x
-    inc pos,x
-    lda pos,x
-    and #3
-    sta pos,x
-    {leave}
-    dex
-    bpl loop
-    rts
-pos !byte 0, 0
-tmp !byte {tmp}
-"""
-
-
 @pytest.mark.parametrize(
     "leave, tmp, held",
     [
@@ -270,32 +210,6 @@ def test_a_shared_scratch_cell_is_held_only_where_it_is_proved_one_value(leave, 
     assert (cell in later.parts.held[1]) == (leave != "sta tmp"), "5 once it has been stored"
 
 
-STALE = """
-    inc p1
-    lda p1
-    and #1
-    beq +
-    lda #{first}
-    sta tmp
-+   nop
-v2  lda p1
-    and #1
-    beq +
-    lda #5
-    sta tmp
-+   nop
-v3  lda p1
-    and #1
-    {skip} +
-    lda tmp
-    sta $b401
-+   {leave}
-    rts
-p1  !byte 0
-tmp !byte {tmp}
-"""
-
-
 def test_a_cell_read_as_one_value_only_as_the_calls_fell_out_is_not_held():
     """The last part reads 5 in every call seen, but only as the parts before it kept step."""
     always = {"first": 9, "skip": "bne", "leave": "lda #5\n sta tmp", "tmp": 5}
@@ -312,10 +226,6 @@ def test_a_cell_read_as_one_value_only_as_the_calls_fell_out_is_not_held():
     ram, s = T.image(STALE.format(tmp=5, **at_times))
     found = S.examine(ram, PLAY, 16, (s["v2"], s["v3"]))
     assert found.parts.held[2][s["tmp"]] == 5 and s["tmp"] not in found.parts.shared[2]
-
-
-READS_IO = HEAD + "    lda $b41b\n    sta $b402,x\n" + TAIL
-READS_BACK = HEAD + "    lda $b400,x\n    sta $b402,x\n" + TAIL
 
 
 def test_a_segment_reading_a_volatile_address_before_writing_it_is_refused():
@@ -341,20 +251,6 @@ def test_a_segment_reading_a_volatile_address_before_writing_it_is_refused():
     assert V.verify(ram, cert) == V.Verdict(True, calls=11, assumed=(0xB400, 0xB401))
 
 
-WAVERS = """
-    ldx n
-loop inc pos,x
-    dex
-    bpl loop
-    lda n
-    eor #1
-    sta n
-    rts
-n   !byte 0
-pos !byte 0, 0
-"""
-
-
 def test_calls_not_cut_alike_are_refused():
     ram, s = T.image(WAVERS)
     with pytest.raises(S.Refused) as e:
@@ -372,14 +268,6 @@ def test_calls_not_cut_alike_are_refused():
     whole = S.cut(ram, PLAY, 8, ())
     assert s["loop"] not in whole.arrivals and whole.arrivals[PLAY] == 1
     assert S.candidates(whole, ram) == []
-
-
-ONCE = """
-    lda once
-    bne +
-    inc once
-    rts
-+""" + HEAD + TAIL + "once !byte 0\n"
 
 
 def test_calls_before_the_segments_settle_are_left_whole():
@@ -460,30 +348,6 @@ def test_a_certificate_by_segments_under_a_remap_is_verified_under_it():
     assert V.verify(ram, cert).failed == "input"
 
 
-IDLE = """
-    inc $02
-    lda $02
-    sta $b400
-    inc lo
-    bne +
-    inc hi
-+   ldx hi
-    lda $0400,x
-    ldy mod
-    lda tab,y
-    iny
-    cpy #3
-    bne +
-    ldy #0
-+   sty mod
-    rts
-lo  !byte 0
-hi  !byte 0
-mod !byte 0
-tab !byte 1, 2, 3
-"""
-
-
 def test_no_cover_point_is_reported_right_where_the_first_persistent_cell_feeds_nothing():
     ram, s = T.image(IDLE)
     got = V.certify(ram, PLAY, 2000, learn=600)
@@ -540,3 +404,31 @@ def test_a_composition_is_checked_against_its_calls_run_whole(monkeypatch):
     stuck[PLAY] = 0x02
     jammed = dataclasses.replace(got, state=V.state_digest(bytes(stuck)))
     assert V.verify(bytes(stuck), jammed).failed == "replay"
+
+
+def test_cuts_whose_segments_read_each_other_s_needed_bits_are_held_to_a_fork_budget(
+    monkeypatch,
+):
+    ram, s = image(PEER)
+    pos = s["pos"]
+    needed = {pos: 0xFF, pos + 1: 0xFF}
+    cuts, free, _values, found = S.propose(ram, PLAY, 60, needed=needed)
+    assert cuts == (s["loop"],) and free and found.closed, "the forks are within the budget"
+    monkeypatch.setattr(S, "LINKED_FORKS", 1)
+    with pytest.raises(S.Refused, match="needed bits") as e:
+        S.propose(ram, PLAY, 60, needed=needed)
+    assert e.value.failed == "links"
+    ram, _ = image(VOICES)
+    cuts, free, _values, found = S.propose(ram, PLAY, 60, needed={pos: 0xFF, pos + 1: 0xFF})
+    assert cuts and not free and found.closed, "no segment reads another's state"
+
+
+def test_linked_names_the_first_needed_read_of_another_segment_s_store():
+    ram, s = image(PEER)
+    pos = s["pos"]
+    trace = S.cut(ram, PLAY, 22, (s["loop"],), lead=11)
+    parts = S.classify(trace, frozenset())
+    assert S.linked(trace, parts, {}) is None
+    assert S.linked(trace, parts, {pos: 0}) is None
+    why = S.linked(trace, parts, {pos: 0x01, pos + 1: 0x80})
+    assert "on needed bits 0b" in why and (C.location(pos) in why or C.location(pos + 1) in why)

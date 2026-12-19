@@ -7,13 +7,13 @@ data or header sizes, so the proof of a synthetic path is the one call that take
 facts already cover the rest of every orbit.
 
 ```python
-from awhbitahl import runfacts, synth
+from awhbitahl import planned, synth
 
-facts = runfacts.certify([s.memory for s in states], play, volatile)
+facts = planned.certify([s.memory for s in states], play, volatile)
 got = synth.synth(states, play, volatile, facts, **cells.synth_bounds(layout))
 got.facts                      # facts.Facts: what the accepted calls give
 got.sides                      # Side(branch, target, outcome, why, tried, time) per frontier side
-got.runs                       # Run(side, source, call, regs, changed, state) per accepted run
+got.runs                       # Run(side, source, call, regs, changed, state, facts, round, kinds)
 got.time                       # seconds per phase (synth.PHASES)
 got.provenance("executed", pc) # "song", "synthetic" or None
 synth.report(got)              # JSON-ready counts, phases and sides
@@ -35,7 +35,13 @@ itself stores and reads.
 | stored | bytes play stores, outside the stack page and the volatile ranges, patched operand bytes among them; and the other bytes of an object play stores into that are not song data | `cloudchaymber.frontier.stored_bits`; an object's other bytes the union of its stored bytes' values too |
 | init-only | bytes init writes, or the states disagree on, that play never stores and does not execute | the values the states hold |
 | song data | bytes play reads, never stores, never executes and init leaves alone | any |
-| fixed | everything else: code, and init-only bytes every state holds alike | none |
+| fixed | everything else: code, init-only bytes every state holds alike, and bytes only a synthetic run's store names | none |
+
+A byte play's own code stores is play state, not song data, even where only a synthetic run
+reaches that store: no certified call stores it, so it holds the states' value. `synth` finds
+these bytes as a fixed point. It synthesizes, takes every song-data byte a store of an
+accepted run names, takes it out of song data (`domain(..., played=)`), and synthesizes again
+until no new byte is found. The set only grows, so this ends.
 
 The unreachability proof and `stored_bits` take as `fixed` only the init-only bytes every state
 holds alike: `fixed` claims a byte invariant. An init-only byte the states disagree on is
@@ -59,6 +65,13 @@ each class's entry held by the census and restored, never replayed to). One nati
   value root is the same location (a load root's last address read), last stored in the call
   by the same instruction, or not stored and holding the same bits of `need`'s mask.
 - A state accepted in an earlier round is a source of one situation: its one call.
+- A start state whose record is `closed` (a unit closed over its links' values,
+  [planned](planned.md#proof-of-a-closed-unit)) is not replayed: its calls may be far more
+  than were observed. Its situations come from the one observation instead: per class of
+  segment run the observation and its closures met (`Observation.classes()`), the start state
+  with the bytes that run read before writing (its feed, off the stack page) laid on, entered
+  with that run's registers where it starts a call and the start state's otherwise; one per
+  distinct entry, each run as a whole call.
 
 ## Candidates
 
@@ -71,7 +84,8 @@ In each situation, the needed bits come from two sources:
 - The data and address taint of the branch's way at call entry (`native.Learner`, with no
   control dependences, by bits), over the variable bytes and the registers.
 
-Candidates are tried in this order, fewest bits first:
+Candidates are tried in this order, fewest bits first, after the changes carried from a closed
+side the side's chain is a copy of (*Copies*):
 
 1. The first value root with the bits of each cube of its cover set. With several roots (a
    relation), the cover is the one the others' values give, the others as they are.
@@ -101,17 +115,46 @@ The candidate's call is run once and checked in this order:
 1. It takes the side.
 2. It returns within `facts.MAX_CYCLES`.
 3. It loads no volatile address.
-4. It loads only where the song set does, or a byte of an object play stores into. An indexed
-   or indirect load is checked against the song set's loads that share its mode and base
-   operand, a dispatch table's load against its entries too, and a table's load against the
-   song data of its table's extent too. Any other load at an instruction
-   the songs execute is checked against that instruction's song loads. A load at new code is
-   checked against the song set's whole footprint.
-5. It stores only to bytes of an object play stores into, the stack page or the volatile
-   ranges.
+4. It loads only where the song set does, a byte of an object play stores into, a byte it
+   stored itself earlier in the call, or, by a load whose operand names it (`zp` or `abs`),
+   a constant byte the candidate leaves alone: one play never stores, outside the stack
+   page and the volatile ranges and the objects play stores into, that every state holds
+   alike (`Domain.constant`; code and fixed init-only bytes among them). An indexed or
+   indirect load computes its address, so a constant byte is not free to it: a pointer or
+   index no song takes could otherwise read anywhere the image is unchanged. Any other load
+   is checked against the song set's: an indexed or
+   indirect load against the song set's loads that share its mode and base operand, a
+   dispatch table's load against its entries too, and a table's load against the song data
+   of its table's extent too; any other load at an instruction the songs execute against
+   that instruction's song loads, and a load at new code against the song set's whole
+   footprint.
+5. It stores only to bytes of an object play stores into, the stack page, the volatile
+   ranges, or the byte a direct (`zp` or `abs`) store names by its operand, where play never
+   patches that instruction's bytes: play's own store of a byte its code names. Bytes play
+   stores are variable state; a store through an index or a pointer that no song makes
+   stays refused.
 
-Only then is the call certified (`runfacts.certify_call`): run again from the stored state and
+Only then is the call certified (`synth.certify_call`): run again from the stored state and
 seen alike, event for event. A refused candidate is never certified.
+
+## Copies
+
+Copies of one routine (per-voice code, unrolled loops) repeat a chain of instructions at
+other addresses. Where a run closes a side, the closure is carried to the sides whose branch
+ends a copy of its chain (`synthcopies.copy_of`): the longest run of the chain's last
+instructions, the branch among them, whose opcodes and branch offsets the instructions the
+same distance on repeat, the two sides' targets the same distance from their branches.
+Operands may differ: each operand address of the chain maps to the copy's.
+
+Before its own candidates, a side tries the changes of each closed side it is a copy of
+(each once), mapped to the copy (`synthcopies.mapped`): a byte an operand of the chain names
+to the copy's operand's (through an index, at the same index; through a pointer, the
+pointer's bytes), a byte of the chain's own instructions (a patched operand) to the copy's,
+a register or any other byte unchanged. Each change sets the same bits to the same values
+in each of the side's situations, distinct on its needed bits and the mapped locations, and
+only where its location may take that value (`Domain.holds`, or the values calls are entered
+with). The run is accepted and certified as any other: a carried closure is a certified run
+of the copy taking the side, never an asserted one.
 
 ## Objects and dispatch tables
 
@@ -141,9 +184,9 @@ and no synthetic fact changes them, the extents, song data or header sizes.
 
 | Outcome | Meaning | `why` |
 |---|---|---|
-| `closed` | a run took it, or an accepted call took it on the way | the source state, its call class and the changed `(loc, mask, value)` |
+| `closed` | a run took it, or an accepted call took it on the way | the source state, its call class and the changed `(loc, mask, value)`; a carried closure (*Copies*) names the side it was carried from |
 | `unreachable` | the code alone makes it so, whatever any variable byte holds: `cloudchaymber.frontier.unreachable` proves it with the fixed bytes fixed and the stored bytes held to their stored bits | the flag and its value |
-| `unread` | every candidate that took the side read a byte the song set does not read there | those addresses |
+| `unread` | every candidate that took the side read a byte the song set does not read there and that is not constant across it | those addresses |
 | `open` | otherwise | situations, distinct keys, candidates, and refusals by reason; or that no certified call executes the branch |
 
 A side is `unreachable` only where code makes it so: a flag a constant sets, a repeated test
@@ -164,7 +207,7 @@ only. The rounds end when one accepts nothing.
 
 ## The facts
 
-`runfacts.certify_call(state, pc, volatile, regs)` gives one call's `facts.Facts`: its accesses,
+`synth.certify_call(state, pc, volatile, regs)` gives one call's `facts.Facts`: its accesses,
 edges, slots and bases, the values its patched code held when fetched, the values the data
 bytes it stores hold, the bytes it stores before loading, and one record (`how` `call`, the
 state's digest, the registers). `Synthesized.facts` is their union:
@@ -182,20 +225,26 @@ An element is synthetic where these facts hold it and the song facts do not
 
 ## The join
 
-`synth.join(song, synthesized)` (a `Synthesized` or its `facts`) gives the facts a lifter
-takes its paths, copies and folding from. The song facts alone give table extents, song data,
-constants and sizes.
+`synth.join(song, synthesized)` (a `Synthesized`) gives the facts a lifter takes its paths
+and copies from. Synthesis shapes code only: every store-derived fact (which bytes are
+variable, their values, mirrors, code-as-data) is the certified song facts' alone.
 
-- `accesses`, `executed`, `edges`, `slots` and `bases` are joined.
+- `executed`, `edges` and loads in `accesses`, `slots` and `bases` are joined.
+- A synthetic store is joined only at addresses a certified store takes or that are volatile.
+  The rest, stores the certified runs never make, are left out and named by
+  `synth.unproven(song, synthesized)` (`{pc: addresses}`): a byte the song facts hold
+  constant stays constant.
 - `proven`, `certificates`, `states`, `state_slots`, `state_bases`, `assumed`, `entry` and
   `driver` are the song facts'. Play stays proven by the song set's proof, never relabelled
   `synthetic`.
 - `cells` are the song facts'. A synthetic value is added only for a byte the song facts
-  neither bound nor read.
-- `fetches` are as `cells`, except that a byte both bound holds the values of both: every
-  form a certified call fetched is code that runs.
+  neither bound nor read and that no unproven store takes.
+- `fetches` are as `cells`, except that a byte the song facts bind also holds the synthetic
+  fetches' values there that a certified call stores (its `cells`).
 - `scratch`: each side's bytes that stay scratch beside the other (`facts.kept_scratch`).
 - A song field that is None stays None.
+
+Synth's own frontier and proofs take every synthetic fact, unproven stores among them.
 
 `facts.union` is not the join: its `proven` would relabel play, and it drops a song bound
 wherever a synthetic call reads the byte unbounded.
@@ -207,3 +256,14 @@ wherever a synthetic call reads the byte unbounded.
 `frontier` (the domain, frontier, `stored_bits` and unreachability recomputed per round).
 `tools/synth_report.py` runs `synth` on saved song sets and prints each tune's frontier before
 and after, its outcome counts, its phases, and each side's reason and time.
+
+## Known open questions
+
+These synth answers are the same as on the routes before planned, and are kept for after
+0.8.0 (asked through gravity-inversion's synth check, every song of each tune):
+
+- ghouls, varied-unproven: $6382 (via runs 28 and 29) and $656F; five stores unproven.
+- incoherent, copy-asymmetry: the $0C49 sides are closed while their $0A65 copies are open
+  or unread.
+- emomyst, copy-asymmetry: $136D-$136F against $1B49-$1B54, and the $1951 sides against
+  $1A13-$1A15, which are unreachable.

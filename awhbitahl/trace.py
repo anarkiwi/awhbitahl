@@ -16,11 +16,13 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 import numpy as np
-from cloudchaymber.isa import OPCODES, is_memory, is_rmw
+from cloudchaymber.isa import OPCODES, is_memory
 from cloudchaymber.strided import Strided, fold
 from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
 from tqdm import tqdm
+
+from awhbitahl.layout import N_ACC, edge_key
 
 __all__ = ["EA", "Facts", "Session", "collect"]
 
@@ -36,7 +38,8 @@ class Facts:
     ``entry_port`` ``[dir, data]`` port register values each entry was called with; with
     ``collect(..., ea=True)`` the effective-address evidence ``ea`` (:meth:`EA.records`); from
     a free-running machine (:mod:`awhbitahl.freerun`) the opcodes ``fetches`` per start, data
-    ``accesses`` per ``(pc, store)`` and the interrupt ``entries`` ``{pc: kind}``."""
+    ``accesses`` per ``(pc, store)``, the interrupt ``entries`` ``{pc: kind}`` and the
+    ``entry_beams`` ``[line, line cycle]`` each handler was entered at."""
 
     starts: list = field(default_factory=list)
     edges: list = field(default_factory=list)
@@ -50,6 +53,7 @@ class Facts:
     fetches: dict = field(default_factory=dict)
     accesses: dict = field(default_factory=dict)
     entries: dict = field(default_factory=dict)
+    entry_beams: dict = field(default_factory=dict)
 
     def union(self, other):
         """The facts of both runs: every set field merged, ``page1`` ranges widened. ``ea`` is
@@ -64,6 +68,11 @@ class Facts:
             for k, vs in src.items():
                 ports[k].update(map(tuple, vs))
         out.entry_port = {k: sorted(map(list, v)) for k, v in ports.items()}
+        beams = defaultdict(set)
+        for src in (self.entry_beams, other.entry_beams):
+            for k, vs in src.items():
+                beams[k].update(map(tuple, vs))
+        out.entry_beams = {k: sorted(map(list, v)) for k, v in sorted(beams.items())}
         out.page1 = dict(self.page1)
         for pc, (lo, hi) in other.page1.items():
             old = out.page1.get(pc, (lo, hi))
@@ -93,6 +102,8 @@ class Facts:
             d["accesses"] = [[int(p), bool(st), sorted(v)] for (p, st), v in self.accesses.items()]
         if self.entries:
             d["entries"] = {int(a): k for a, k in self.entries.items()}
+        if self.entry_beams:
+            d["entry_beams"] = {int(a): sorted(map(list, v)) for a, v in self.entry_beams.items()}
         return d
 
     @classmethod
@@ -118,6 +129,10 @@ class Facts:
                 (int(p), bool(st)): sorted(int(x) for x in v) for p, st, v in d.get("accesses", [])
             },
             entries={int(a): k for a, k in d.get("entries", {}).items()},
+            entry_beams={
+                int(a): sorted([int(p), int(q)] for p, q in v)
+                for a, v in d.get("entry_beams", {}).items()
+            },
         )
 
     def dumps(self):
@@ -131,11 +146,10 @@ class Facts:
 #: Effective-address modes of :class:`EA`, by code.
 MODES = ("zp", "abs", "zpx", "zpy", "absx", "absy", "indx", "indy")
 _MODE = np.full(256, -1, np.int64)
-_K = np.ones(256, np.int64)
 for _op, (_, _md) in OPCODES.items():
     if _md in MODES and is_memory(_op):
         _MODE[_op] = MODES.index(_md)
-        _K[_op] = (2 if _md in ("indx", "indy") else 0) + (2 if is_rmw(_op) else 1)
+_K = np.where(_MODE >= 0, N_ACC, 1)
 
 
 class EA:
@@ -244,7 +258,7 @@ class Session:
             h -= np.repeat(np.array(sp0, np.int32), n)
             h[first] = 0
             p32 = pc.astype(np.uint32)
-            edges = (p32[:-1] << 16) | p32[1:]
+            edges = edge_key(p32[:-1], p32[1:])
             keep = np.ones(len(edges), bool)
             keep[first[1:] - 1] = False
             self.keys[(pc << 9) | (h + 0x100)] = True

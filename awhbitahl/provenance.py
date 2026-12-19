@@ -2,7 +2,8 @@
 
 Tags (:class:`Run`): ``None`` a constant of init's code, ``("L", key)`` a byte loaded at
 ``key``, ``("W", keys, 0, n)``/``("W", key, 1, n)`` the low/high byte of chain ``n`` on a
-word, ``"X"`` anything else; a key is ``(base, off)``, ``off`` past the word at ``base``.
+word, ``("E", source, xor)`` a loaded byte ``EOR`` a constant or another load, ``"X"``
+anything else; a key is ``(base, off)``, ``off`` past the word at ``base``.
 """
 
 from __future__ import annotations
@@ -15,14 +16,35 @@ from cloudchaymber.isa import (
     INDEX_REG,
 )
 from cloudchaymber.isa import MEM_MODES as _MEM
-from cloudchaymber.isa import OPCODES, PAGE_CROSS, is_rmw, is_store, length, pointer_bytes
+from cloudchaymber.isa import (
+    OPCODES,
+    PAGE_CROSS,
+    RMW_MNEMONICS,
+    is_rmw,
+    is_store,
+    length,
+    pointer_bytes,
+)
 from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
 from tqdm import tqdm
 
 from awhbitahl import trace
+from awhbitahl.layout import flat
 
-__all__ = ["gather", "Init", "native", "run", "Run", "starts", "State", "Starts", "states", "X"]
+__all__ = [
+    "gather",
+    "Init",
+    "native",
+    "run",
+    "Run",
+    "STAGE",
+    "starts",
+    "State",
+    "Starts",
+    "states",
+    "X",
+]
 
 #: The most cycles an init run takes before it is taken not to return.
 MAX_CYCLES = 10_000_000
@@ -72,7 +94,7 @@ class Starts:
         their free bytes and those where one of them differs from the first state."""
         if len(states) == 0:
             return self
-        extra = np.stack([np.frombuffer(bytes(s), np.uint8)[:0x10000] for s in states])
+        extra = np.stack([np.frombuffer(flat(s), np.uint8) for s in states])
         free = self.mask
         free[(extra != self.states[0]).any(axis=0)] = True
         free &= self.kept
@@ -94,8 +116,8 @@ def gather(image, states, volatile):  # pylint: disable=redefined-outer-name
     kept = ~masks.mask([(0x100, 0x200), *volatile])
     if any(len(bytes(s.memory)) < 0x10000 for s in states):
         raise ValueError("start states: each memory is 64 KiB")
-    mem = np.stack([np.frombuffer(bytes(s.memory), np.uint8)[:0x10000] for s in states])
-    base = np.frombuffer(bytes(image), np.uint8)[:0x10000]
+    mem = np.stack([np.frombuffer(flat(s.memory), np.uint8) for s in states])
+    base = np.frombuffer(flat(image), np.uint8)
     stored = np.zeros(0x10000, dtype=bool)
     for s, m in zip(states, mem):
         if s.stored is None:
@@ -116,7 +138,7 @@ def native(volatile, max_cycles=MAX_CYCLES):
     near = np.flatnonzero(vol | np.roll(vol, 0x100)).tolist()
 
     def machine(mem, pc, a):
-        s = trace.Session(bytes(mem)[:0x10000], max_cycles, True, None)
+        s = trace.Session(flat(mem), max_cycles, True, None)
         bus = _Bus(s.mem, s.mpu._core, vol)
         top = s.mpu.sp
         s.mem.observe_data_access(on_read=bus.access, on_write=bus.access, reads=near, stack=True)
@@ -126,7 +148,7 @@ def native(volatile, max_cycles=MAX_CYCLES):
             s.mem.observe_data_access(None, None)
         if s.mpu.pc != 2:
             raise RuntimeError(f"init at ${pc:04X} with A=${a:02X}: did not return")
-        mem[:0x10000] = bytes(s.mem)[:0x10000]
+        mem[:0x10000] = flat(s.mem)
         bus.written.update(_pushed(mem, top, s.fold()[0]))
         return bus.log, sorted(bus.written)
 
@@ -141,7 +163,7 @@ class _Bus:
 
     def __init__(self, memory, core, vol):
         self.memory, self.core, self.vol = memory, core, vol
-        self.held = bytearray(bytes(memory)[:0x10000])
+        self.held = bytearray(flat(memory))
         self.log, self.written = [], set()
 
     def _dummy(self, x):
@@ -255,8 +277,27 @@ _STORE = {"STA": "a", "STX": "x", "STY": "y", "SAX": "ax", "SHA": "ax", "SHX": "
 _CARRY_CONST = {"CLC", "SEC", "CMP", "CPX", "CPY", "PLP", "DCP", "SBX", "ANC", "RTI"}
 _REG_ALU = {"INX": "x", "DEX": "x", "INY": "y", "DEY": "y", "SBX": "x"}
 _ACC_ALU = {"AND", "ORA", "EOR", "ANE", "LXA", "ALR", "ARR", "ANC"}
-_RMW = {"ASL", "LSR", "ROL", "ROR", "INC", "DEC", "SLO", "RLA", "SRE", "RRA", "ISC", "DCP"}
+#: Where :meth:`Run.call` stops besides the return: before an instruction the run wrote.
+STAGE = "stage"
 _SHIFT = {"ASL", "LSR", "ROL", "ROR", "SLO", "RLA", "SRE", "RRA", "ALR", "ARR"}
+
+
+def _kind(tag):
+    return tag[0] if isinstance(tag, tuple) else tag
+
+
+def _eor(ta, tm, a0, a1):
+    """The tag of ``A`` after an ``EOR`` of ``A`` tagged ``ta`` (``a0`` before, ``a1``
+    after) with a byte tagged ``tm``: a load's source and its key, a constant or a load."""
+    if ta is None and tm is None:
+        return None
+    if ta is None and _kind(tm) == "L":
+        return ("E", tm, a0)
+    if _kind(ta) == "L" and tm is None:
+        return ("E", ta, a0 ^ a1)
+    if _kind(ta) == "L" and _kind(tm) == "L":
+        return ("E", ta, tm)
+    return X
 
 
 def _next(key):
@@ -291,6 +332,7 @@ class Run:  # pylint: disable=too-many-instance-attributes
         self.reg = dict.fromkeys("axyc")
         self.chain = 0
         self.writes = []
+        self.stopped, self.ran = None, set()
 
     def _key(self, tags, ea):
         """The key of the address ``ea`` reached from a base held in bytes tagged ``tags``."""
@@ -317,6 +359,8 @@ class Run:  # pylint: disable=too-many-instance-attributes
         tc = self.reg["c"]
         if self.mpu.p & NativeMPU.DECIMAL or X in (ta, tm, tc):
             return X, X
+        if "E" in (_kind(ta), _kind(tm)) or _kind(tc) not in (None, "C"):
+            return X, X
         ws = [t for t in (ta, tm) if t is not None and t[0] == "W"]
         ls = [t for t in (ta, tm) if t is not None and t[0] == "L"]
         if not ws and not ls:
@@ -342,6 +386,7 @@ class Run:  # pylint: disable=too-many-instance-attributes
 
     def _wrote(self, x, v):
         self.acc.append((x, True))
+        self.ran.discard(x)
         if self._vol(x):
             self.writes.append((x, v))
 
@@ -362,6 +407,7 @@ class Run:  # pylint: disable=too-many-instance-attributes
         imm = self.tags.get(ops[0]) if mode == "imm" else None
         mtag, tags = None, self._base(mode, ops) if mode in _MEM else []
         self.acc = []
+        a0 = mpu.a
         mpu.step()
         if mode in _MEM and self.acc:
             ea = self.acc[-1][0]
@@ -381,9 +427,11 @@ class Run:  # pylint: disable=too-many-instance-attributes
             reg["a"], reg["c"] = self._adc(reg["a"], mtag)
         elif name in _REG_ALU:
             reg[_REG_ALU[name]] = None if reg[_REG_ALU[name]] is None else X
+        elif name == "EOR":
+            reg["a"] = _eor(reg["a"], mtag, a0, mpu.a)
         elif name in _ACC_ALU or mode == "acc":
             reg["a"] = None if reg["a"] is None and mtag is None else X
-        elif name in _RMW and mode in _MEM:
+        elif name in RMW_MNEMONICS and mode in _MEM:
             self.tags[ea] = mtag = None if mtag is None else X
             if name in ("SLO", "RLA", "SRE", "RRA", "ISC"):
                 reg["a"] = None if reg["a"] is None and mtag is None else X
@@ -401,22 +449,52 @@ class Run:  # pylint: disable=too-many-instance-attributes
         elif name in _CARRY_CONST:
             reg["c"] = None
 
-    def call(self, pc, a=0, max_steps=10_000_000):
-        """``run_to_rts`` from ``pc`` with ``A = a``, returning to the dummy ``$0001``."""
+    def call(self, pc, a=0, max_steps=10_000_000, until=None):
+        """``run_to_rts`` from ``pc`` with ``A = a``, returning to the dummy ``$0001``; or,
+        with ``until`` a pc or :data:`STAGE`, stopping first before the next instruction at
+        that pc or whose opcode the run wrote since a stop took the run of written bytes it
+        lies in (:attr:`stopped` the pc stopped at)."""
         mpu = self.mpu
         self.mem[0x1FE] = self.mem[0x1FF] = 0
         mpu.sp, mpu.pc, mpu.a = 0xFD, pc, a
         self.tags[0x1FF] = self.tags[0x1FE] = None
+        return self.go(until, max_steps, f"init at ${pc:04X} did not return")
+
+    def _fresh(self, pc):
+        """Whether ``pc`` holds a byte the run wrote that no stop has taken yet; if so, the
+        run of written bytes around it is taken."""
+        if pc not in self.tags or pc in self.ran:
+            return False
+        lo = hi = pc
+        while lo > 0 and lo - 1 in self.tags:
+            lo -= 1
+        while hi + 1 in self.tags:
+            hi += 1
+        self.ran.update(range(lo, hi + 1))
+        return True
+
+    def go(self, until=None, max_steps=10_000_000, why=None):
+        """Step on from the registers as they are until the frame :meth:`call` made returns
+        or, by ``until`` as there, the run stops.
+
+        Raises:
+          RuntimeError: neither happened within ``max_steps`` instructions.
+        """
+        mpu = self.mpu
+        self.stopped = None
         self.mem.observe_data_access(
             on_read=lambda x: self.acc.append((x, False)),
             on_write=self._wrote,
             stack=True,
         )
         try:
-            for _ in range(max_steps):
+            for k in range(max_steps):
                 if mpu.sp > 0xFD:
+                    return self
+                if k and (mpu.pc == until or until == STAGE and self._fresh(mpu.pc)):
+                    self.stopped = mpu.pc
                     return self
                 self.step()
         finally:
             self.mem.observe_data_access(None, None)
-        raise RuntimeError(f"init at ${pc:04X} did not return")
+        raise RuntimeError(why or f"no stop within {max_steps} steps (PC ${mpu.pc:04X})")

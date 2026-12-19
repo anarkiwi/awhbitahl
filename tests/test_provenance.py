@@ -1,6 +1,7 @@
 """Init's runs per value of ``A``, the start states they leave and the provenance of the bytes
 init writes (:mod:`awhbitahl.provenance`)."""
 
+import crunch_progs as C
 import numpy as np
 import progs as W
 import provenance_progs as P
@@ -204,3 +205,50 @@ def test_mask_is_the_free_bytes():
     """``mask`` marks exactly the free bytes."""
     st = gather(image(), [State(0, image(a2000=1, a2002=1))], IO)
     assert np.flatnonzero(st.mask).tolist() == [0x2000, 0x2002]
+
+
+def test_eor_tags_name_the_source_and_its_key():
+    """A load ``EOR`` a constant is the load with the constant as its key, whichever side
+    each is on; a load ``EOR`` a load keeps both; two constants stay a constant; arithmetic on
+    an ``EOR`` and an addition with a carry not from a chain are opaque; a copy keeps it."""
+    _, lab, r = _run(P.EOR)
+    t, src = r.tags, ("L", (None, lab["src"]))
+    assert t[lab["o_lc"]] == ("E", src, 0x0F) and t[lab["o_cl"]] == ("E", src, 0xF0)
+    assert t[lab["o_ll"]] == ("E", src, ("L", (None, lab["key"])))
+    assert t[lab["o_cc"]] is None and t[lab["o_add"]] == "X" and t[lab["o_carry"]] == "X"
+    assert t[lab["o_copy"]] == t[lab["o_lc"]] and r.stopped is None
+    assert bytes(r.mem)[lab["o_lc"]] == 0x3C ^ 0x0F and bytes(r.mem)[lab["o_ll"]] == 0x3C ^ 0x81
+
+
+def test_stack_key_stops_at_the_decrypted_code():
+    """Stopping at the first instruction the run wrote, the decrypted bytes are each the
+    encrypted byte ``EOR`` the key the run pushed and read back off the stack."""
+    p = C.stack_key()
+    r = provenance.Run(p.image, []).call(p.entry, until=provenance.STAGE)
+    assert r.stopped == r.mpu.pc == p.at
+    enc = p.labels["enc"]
+    assert [r.tags[p.at + i] for i in range(16)] == [
+        ("E", ("L", (None, enc + i)), C.STACK_KEY) for i in range(16)
+    ]
+    assert bytes(r.mem)[p.at : p.at + 16] == p.plain
+
+
+def test_stops_follow_a_chain_back_to_its_packed_bytes():
+    """A decrunch then an in-place decrypt: each stop is the next stage, a pc stops as
+    asked, and the decrypted bytes name the packed bytes they came from and the key's."""
+    p = C.chain()
+    r = provenance.Run(p.image, []).call(p.entry, until=provenance.STAGE)
+    packed = p.labels["packed"]
+    assert r.stopped == 0xC000 and r.tags[0xC000] == ("L", (None, packed + 1))
+    key = r.tags[p.labels["dec"] + 4]
+    assert key[0] == "L" and r.vals[key[1]] == C.CHAIN_KEY
+    r.go(provenance.STAGE)
+    assert r.stopped == 0xC100 and bytes(r.mem)[0xC100:0xC200] == p.plain[0x100:]
+    src = r.tags[0xC100]
+    assert src[0] == "E" and src[2] == key and packed < src[1][1][1] < packed + 0x200
+    r.go(p.labels["spin"])
+    assert r.stopped == p.labels["spin"] and r.tags[0xC800][0] == "E"
+    with pytest.raises(RuntimeError, match="no stop"):
+        r.go(provenance.STAGE, max_steps=1000)
+    s = provenance.Run(p.image, []).call(p.entry, until=0xC100)
+    assert s.stopped == 0xC100 and s.tags[0xC100] == src

@@ -3,7 +3,7 @@
     python tools/graph_bench.py STATES.pkl [--calls N] [--repeat K]
 
 ``STATES.pkl`` pickles ``{"play", "states"}``; the first state's components are learned over
-``N`` calls as ``memo.flow`` learns them, then closures and the feed set are found both ways.
+``N`` calls as ``facts.flowed`` learns them, then closures and the feed set are found both ways.
 """
 
 import argparse

@@ -1,23 +1,30 @@
+# pylint: disable=too-many-lines
 """Synthetic run facts: the branch sides the song set leaves unrun, taken from certified calls'
 entries with only the bits each side needs changed, each accepted call certified.
 Every frontier side ends closed, unreachable, needing a byte no state reads, or open
 (docs/synth.md)."""
 
 import dataclasses
+import hashlib
 import time
 from contextlib import contextmanager
 from typing import NamedTuple
 
 import numpy as np
 from cloudchaymber import frontier as FR
-from cloudchaymber.isa import OPCODES
+from cloudchaymber import masks
+from cloudchaymber.isa import OPCODES, STATUS_BITS
 from jennings.memory import NativeMemory
 from tqdm import tqdm
 
 from awhbitahl import components as C
+from awhbitahl import facts as F
+from awhbitahl import planned as P
 from awhbitahl import runfacts as R
-from awhbitahl.facts import MAX_CYCLES, Facts, kept_scratch, merge
-from awhbitahl.native import REG, Learner, mpu_of
+from awhbitahl.facts import MAX_CYCLES, Facts, Unproven, footprint, kept_scratch, merge
+from awhbitahl.layout import NO_DATA, ROOT_REGS, TAINT_REGS, access_fields, bitsets, flat
+from awhbitahl.native import REG, Learner, Valued, mpu_of
+from awhbitahl.synthcopies import Closing, copy_of, mapped
 from awhbitahl.synthdomain import (
     Domain,
     accesses_of,
@@ -34,6 +41,7 @@ __all__ = [
     "Run",
     "Side",
     "Synthesized",
+    "certify_call",
     "join",
     "report",
     "synth",
@@ -47,25 +55,17 @@ ASSUMED = R.ASSUMED + (
     "each within the values its kind of byte may hold",
 )
 #: Per register location of the taint that a state may change, ``(register, bit of P)``.
-REGISTERS = {
-    REG + 1: ("x", None),
-    REG + 2: ("y", None),
-    REG + 8: ("p", 0),
-    REG + 9: ("p", 1),
-    REG + 10: ("p", 2),
-    REG + 11: ("p", 3),
-    REG + 13: ("p", 6),
-    REG + 14: ("p", 7),
-}
-_ROOT_REGS = {"X": REG + 1, "Y": REG + 2, "C": REG + 8, "Z": REG + 9, "I": REG + 10}
-_ROOT_REGS.update({"D": REG + 11, "V": REG + 13, "N": REG + 14})
+REGISTERS = TAINT_REGS
 TIERS = 3
-_NO_DATA = ("imm", "impl", "acc", "rel")
+#: The modes whose operand alone names the byte accessed, with their instructions' sizes.
+_DIRECT = {"zp": 2, "abs": 3}
+#: Per opcode, whether its operand names the address it accesses.
+_NAMED = np.array([OPCODES[o][1] in _DIRECT if o in OPCODES else False for o in range(256)])
 #: The phases :func:`synth` times.
 PHASES = ("need", "situations", "candidates", "runs", "certification", "frontier")
 _READS = "reads outside the song set"
 _MISSES = "does not take the side"
-_STORES = "stores outside the song set's objects"
+_STORES = "stores outside play's stores and objects"
 
 
 class Side(NamedTuple):
@@ -83,7 +83,10 @@ class Side(NamedTuple):
 class Run(NamedTuple):
     """An accepted run taking ``side`` from the entry of call class ``call`` of start state
     ``source`` (a song state's label or ``("synthetic", k)``), registers ``regs`` ``(x, y,
-    p)``, ``changed`` ``((loc, mask, value), ...)``; ``state`` the image certified from."""
+    p)``, ``changed`` ``((loc, mask, value), ...)``; ``state`` the image certified from;
+    ``facts`` the :class:`~awhbitahl.facts.Facts` of its certified call, ``round`` the round
+    of synth's rounds that accepted it, and ``kinds`` the domain's kind
+    (:meth:`~awhbitahl.synthdomain.Domain.kind`) of each ``changed`` location then."""
 
     side: tuple
     source: object
@@ -91,13 +94,16 @@ class Run(NamedTuple):
     regs: tuple
     changed: tuple
     state: bytes
+    facts: object = None
+    round: int = 0
+    kinds: tuple = ()
 
 
 class Synthesized(NamedTuple):
     """:func:`synth`'s result: ``facts`` what the accepted states' certified calls give,
     ``sides`` a :class:`Side` per frontier side, ``runs`` the accepted :class:`Run`,
-    ``rounds`` the frontiers tried, ``song`` the song set's facts and ``time`` the seconds
-    spent per phase (:data:`PHASES`)."""
+    ``rounds`` the frontiers tried, ``song`` the song set's facts, ``time`` the seconds
+    spent per phase (:data:`PHASES`) and ``volatile`` the ranges synth took as volatile."""
 
     facts: Facts
     sides: tuple
@@ -105,6 +111,7 @@ class Synthesized(NamedTuple):
     rounds: int
     song: Facts
     time: dict
+    volatile: tuple = ()
 
     def provenance(self, kind, element):
         """``"song"`` where the song facts hold ``element`` of ``kind``, ``"synthetic"``
@@ -148,6 +155,100 @@ def _taint(mem, regs, pc, variable):
     return out
 
 
+def certify_call(state, pc, volatile, regs=(0, 0, 0)):  # pylint: disable=too-many-locals
+    """The :class:`~awhbitahl.facts.Facts` of one call of entry ``pc`` with ``A = 0`` from
+    ``state`` and ``regs`` ``(x, y, p)``, its certificate the call run again and seen alike;
+    :class:`~awhbitahl.facts.Unproven` where it does not return, loads a volatile byte or differs.
+    """
+    image = flat(state)
+    pcs, log, returned = _run(image, regs, pc)
+    if not returned:
+        raise Unproven(f"entry ${pc:04X} does not return within {MAX_CYCLES} cycles")
+    again, twice, _ = _run(image, regs, pc)
+    if not (np.array_equal(pcs, again) and np.array_equal(log, twice)):
+        raise Unproven(f"entry ${pc:04X}: the call run again differs")
+    at, store, ea = log >> 17, log >> 16 & 1, log & 0xFFFF
+    vol = masks.mask(volatile)
+    loads = ea[(store == 0) & vol[ea]]
+    if loads.size:
+        raise Unproven(f"entry ${pc:04X} loads a volatile address ${int(loads[0]):04X}")
+    acc = {}
+    for q, w, a in set(zip(at.tolist(), store.astype(bool).tolist(), ea.tolist())):
+        acc.setdefault((q, w), set()).add(a)
+    acc = {k: frozenset(v) for k, v in sorted(acc.items())}
+    edges = frozenset(zip(pcs[:-1].tolist(), pcs[1:].tolist()))
+    _, wrote, code = footprint(Facts(acc, frozenset(pcs.tolist())), image)
+    keep = ~vol
+    keep[C.STACK.start : C.STACK.stop] = False
+    fetched, cells, pairs = _valued(image, regs, pc, code & wrote, wrote & ~code & keep)
+    k, more = _slot_keys(image, regs, pc)
+    bad = {int(q) for q in np.unique(k >> 36) if code[q] and wrote[q]}
+    slots = F._decoded([k], bad, F._address)  # pylint: disable=protected-access
+    bases = F._decoded([pairs, more], bad, F._pair)  # pylint: disable=protected-access
+    first = {}
+    for w, a in zip(store.tolist(), ea.tolist()):
+        first.setdefault(a, w)
+    loaded = {a for a, w in zip(ea.tolist(), store.tolist()) if not w}
+    record = {
+        "how": "call",
+        "state": hashlib.sha256(image + bytes(regs)).hexdigest(),
+        "regs": list(regs),
+        "calls": 1,
+        "ok": True,
+        "accesses": int(sum(len(v) for v in acc.values())),
+        "edges": len(edges),
+    }
+    return Facts(
+        accesses=acc,
+        executed=frozenset(pcs.tolist()) | {pc},
+        edges=edges,
+        proven={pc: "call"},
+        certificates=(record,),
+        states=(acc,),
+        assumed=R.ASSUMED,
+        slots=slots,
+        bases=bases,
+        state_slots=(slots,),
+        state_bases=(bases,),
+        cells=cells,
+        scratch=frozenset(a for a, w in first.items() if w and a in loaded and keep[a]),
+        fetches=fetched,
+    )
+
+
+def _valued(image, regs, pc, code, data):
+    """``(fetches, cells, pairs)`` of the call: each byte of bool ``code`` it fetches with the
+    values it held then and in ``image``, each byte of bool ``data`` with its start value and
+    every value the call stores, and the call's pair keys."""
+    got = Valued(
+        np.asarray(code, np.uint8).tobytes(), image, *F.FETCH_TABLES, image, *F.SLOT_TABLES, True
+    )
+    got.store(np.asarray(data, np.uint8).tobytes(), image)
+    _machine(image, regs).value_calls(got, pc, 0, MAX_CYCLES, 1)
+    addrs, raw, seen, _ = got.cells()
+    addrs = np.frombuffer(addrs, np.uint16).tolist()
+    rows = bitsets(raw) if addrs else np.zeros((0, 256), bool)
+    fetched = {
+        a: tuple(sorted(set(np.flatnonzero(r).tolist()) | {image[a]}))
+        for a, r, s in zip(addrs, rows, seen)
+        if s
+    }
+    cells = {
+        a: tuple(v)
+        for a, v in F._stored_of(got.stored()).items()  # pylint: disable=protected-access
+    }
+    return fetched, cells, np.frombuffer(got.pairs()[0], np.uint64).astype(np.int64)
+
+
+def _slot_keys(image, regs, pc):
+    """``(slots, pairs)``: the keys of the call's data accesses and pairs, as
+    :func:`awhbitahl.facts.slots` has them."""
+    _, keys, pairs, _ = _machine(image, regs).slot_calls(
+        pc, 0, MAX_CYCLES, 1, image, *F.SLOT_TABLES
+    )
+    return tuple(np.frombuffer(b, np.uint64).astype(np.int64) for b in (keys, pairs))
+
+
 def _takes(pcs, branch, target):
     hit = np.flatnonzero(pcs[:-1] == branch)
     return bool(hit.size) and bool((pcs[hit + 1] == target).any())
@@ -178,11 +279,6 @@ def _paged(log, n, counts):
     return ends - counts, ends, np.repeat(np.arange(n, dtype=np.int64), counts)
 
 
-def _fields(log):
-    """``(pcs, store, addr)`` of each access of an access log."""
-    return log >> 17, log >> 16 & 1, log & 0xFFFF
-
-
 class _Source:
     """A start state's certified calls as situations: the census of its certificate's calls
     holds each class's first call's entry state, restored on demand, and one native pass
@@ -197,7 +293,7 @@ class _Source:
         n = self.census.classes
         _, log, counts = self.m.class_accesses(self.census, pc, 0, MAX_CYCLES, n)
         self.log = log.astype(np.int64)
-        self.pcs, self.store, self.addr = _fields(self.log)
+        self.pcs, self.store, self.addr = access_fields(self.log)
         self.starts, self.ends, self.owner = _paged(self.log, n, counts)
         self.traced, self.peeked = None, {}
 
@@ -241,7 +337,73 @@ class _Source:
     def situation(self, cls):
         """``(mem, (x, y, p))`` at the entry of class ``cls``'s first call."""
         mem, regs = self._entry(cls)
-        return bytes(mem)[:0x10000], regs
+        return flat(mem), regs
+
+
+class _Units(_Source):
+    """A start state certified with a closed unit, as situations taken from the classes of run
+    its one observation and closures met: each class's first run's feed laid on the image as a
+    call's entry, entered with that run's registers where it starts a call. No call is replayed."""
+
+    # pylint: disable-next=super-init-not-called
+    def __init__(self, label, mem, pc, volatile):
+        self.label, self.pc = label, pc
+        seen = P._one(mem, pc, volatile, P.LIMIT)[1]  # pylint: disable=protected-access
+        self.entries, logs, ran, at = [], [], [], {}
+        for got in tqdm(_entries(seen), desc="situations", unit="situation", leave=False):
+            if got in at:
+                continue
+            at[got] = len(self.entries)
+            pcs, log, _ = _run(*got, pc)
+            self.entries.append(got)
+            logs.append(log)
+            ran.append(pcs)
+        self.regs = {}
+        for _, regs in self.entries:
+            for loc, (r, bit) in REGISTERS.items():
+                v = regs["xyp".index(r)]
+                self.regs.setdefault(loc, set()).add(v if bit is None else v >> bit & 1)
+        counts = [log.size for log in logs]
+        self.log = np.concatenate(logs) if logs else np.zeros(0, np.int64)
+        self.pcs, self.store, self.addr = access_fields(self.log)
+        self.starts, self.ends, self.owner = _paged(self.log, len(logs), counts)
+        sizes = [r.size for r in ran]
+        self.traced = (
+            np.concatenate(ran) if ran else np.zeros(0, np.int64),
+            np.repeat(np.arange(len(ran), dtype=np.int64), sizes),
+        )
+        self.peeked = {}
+
+    def _entry(self, cls):
+        return self.entries[cls]
+
+    def situation(self, cls):
+        return self.entries[cls]
+
+
+def _xyp(regs):
+    """``(x, y, p)`` of registers by PcodeVM index."""
+    p = 0x30
+    for i, bit in STATUS_BITS:
+        p |= (regs[i] & 1) << bit
+    return regs[1], regs[2], p
+
+
+def _entries(seen):
+    """``[(mem, (x, y, p))]``: per class of run ``seen`` (an :class:`~awhbitahl.observe.Watched`)
+    met, its image with the class's feed off the stack laid on, entered with the registers of
+    its run where that run starts a call, else with the start state's."""
+    image = np.frombuffer(seen.state, np.uint8)
+    m = C.machine(seen.state)
+    start = (m.x, m.y, m.p)
+    out = []
+    for seg, _, regs, feed in seen.obs.classes():
+        mem = image.copy()
+        for a, v in feed:
+            if not C.STACK.start <= a < C.STACK.stop:
+                mem[a] = v
+        out.append((mem.tobytes(), _xyp(bytes(regs)) if seg == 0 else start))
+    return out
 
 
 class _Call:
@@ -250,7 +412,7 @@ class _Call:
     def __init__(self, label, mem, regs, pc):
         self.label, self.mem, self.state_regs = label, mem, regs
         pcs, self.log, _ = _run(mem, regs, pc)
-        self.pcs, self.store, self.addr = _fields(self.log)
+        self.pcs, self.store, self.addr = access_fields(self.log)
         self.starts, self.ends, self.owner = _paged(self.log, 1, [self.log.size])
         self.executed = set(pcs.tolist())
         names = {"x": regs[0], "y": regs[1], "p": regs[2]}
@@ -272,6 +434,14 @@ class _Call:
 
     def situation(self, cls):  # pylint: disable=unused-argument
         return self.mem, self.state_regs
+
+
+def _source(label, mem, pc, record, volatile):
+    """The situations of a start state from its certificate ``record``: taken from the units
+    where a closed unit certified it, else from its certified calls."""
+    if record.get("closed"):
+        return _Units(label, mem, pc, volatile)
+    return _Source(label, mem, pc, record["calls"])
 
 
 class _Context(NamedTuple):
@@ -306,7 +476,7 @@ def _reach_pcs(image, need):
         if OPCODES[image[path[k]]][1] == "rel" and path[k] not in ways:
             path = path[k + 1 :]
             break
-    return {q for q in path if OPCODES[image[q]][1] not in _NO_DATA}
+    return {q for q in path if OPCODES[image[q]][1] not in NO_DATA}
 
 
 class _Search:
@@ -318,7 +488,7 @@ class _Search:
             ("situations", "keys", "untainted", "candidates", "certified"), 0
         )
         self.refused, self.unread, self.keys, self.sources = {}, set(), set(), 0
-        self.time = {}
+        self.time, self.carried = {}, set()
 
     def refuse(self, why, addrs=()):
         self.refused[why] = self.refused.get(why, 0) + 1
@@ -484,7 +654,7 @@ class _Search:
         if root.kind == "load":
             mine = log[(log >> 17 == root.pc) & (log >> 16 & 1 == 0)] & 0xFFFF
             return int(mine[-1]) if mine.size else None
-        return _ROOT_REGS.get(root.at) if root.kind == "register" else None
+        return ROOT_REGS.get(root.at) if root.kind == "register" else None
 
     def _set(self, loc, mem, regs, mask, bits):
         """The change setting ``loc``'s ``mask`` bits to ``bits`` where its domain allows."""
@@ -517,6 +687,24 @@ class _Search:
         vals = sorted(v for v in self.ctx.entry_regs.get(loc, ()) if v != cur and ok(v))
         return [((loc, 0xFF if bit is None else 1, v),) for v in vals]
 
+    def carried_changes(self, template, mem, regs):
+        """``template``'s changes (``(loc, mask, value)``) made on this situation: each
+        location's ``mask`` bits set to ``value``'s, where its values allow; None where one
+        does not, or none changes anything."""
+        out = []
+        for loc, mask, value in template:
+            cur = int(_value(mem, regs, loc))
+            v = cur & ~mask | value & mask
+            if v == cur:
+                continue
+            if loc >= REG:
+                if loc not in REGISTERS or v not in self.ctx.entry_regs.get(loc, ()):
+                    return None
+            elif not self.ctx.dom.holds(loc, v):
+                return None
+            out.append((loc, mask, v))
+        return tuple(out) or None
+
     def attempt(self, mem, regs, changes, clock):
         """``(state, regs, facts)`` where ``changes`` on the situation give a call that takes
         the side, returns, loads no volatile byte and reads and stores only where the song set
@@ -525,22 +713,24 @@ class _Search:
         mem, regs = _apply(mem, regs, changes)
         with clock("runs", self.time):
             pcs, log, returned = _run(mem, regs, self.ctx.pc)
-            ok = self._checked(pcs, log, returned)
+            ok = self._checked(pcs, log, returned, changes)
         if not ok:
             return None
         self.tried["certified"] += 1
         with clock("certification", self.time):
             try:
-                facts = R.certify_call(mem, self.ctx.pc, self.ctx.volatile, regs)
-            except R.Unproven as e:
+                facts = certify_call(mem, self.ctx.pc, self.ctx.volatile, regs)
+            except Unproven as e:
                 self.refuse(f"not certified ({str(e).split(':', maxsplit=1)[0]})")
                 return None
         return mem, regs, facts
 
-    def _checked(self, pcs, log, returned):
+    def _checked(self, pcs, log, returned, changes):
         """Whether the call takes the side, returns, loads no volatile byte, loads only where
-        the song set does at the same base and stores only where it does; else the first
-        refusal noted."""
+        the song set does at the same base, a byte it stored before, a byte of an object play
+        stores into, or, by a load whose operand names it, a constant byte the changes leave
+        alone, and stores only where play may (:meth:`_named`); else the first refusal
+        noted."""
         if not _takes(pcs, *self.side):
             self.refuse(_MISSES)
             return False
@@ -548,27 +738,45 @@ class _Search:
             self.refuse("does not return within the cycle budget")
             return False
         dom, image = self.ctx.dom, self.ctx.image
-        at, store, ea = log >> 17, log >> 16 & 1, log & 0xFFFF
+        at, store, ea = access_fields(log)
         stack = (ea >= C.STACK.start) & (ea < C.STACK.stop)
         loads = (store == 0) & ~stack
         if dom.volatile[ea[loads]].any():
             self.refuse("loads a volatile address")
             return False
+        free = dom.storable | dom.constant
+        free[[loc for loc, _, _ in changes if loc < REG and not dom.storable[loc]]] = False
+        named = _NAMED[np.frombuffer(image, np.uint8, 0x10000)[at]]
+        constant = dom.constant[ea] & ~dom.storable[ea]
+        loads &= ~(free[ea] & (named | ~constant)) & ~_stored_before(ea, store)
         bad = set()
         for q, a in set(zip(at[loads].tolist(), ea[loads].tolist())):
-            if dom.storable[a]:
-                continue
             reach = dom.reach.get(base_key(image, q))
             if a not in reach if reach is not None else not (dom.loaded[a] or dom.written[a]):
                 bad.add(a)
         if bad:
             self.refuse(_READS, bad)
             return False
-        stores = ea[(store == 1) & ~stack]
-        if (~(dom.storable[stores] | dom.volatile[stores])).any():
+        stores = (store == 1) & ~stack
+        stores &= ~(dom.storable[ea] | dom.volatile[ea])
+        if not all(
+            self._named(q, a) for q, a in set(zip(at[stores].tolist(), ea[stores].tolist()))
+        ):
             self.refuse(_STORES)
             return False
         return True
+
+    def _named(self, q, a):
+        """Whether the store at ``q`` to ``a`` is play's own store of a byte its code names:
+        a direct store whose instruction bytes play never patches, to its operand's address."""
+        image, dom = self.ctx.image, self.ctx.dom
+        mode = OPCODES[image[q]][1]
+        if mode not in _DIRECT:
+            return False
+        size = _DIRECT[mode]
+        at = [(q + i) & 0xFFFF for i in range(size)]
+        operand = int.from_bytes(bytes(image[b] for b in at[1:]), "little")
+        return operand == a and not dom.written[at].any()
 
     def ended(self):
         """``(outcome, why)`` of a side no candidate closed."""
@@ -595,6 +803,14 @@ def _writer(log, loc):
     first = reads[0] if reads.size else len(log)
     wrote = mine[(store == 1) & (mine < first)]
     return int(log[wrote[-1]] >> 17) if wrote.size else None
+
+
+def _stored_before(ea, store):
+    """Per access of a call, whether an earlier access of it stored its address."""
+    pos = np.arange(ea.size)
+    first = np.full(0x10000, ea.size, np.int64)
+    np.minimum.at(first, ea[store == 1], pos[store == 1])
+    return first[ea] < pos
 
 
 def _writers(log):
@@ -631,7 +847,7 @@ def _keys(src, classes, values, needed):
             np.maximum.at(last, owner[mine], pos[mine])
             loc[last >= 0] = addr[last[last >= 0]]
         elif root.kind == "register":
-            loc[:] = _ROOT_REGS.get(root.at, -1)
+            loc[:] = ROOT_REGS.get(root.at, -1)
         writer = np.full(count, -1, np.int64)
         if ((loc >= 0) & (loc < REG)).any():
             hit = addr == loc[owner]
@@ -686,6 +902,46 @@ def _search(search, sources, ctx, taints, clock):
     return None, None
 
 
+def _carry(search, closings, sources, ctx, clock):
+    """``(run, facts, closing)``: the first run taking ``search``'s side from the changes
+    of a closed side whose chain it ends a copy of (:func:`.synthcopies.copy_of`), mapped
+    to the copy (:func:`.synthcopies.mapped`), each within its location's values, tried at
+    each situation of the side's sources distinct on the side's needed bits and the changed
+    locations; else ``(None, None, None)``. Each closing is tried once per side."""
+    for closing in closings:
+        if closing.side in search.carried:
+            continue
+        search.carried.add(closing.side)
+        copy = copy_of(ctx.image, closing, search.side)
+        if copy is None:
+            continue
+        template = [(mapped(loc, *copy), m, v) for loc, m, v in closing.changed]
+        locs = [loc for loc, _, _ in template]
+        for src in sources:
+            for loc, v in src.regs.items():
+                ctx.entry_regs.setdefault(loc, set()).update(v)
+            values = [r for r in search.need.roots if "value" in r.uses]
+            with clock("situations", search.time):
+                reach = src.reaching(_reach_pcs(ctx.image, search.need), search.side[0])
+                keys = _keys(src, reach, values, search.need.mask)
+            seen = set()
+            for key, cls in keys:
+                here = tuple(int(v) for v in src.peek(cls, locs))
+                if (key, here) in seen:
+                    continue
+                seen.add((key, here))
+                with clock("situations", search.time):
+                    mem, regs = src.situation(cls)
+                changes = search.carried_changes(template, mem, regs)
+                if changes is None:
+                    continue
+                got = search.attempt(mem, regs, changes, clock)
+                if got is not None:
+                    state, after, facts = got
+                    return Run(search.side, src.label, cls, after, changes, state), facts, closing
+    return None, None, None
+
+
 def _attempts(search, tries, clock):
     """``(cls, change, accepted)``: the first change of ``tries`` ``search`` accepts, each
     situation's first before any's second, else None."""
@@ -720,20 +976,90 @@ def _value(mem, regs, loc):
     return v if bit is None else v >> bit & 1
 
 
-def _song_values(song, synthetic, name):
+def _song_values(song, synthetic, name, unproved):
     """The value sets ``name`` of the song facts, with the synthetic facts' values for each
-    byte the song facts neither bound nor read; for ``fetches``, a byte both bound holds the
-    values of both, since every form a certified call fetched is code that runs."""
+    byte the song facts neither bound nor read and no synthetic call stores unproven; for
+    ``fetches``, a byte the song facts bind holds besides its own values those of the
+    synthetic calls' fetches there that a certified call stores (``cells``)."""
     mine, theirs = getattr(song, name), getattr(synthetic, name)
     if mine is None:
         return None
     out = dict(mine)
     code = name == "fetches"
+    stored = song.cells or {}
     for a, v in (theirs or {}).items():
         if a in mine:
             if code:
-                out[a] = tuple(sorted(set(mine[a]) | set(v)))
-        elif not song.reads(a, code):
+                out[a] = tuple(sorted(set(mine[a]) | (set(v) & set(stored.get(a, ())))))
+        elif a not in unproved and not song.reads(a, code):
+            out[a] = tuple(v)
+    return dict(sorted(out.items()))
+
+
+def _stored(facts):
+    """Every address a store of ``facts`` takes."""
+    return frozenset().union(*(a for (_, store), a in facts.accesses.items() if store))
+
+
+def _volatile_bytes(ranges):
+    """The addresses of ``ranges`` (``(lo, hi)``)."""
+    return frozenset(a for lo, hi in ranges for a in range(lo, min(hi, 0x10000)))
+
+
+def unproven(song, synthesized):
+    """``{pc: addresses}`` a synthetic call stores that no certified call of the song facts
+    stores and that are not volatile: stores the certified runs never make, which the join
+    leaves out (docs/synth.md#the-join); ``synthesized`` a :class:`Synthesized` or its
+    ``facts``, which name no volatile memory."""
+    syn = _synthetic(synthesized)
+    volatile = synthesized.volatile if isinstance(synthesized, Synthesized) else ()
+    held = _stored(song) | _volatile_bytes(volatile)
+    out = {}
+    for (pc, store), addrs in syn.accesses.items():
+        left = addrs - held
+        if store and left:
+            out[pc] = frozenset(left)
+    return dict(sorted(out.items()))
+
+
+def _synthetic(synthesized):
+    """The synthetic facts of a :class:`Synthesized` or of the facts themselves."""
+    return synthesized.facts if isinstance(synthesized, Synthesized) else synthesized
+
+
+def _proven_stores(sets, unproven_at):
+    """``sets`` (``{(pc, store, ...): frozenset}``) without the stores ``unproven_at``
+    (``{pc: addresses}``) names; for ``bases``, ``(base, index)`` pairs whose address it
+    names."""
+    out = {}
+    for key, got in sets.items():
+        pc, store = key[0], key[1]
+        if store and pc in unproven_at:
+            bad = unproven_at[pc]
+            got = frozenset(
+                x for x in got if (sum(x) & 0xFFFF if isinstance(x, tuple) else x) not in bad
+            )
+        if got:
+            out[key] = got
+    return out
+
+
+def _all(song, syn):
+    """The song facts with every one of the synthetic facts ``syn``, its stores among them,
+    as synth's own frontier and proofs take them."""
+    return _joined(song, syn, {}, _all_fetches(song, syn))
+
+
+def _all_fetches(song, syn):
+    """``fetches`` of the song facts with every synthetic value: a byte both bound holds
+    both's values."""
+    if song.fetches is None:
+        return None
+    out = dict(song.fetches)
+    for a, v in (syn.fetches or {}).items():
+        if a in out:
+            out[a] = tuple(sorted(set(out[a]) | set(v)))
+        elif not song.reads(a, True):
             out[a] = tuple(v)
     return dict(sorted(out.items()))
 
@@ -741,19 +1067,34 @@ def _song_values(song, synthetic, name):
 def join(song, synthesized):
     """The song facts with the synthetic ones (a :class:`Synthesized` or its ``facts``), for
     the paths a lifter takes (docs/synth.md#the-join): play stays proven by the song facts,
-    whose records, per-state facts and cells are kept; code, edges and accesses are joined."""
-    syn = synthesized.facts if isinstance(synthesized, Synthesized) else synthesized
+    whose records, per-state facts and cells are kept; code, edges, loads and the stores a
+    certified call also makes are joined. A store only synthetic calls make
+    (:func:`unproven`) is left out, so that it makes no byte variable."""
+    syn = _synthetic(synthesized)
+    bad = unproven(song, synthesized)
+    every = frozenset().union(*bad.values())
+    return _joined(song, syn, bad, _song_values(song, syn, "fetches", every))
+
+
+def _joined(song, syn, bad, fetches):
+    """The song facts with the synthetic facts ``syn`` but the stores ``bad`` names
+    (:func:`unproven`), the joined ``fetches`` given."""
+    every = frozenset().union(*bad.values())
     both = kept_scratch(song, syn), kept_scratch(syn, song)
     return dataclasses.replace(
         song,
-        accesses=merge(song.accesses, syn.accesses),
+        accesses=merge(song.accesses, _proven_stores(syn.accesses, bad)),
         executed=song.executed | syn.executed,
         edges=song.edges | syn.edges,
-        slots=None if song.slots is None else merge(song.slots, syn.slots or {}),
-        bases=None if song.bases is None else merge(song.bases, syn.bases or {}),
-        cells=_song_values(song, syn, "cells"),
+        slots=(
+            None if song.slots is None else merge(song.slots, _proven_stores(syn.slots or {}, bad))
+        ),
+        bases=(
+            None if song.bases is None else merge(song.bases, _proven_stores(syn.bases or {}, bad))
+        ),
+        cells=_song_values(song, syn, "cells", every),
         scratch=None if None in both else both[0] | both[1],
-        fetches=_song_values(song, syn, "fetches"),
+        fetches=fetches,
     )
 
 
@@ -818,7 +1159,7 @@ def synth(
     states, pc, volatile, facts, *, objects=(), dispatch=(), tables=(), quiet=False
 ):  # pylint: disable=too-many-arguments
     """The :class:`Synthesized` facts of entry ``pc`` for the frontier of ``facts``, the
-    certified facts (:func:`awhbitahl.runfacts.certify`) of the song set ``states`` with
+    certified facts (:func:`awhbitahl.planned.certify`) of the song set ``states`` with
     ``volatile`` ranges, to a fixpoint: each accepted call's new code gives a new frontier.
     ``objects`` are the song set's memory objects (collections of addresses): a run may
     store anywhere in one play stores into; ``dispatch`` darc-cyty's dispatch tables give
@@ -827,11 +1168,10 @@ def synth(
     dispatch tables*)."""
     clock = _Clock()
     mems = [memory(s) for s in states]
-    with clock("frontier"):
-        image, dom = mems[0], domain(states, facts, volatile, pc, objects, dispatch, tables)
+    image = mems[0]
     with clock("situations"):
         sources = [
-            _Source(getattr(s, "label", i), m, pc, c["calls"])
+            _source(getattr(s, "label", i), m, pc, c, volatile)
             for i, (s, m, c) in enumerate(zip(states, mems, facts.certificates))
         ]
     bases = {}
@@ -840,13 +1180,46 @@ def synth(
             bases.setdefault(q, set()).update(pairs)
     for q, (base, entries) in dispatched(dispatch)[1].items():
         bases.setdefault(q, set()).update((base, i) for i in entries)
-    ctx = _Context(image, pc, tuple(volatile), dom, {}, dom.variable(), bases)
+    played, rounds = frozenset(), 0
+    while True:
+        with clock("frontier"):
+            dom = domain(states, facts, volatile, pc, objects, dispatch, tables, played)
+        done, runs, synthetic, more = _rounds(
+            _Context(image, pc, tuple(volatile), dom, {}, dom.variable(), bases),
+            facts,
+            mems,
+            list(sources),
+            clock,
+            quiet,
+        )
+        rounds += more
+        stores = accesses_of(_facts(pc, runs, synthetic), True).values()
+        song = frozenset(a for addrs in stores for a in addrs if dom.song[a]) - played
+        if not song:
+            break
+        played |= song
+    return Synthesized(
+        _facts(pc, runs, synthetic),
+        tuple(done[k] for k in sorted(done)),
+        tuple(runs),
+        rounds,
+        facts,
+        {k: round(v, 3) for k, v in clock.total.items()},
+        tuple((lo, hi) for lo, hi in volatile),
+    )
+
+
+def _rounds(ctx, facts, mems, sources, clock, quiet):  # pylint: disable=too-many-locals
+    """Synth's rounds over the domain ``ctx.dom`` to a fixpoint: ``(done, runs, synthetic,
+    rounds)``, each side's :class:`Side`, the accepted runs, their facts and the rounds."""
+    image, pc, volatile, dom = mems[0], ctx.pc, ctx.volatile, ctx.dom
     done, runs, synthetic, taints, searches, rounds = {}, [], [], {}, {}, 0
+    closings = []
     held, held_for = dom.held, 0
     while True:
         rounds += 1
         with clock("frontier"):
-            joined = join(facts, _facts(pc, runs, synthetic))
+            joined = _all(facts, _facts(pc, runs, synthetic))
             executed, edges, fetches = joined.executed, joined.edges, joined.fetches
             args = proof_args(mems, joined, volatile, dom.stored, dom.fixed)
             if len(synthetic) != held_for:
@@ -886,14 +1259,22 @@ def synth(
             search = searches.setdefault(key, _Search(key, None, ctx))
             with clock("need", search.time):
                 search.need = FR.need(image, executed, edges, f, fetches=fetches)
-            run, got = _search(search, sources, ctx, taints, clock)
+            run, got, closing = _carry(search, closings, sources, ctx, clock)
+            if run is None:
+                run, got = _search(search, sources, ctx, taints, clock)
             if run is None:
                 done[key] = Side(*key, *search.ended(), dict(search.tried), dict(search.time))
                 continue
+            kinds = tuple(ctx.dom.kind(loc) for loc, _, _ in run.changed)
+            run = run._replace(facts=got, round=rounds, kinds=kinds)
             runs.append(run)
             synthetic.append(got)
+            closings.append(Closing(key, search.need.path, run.changed))
             added += 1
-            done[key] = Side(*key, "closed", _closed(run), dict(search.tried), dict(search.time))
+            why = _closed(run)
+            if closing is not None:
+                why += f", carried from ${closing.side[0]:04X}->${closing.side[1]:04X}"
+            done[key] = Side(*key, "closed", why, dict(search.tried), dict(search.time))
             sources.append(_Call(("synthetic", len(runs) - 1), run.state, run.regs, pc))
             for other in sides:
                 okey = (other.branch, other.target)
@@ -904,14 +1285,7 @@ def synth(
                     )
         if not added:
             break
-    return Synthesized(
-        _facts(pc, runs, synthetic),
-        tuple(done[k] for k in sorted(done)),
-        tuple(runs),
-        rounds,
-        facts,
-        {k: round(v, 3) for k, v in clock.total.items()},
-    )
+    return done, runs, synthetic, rounds
 
 
 def report(got):

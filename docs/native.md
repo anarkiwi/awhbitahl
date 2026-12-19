@@ -102,7 +102,7 @@ definitions in [coverage.md](coverage.md#components-and-cover-calls) whatever al
 them, and the closures are ordered by `closure_order` alone, so the numbering never reaches a
 result. The feed set is the tainted cells' components and their ancestors, found by one
 traversal from all of them rather than one search per cell.
-`python tools/graph_bench.py STATES.pkl` learns a state's components as `memo.flow` does and
+`python tools/graph_bench.py STATES.pkl` learns a state's components as `facts.flowed` does and
 finds the closures and the feed set both natively and by networkx's condensation with one
 search per tainted cell (as before the native graph), checking that they are equal;
 `--exclude LO:HI` (hex, repeatable) names the ranges, such as I/O, left out of the state.

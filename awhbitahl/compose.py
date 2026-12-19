@@ -15,10 +15,23 @@ from cloudchaymber.flow.graph import control_dependence
 from tqdm import tqdm
 
 from awhbitahl import components as C
+from awhbitahl import cost
 from awhbitahl import segments as S
 from awhbitahl.native import BASE, REG
 
-__all__ = ["Composition", "Refused", "check", "compose", "cut_of", "needs", "noted", "regs16"]
+__all__ = [
+    "Composition",
+    "Refused",
+    "check",
+    "closed",
+    "compose",
+    "cut_of",
+    "situation_entry",
+    "needs",
+    "noted",
+    "regs16",
+    "situations",
+]
 
 #: The calls looked at to find where calls are cut, and the most of them left whole.
 LOOK = 64
@@ -31,8 +44,18 @@ ROUNDS = 256
 #: The most calls the check runs whole, and the calls among them it compares unit cells at.
 PREFIX = 1 << 20
 SAMPLES = 64
+#: The most calls the sandwich of a closed composition plays before it refuses as inexact.
+SANDWICH = 1 << 26
 
 Refused = S.Refused
+
+
+def _units_composed(core, *args, **kw):
+    """``core.compose_units(*args, **kw)``, counted (:func:`~awhbitahl.cost.composed`)."""
+    got = core.compose_units(*args, **kw)
+    units = got.get("units", ())
+    cost.composed(sum(u[8] for u in units), sum(u[2] for u in units))
+    return got
 
 
 @dataclass
@@ -40,9 +63,13 @@ class Composition:  # pylint: disable=too-many-instance-attributes
     """A composed orbit and what its runs touched.
 
     Per unit, ``cells`` it owns (each under its mask) and ``orbits`` ``(mu, lam)`` from call
-    ``lead``; ``preperiod`` and ``period`` of all of them together from call 0; ``stats``
-    counts of situations, events, jumped calls and rounds; per segment, ``stack``
-    ``(address, value)`` of the stack bytes its runs read before writing.
+    ``lead``, ``(0, 0)`` for a unit closed over its links' values; ``preperiod`` and
+    ``period`` of all of them together from call 0, ``period`` 0 where a unit is closed;
+    ``stats`` counts of situations (in all and per unit), closed units' steps, nodes per unit
+    and rounds; per segment, ``stack`` ``(address, value)`` of the stack bytes its runs read
+    before writing; ``folds`` per unit the upstream units folded into its state; ``native``
+    the native composition that gave it, with every situation run and the cells at
+    ``native["probes"]``, which :func:`check` and :func:`noted` read in place of composing again.
     """
 
     lead: int
@@ -65,6 +92,8 @@ class Composition:  # pylint: disable=too-many-instance-attributes
     volatile: tuple = ()
     whole: tuple = ()
     stack: tuple = ()
+    folds: tuple = ()
+    native: dict = field(default=None, repr=False, compare=False)
 
 
 def _spans(addrs):
@@ -150,11 +179,11 @@ def _stack(trace):
     return out
 
 
-def needs(per_segment):
+def needs(per_segment, sinks=None):
     """``(masks, entry)`` of per-segment learner results (a list of results per segment, in
-    call order): ``{cell: bits}`` of the memory some control transfer or address of a later
-    call depends on, and per segment ``{loc: bits}`` its runs' such entry bits, to a fixed
-    point; the bits a segment's end values need are those any later segment or call needs."""
+    call order): ``{cell: bits}`` of the memory some control transfer, address or ``sinks``
+    cell of a later call depends on, and per segment ``{loc: bits}`` its runs' such entry
+    bits, to a fixed point; a segment's end values need what any later one or call needs."""
     facts = []
     for results in per_segment:
         sites, deps = collections.Counter(), collections.defaultdict(list)
@@ -167,7 +196,7 @@ def needs(per_segment):
         facts.append((sites, deps))
     n = len(facts)
     entry = [collections.Counter() for _ in range(n)]
-    masks = collections.Counter()
+    masks = collections.Counter(sinks or {})
     grew = True
     while grew:
         grew = False
@@ -361,26 +390,72 @@ class _Run:  # pylint: disable=too-many-instance-attributes
         )
 
 
-def _probes(comp):
-    """:data:`SAMPLES` calls after the lead, spread over the first :data:`PREFIX` calls of
-    ``comp``'s orbit."""
-    span = max(1, min(PREFIX, comp.preperiod + comp.period) - comp.lead)
+def _span(comp):
+    """The calls after the lead that :func:`check` samples: the first :data:`PREFIX` calls of
+    ``comp``'s orbit (all of them where a unit is closed)."""
+    calls = comp.preperiod + comp.period if comp.period else PREFIX
+    return max(1, min(PREFIX, calls) - comp.lead)
+
+
+def _spread(span):
+    """:data:`SAMPLES` calls spread over ``span`` calls."""
     return sorted({int(t) for t in np.linspace(0, span - 1, SAMPLES)})
 
 
+def _probes(comp):
+    """:data:`SAMPLES` calls after the lead, spread over :func:`_span`."""
+    return _spread(_span(comp))
+
+
+def _sampled(comp):
+    """``(probes, probed)`` of ``comp``'s own composition (``native``): its probes within
+    :func:`_span`, and per unit its cells at them (for a closed unit, its nodes)."""
+    got, span = comp.native, _span(comp)
+    keep = [k for k, t in enumerate(got["probes"]) if t < span]
+    probed = []
+    for cs, shut, row in zip(comp.cells, closed(comp), got["probed"]):
+        n = len(cs)
+        probed.append(row if shut else b"".join(row[k * n : (k + 1) * n] for k in keep))
+    return [got["probes"][k] for k in keep], probed
+
+
+def closed(comp):
+    """Per unit of ``comp``, whether it is closed over its links' values (its orbit
+    ``(0, 0)``) rather than followed."""
+    return [lam == 0 for _, lam in comp.orbits]
+
+
 def _probed_alike(state, comp, how, probes, probed):
-    """Whether the cells of ``comp``'s units, under their masks, at each call of ``probes``
-    of the calls ``how`` ``(pc, acc, max_cycles)`` run whole from ``state``, are ``probed``."""
+    """Whether the cells of ``comp``'s units, under their masks, of the calls ``how``
+    ``(pc, acc, max_cycles, ran)`` run whole from ``state`` (read from the census of ``ran``, a
+    :class:`~.components.Calls`, where given) are as ``probed``: a followed unit's at each call
+    of ``probes``, a closed unit's at every call after the lead up to the last of them among
+    the nodes it reaches."""
     cells = [c for cs in comp.cells for c in cs]
     if not cells:
         return True
-    pc, acc, max_cycles = how
-    rows = C.trajectory(state, pc, cells, comp.lead + probes[-1], acc=acc, max_cycles=max_cycles)
-    rows = rows[[comp.lead + t for t in probes]] & np.array(
-        [comp.masks[c] for c in cells], np.uint8
-    )
-    got = [np.frombuffer(b, np.uint8).reshape(len(probes), -1) for b in probed]
-    return np.array_equal(np.concatenate(got, axis=1), rows)
+    pc, acc, max_cycles, ran = how
+    if ran is not None:
+        n = comp.lead + probes[-1] + 1
+        rows = ran.run(n).rows(n, cells)
+    else:
+        rows = C.trajectory(
+            state, pc, cells, comp.lead + probes[-1], acc=acc, max_cycles=max_cycles
+        )
+    rows = rows & np.array([comp.masks[c] for c in cells], np.uint8)
+    at, col = [comp.lead + t for t in probes], 0
+    for cs, shut, got in zip(comp.cells, closed(comp), probed):
+        mine, col = rows[:, col : col + len(cs)], col + len(cs)
+        if not cs:
+            continue
+        if shut:
+            nodes = {got[k : k + len(cs)] for k in range(0, len(got), len(cs))}
+            seen = np.unique(mine[comp.lead : at[-1] + 1], axis=0)
+            if any(row.tobytes() not in nodes for row in seen):
+                return False
+        elif not np.array_equal(np.frombuffer(got, np.uint8).reshape(len(probes), -1), mine[at]):
+            return False
+    return True
 
 
 def _units(groups, layout, masks):
@@ -451,20 +526,27 @@ def _setup(state, pc, acc, max_cycles, volatile):
         for a in trace.stores[:, 1].tolist()
         if a < 0x10000 and not 0x100 <= a < 0x200 and a not in volatile_at
     }
-    entry = (m.a, m.x, m.y, m.sp, m.p)
+    held = (m.a, m.x, m.y, m.sp, m.p)
     vol = [(r.start, r.stop) for r in volatile]
-    run = _Run(bytes(m.memory), entry, pc, acc, max_cycles, cut, segs, writable, vol)
+    run = _Run(bytes(m.memory), held, pc, acc, max_cycles, cut, segs, writable, vol)
     return run, lead, lead_acc, lead_edges, trace, m
 
 
 # pylint: disable-next=too-many-locals,too-many-arguments
-def compose(state, pc, *, acc=0, max_cycles=C.MAX_CYCLES, volatile=(), probes=(), whole=()):
+# pylint: disable-next=too-many-arguments
+def compose(
+    state, pc, *, acc=0, max_cycles=C.MAX_CYCLES, volatile=(), probes=(), whole=(), folds=None
+):
     """The :class:`Composition` of the calls of ``pc`` from ``state`` (an MPU), the bytes of
     ``whole`` state wherever read, with each unit's cells at each call of ``probes`` (from the
-    first cut call) in ``stats["probed"]``; :class:`Refused` where a run or it is refused."""
+    first cut call) in ``stats["probed"]``; :class:`Refused` where a run or it is refused.
+    ``folds`` (a :attr:`Composition.folds`) is tried first in a round of as many units, in
+    place of racing the choices of what to fold."""
     clock = collections.Counter()
     t0 = time.perf_counter()
     run, lead, lead_acc, lead_edges, trace, m = _setup(state, pc, acc, max_cycles, volatile)
+    keep = not probes
+    probes = probes or _spread(max(1, PREFIX - lead))
     n = len(run.segs)
     feed = [
         sorted({int(c) for s, c in trace.feed[:, :2].tolist() if s == k and c < REG})
@@ -482,12 +564,24 @@ def compose(state, pc, *, acc=0, max_cycles=C.MAX_CYCLES, volatile=(), probes=()
     clock["learn calls"] += time.perf_counter() - t0
     masks, need = _grown(real, feed, run.writable, whole)
     progress = tqdm(range(1, ROUNDS + 1), desc="compose", unit="round", leave=False)
+    chose = (None, None)
     for rounds in progress:
         groups, layout = _layout(groups, masks, need, feed, wrote)
         units = _units(groups, layout, masks)
         progress.set_postfix(units=len(groups), cells=sum(len(u[1]) for u in units))
         t0 = time.perf_counter()
-        got = core.compose_units(*run.args(units), CHAIN, list(probes), tables())
+        given = chose[1] if _nested(chose[0]) == _nested(units) else None
+        got = None
+        if given is None and folds is not None and len(folds) == len(units):
+            hint = [list(f) for f in folds]
+            got = _units_composed(
+                core, *run.args(units), CHAIN, list(probes), tables(), every=keep, folds=hint
+            )
+            got = None if "failed" in got else got
+        if got is None:
+            got = _units_composed(
+                core, *run.args(units), CHAIN, list(probes), tables(), every=keep, folds=given
+            )
         clock["compose"] += time.perf_counter() - t0
         if "failed" in got:
             if got["failed"] == "store":
@@ -495,6 +589,7 @@ def compose(state, pc, *, acc=0, max_cycles=C.MAX_CYCLES, volatile=(), probes=()
                 continue
             raise Refused(got["failed"], got["detail"])
         progress.set_postfix(units=len(groups), situations=len(got["situations"]))
+        chose = (units, [list(u[4]) for u in got["units"]])
         t0 = time.perf_counter()
         learned = _learned(core, run, units, got)
         clock["learn situations"] += time.perf_counter() - t0
@@ -511,16 +606,23 @@ def compose(state, pc, *, acc=0, max_cycles=C.MAX_CYCLES, volatile=(), probes=()
     stats = {
         "rounds": rounds,
         "situations": sum(u[2] for u in got["units"]),
-        "events": sum(u[3] for u in got["units"]),
-        "jumped": sum(u[4] for u in got["units"]),
-        "folded": [u[5] for u in got["units"]],
+        "steps": sum(u[3] for u in got["units"]),
+        "folded": [u[4] for u in got["units"]],
+        "closed": [u[5] for u in got["units"]],
+        "nodes": [u[6] for u in got["units"]],
+        "moduli": [list(u[7]) for u in got["units"]],
+        "spent": [u[8] for u in got["units"]],
+        "runs": [u[2] for u in got["units"]],
         "seconds": {k: round(v, 3) for k, v in clock.items()},
     }
-    if probes:
+    if not keep:
         stats["probed"] = got["probed"]
     laid = (groups, layout, units, masks)
     comp = _composition(run, lead, (lead_acc, lead_edges), laid, got, stats)
     comp.whole = tuple(sorted(whole))
+    comp.folds = tuple(tuple(u[4]) for u in got["units"])
+    if keep:
+        comp.native = {**got, "probes": probes}
     return comp
 
 
@@ -565,28 +667,39 @@ def _rerun(state, comp, pc, acc, max_cycles):
     stack = comp.stack or [()] * len(comp.starts)
     segs = _segs(comp.starts, comp.regs, stack)
     writable = {a for lo, hi in comp.writable for a in range(lo, hi)}
-    entry = (m.a, m.x, m.y, m.sp, m.p)
-    run = _Run(bytes(m.memory), entry, pc, acc, max_cycles, comp.cuts[0], segs, writable, [])
+    held = (m.a, m.x, m.y, m.sp, m.p)
+    run = _Run(bytes(m.memory), held, pc, acc, max_cycles, comp.cuts[0], segs, writable, [])
     run.volatile = [tuple(v) for v in comp.volatile]
     return run, lead_acc, lead_edges, m
 
 
-def check(state, comp, pc, *, acc=0, max_cycles=C.MAX_CYCLES):
+def check(state, comp, pc, *, acc=0, max_cycles=C.MAX_CYCLES, notes=None, calls=None):
     """``(failed, detail)`` where ``comp`` (a :class:`Composition`) is not what the calls of
     ``pc`` from ``state`` do, None where every run it names is as it claims, runs alike with
     the writable memory outside its state changed, its units' cells at sampled calls are those
     of the calls run whole, and its masks and units are the fixed point its own runs' taint
-    gives."""
+    gives; ``notes``, a dict where given, takes what its runs show (:func:`noted`); ``calls``
+    a :class:`~.components.Calls` of the calls whose census records the units' cells, read in
+    place of running them again."""
     run, lead_acc, lead_edges, m = _rerun(state, comp, pc, acc, max_cycles)
     core, units = _core(), [tuple(u) for u in comp.units]
-    probes = _probes(comp)
-    got = core.compose_units(*run.args(units), CHAIN, probes, tables(), every=True)
+    if comp.native is not None:
+        got = comp.native
+        probes, probed = _sampled(comp)
+    else:
+        probes = _probes(comp)
+        got = _units_composed(
+            core, *run.args(units), CHAIN, probes, tables(), every=True, folds=_folds(comp)
+        )
+        probed = got.get("probed")
     if "failed" in got:
         return got["failed"], got["detail"]
+    if notes is not None:
+        notes.update(got["noted"])
     wrong = core.verify_transitions(*run.args(units), got["every"])
     if wrong is not None:
         return wrong["failed"], wrong["detail"]
-    if not _probed_alike(state, comp, (pc, acc, max_cycles), probes, got["probed"]):
+    if not _probed_alike(state, comp, (pc, acc, max_cycles, calls), probes, probed):
         return "probes", "the units' cells run whole differ from the composed nodes"
     orbits = tuple((u[0], u[1]) for u in got["units"])
     if (orbits, comp.lead + got["mu"], got["lam"]) != (comp.orbits, comp.preperiod, comp.period):
@@ -613,9 +726,42 @@ def check(state, comp, pc, *, acc=0, max_cycles=C.MAX_CYCLES):
 def noted(state, comp, pc, *, acc=0, max_cycles=C.MAX_CYCLES):
     """What the runs of ``comp`` (a :class:`Composition` of the calls of ``pc`` from
     ``state``) show beside its accesses (the native ``compose_units``' ``noted``)."""
+    if comp.native is not None:
+        return comp.native["noted"]
     run, _, _, _ = _rerun(state, comp, pc, acc, max_cycles)
     units = [tuple(u) for u in comp.units]
-    got = _core().compose_units(*run.args(units), CHAIN, [], tables())
+    got = _units_composed(_core(), *run.args(units), CHAIN, [], tables(), folds=_folds(comp))
     if "failed" in got:
         raise Refused(got["failed"], got["detail"])
     return got["noted"]
+
+
+def _folds(comp):
+    """``comp``'s upstream units folded into each unit's state, None where it records none."""
+    return [list(f) for f in comp.folds] if comp.folds else None
+
+
+def situations(state, comp, pc, *, acc=0, max_cycles=C.MAX_CYCLES):
+    """``(ram, regs, situations)`` of ``comp`` (a :class:`Composition` of the calls of ``pc``
+    from ``state``): the memory and ``(a, x, y, sp, p)`` after its lead, and its first
+    situation run of each class as ``(unit, node, links)``."""
+    run, _, _, _ = _rerun(state, comp, pc, acc, max_cycles)
+    units = [tuple(u) for u in comp.units]
+    got = _units_composed(_core(), *run.args(units), CHAIN, [], folds=_folds(comp))
+    if "failed" in got:
+        raise Refused(got["failed"], got["detail"])
+    return run.ram, run.entry, [(u, bytes(n), bytes(ls)) for u, n, ls in got["situations"]]
+
+
+def situation_entry(ram, unit, node, links):
+    """The memory ``ram`` with the cells of ``unit`` (a native unit spec of a
+    :class:`Composition`) holding ``node`` and its link cells ``links``, each under its mask:
+    the entry of a whole call that meets the situation."""
+    mem = bytearray(ram)
+    _, cells, ls, _ = unit
+    held = [(c, m, v) for (c, m), v in zip(cells, node)]
+    held += [(link[1], link[2], v) for link, v in zip(ls, links)]
+    for c, m, v in held:
+        if c < 0x10000:
+            mem[c] = mem[c] & ~m & 0xFF | v & m
+    return bytes(mem)
