@@ -163,6 +163,32 @@ machine before the run and applied natively at the start of their cycle. Pending
 same inputs at the same cycles, and the facts and states are the same for the same inputs. A
 negative cycle, or an event vagrant-moses does not take, is a `ValueError`.
 
+### Disk drives
+
+```python
+from vagrant_moses.images import disks
+disk = disks.load("game.d64")                      # vagrant_moses.drive.Disk (MfmDisk: a D81)
+f = freerun.run(image, entry, frames, segments, drives=[(8, "1541", disk)])
+f = freerun.run(image, entry, frames, segments, drives=[(8, "1571", None), (10, "1581", None)])
+```
+
+`run`, `resume`, `play`, `states`, `stages` and `who_writes` take `drives`, entries `(unit,
+model, disk)`: `unit` 8 to 11, `model` `"1541"`, `"1571"` or `"1581"` and `disk` a
+`vagrant_moses.drive.Disk` (a 1581's `MfmDisk`) or None for an empty drive. Each is put on
+the machine's serial bus with vagrant-moses' `Machine.attach_drive` (vagrant-moses
+`docs/drives.md`) before the run starts, once per machine (per song for `play`); the DOS ROMs
+come from `vagrant_moses.roms.drive_rom`. A drive runs as from the machine's cycle 0, so it has
+booted by the time the run starts. `clone()` copies the bus with its drives, their disks and the
+lines, so the passes of `states`, `stages` and `who_writes` and each stage's fork see the same
+drives in the same state at the same cycles, mid-transfer included. A `RunState` holds the
+C64 alone, not the drives. An entry that is not `(unit, model, disk)`, an unknown model, a
+unit outside 8 to 11 or attached twice, or a disk of the wrong kind is a `ValueError`. Without
+a drive on a unit, the KERNAL's serial routines find no device there (`ST` `$80`).
+
+The drives live in `awhbitahl.peripherals`, with the input schedule: `peripherals.attach(m,
+drives)`, `peripherals.schedule(m, inputs)` and `peripherals.prepare(m, inputs, drives)` for
+both.
+
 ### Run states and stages
 
 `states` and `stages` repeat a `run` (an `int` entry) or a `resume` (a dict of registers as

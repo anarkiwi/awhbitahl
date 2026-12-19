@@ -16,6 +16,8 @@ from vagrant_moses import smc, vsf
 from vagrant_moses.machine import Machine
 from vagrant_moses.program import Program
 
+from .cuts import Cut, cut
+from .peripherals import prepare
 from .trace import Facts
 
 __all__ = [
@@ -275,16 +277,6 @@ def _loop(m, idle):
     m.ram[idle : idle + 3] = bytes([0x4C, idle & 0xFF, idle >> 8])
 
 
-def _schedule(m, inputs):
-    """``m`` with the input events ``inputs`` scheduled, their cycles counted from its cycle now
-    (``ValueError``: an event before it, or one vagrant-moses does not take)."""
-    events = [tuple(e) for e in inputs]
-    if any(e[0] < 0 for e in events):
-        raise ValueError("an input's cycle counts from the run's start: it cannot be negative")
-    m.schedule_inputs([(m.cycle + int(e[0]),) + e[1:] for e in events])
-    return m
-
-
 def observe(
     m, roms, cycles, calls=(), repeat=None, every=0, segments=(), regs=None, progress=False
 ):
@@ -477,12 +469,15 @@ def _placed(image, segments, roms, ntsc):
 
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-def run(image, entry, frames, segments, roms=None, ntsc=False, progress=False, inputs=()):
+def run(
+    image, entry, frames, segments, roms=None, ntsc=False, progress=False, inputs=(), drives=()
+):
     """Facts of ``frames`` frames of a booted C64 with ``image``'s ``segments`` (``[lo, hi)``)
     placed, entered at ``entry`` from BASIC's idle state as ``SYS`` enters it; ``inputs`` are
-    vagrant-moses input events ``(cycle, kind, *args)``, ``cycle`` counted from the run's start."""
+    vagrant-moses input events ``(cycle, kind, *args)``, ``cycle`` counted from the run's start,
+    and ``drives`` ``(unit, model, disk)`` drives on the serial bus (``peripherals.attach``)."""
     roms = real_roms() if roms is None else roms
-    m = _schedule(_placed(image, segments, roms, ntsc), inputs)
+    m = prepare(_placed(image, segments, roms, ntsc), inputs, drives)
     cycles = frames * frame_cycles(ntsc)
     return observe(m, roms, cycles, [Call(entry)], segments=segments, progress=progress)
 
@@ -504,14 +499,16 @@ def _resumed(image, regs, roms, ntsc, chips):
 
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-def resume(image, regs, frames, roms=None, ntsc=False, progress=False, chips=None, inputs=()):
+def resume(
+    image, regs, frames, roms=None, ntsc=False, progress=False, chips=None, inputs=(), drives=()
+):
     """Facts of ``frames`` frames of a booted C64 given ``image`` as its whole RAM and the CPU
     ``regs``: ``pc``, and any of ``a``, ``x``, ``y``, ``sp``, ``p``, ``port_dir``,
     ``port_data`` (else the booted machine's); ``chips``, an x64sc snapshot (VSF) the RAM
     came from, gives the chips' state and PAL or NTSC. ``inputs`` count from the resume."""
     roms = real_roms() if roms is None else roms
     m, start = _resumed(image, regs, roms, ntsc, chips)
-    _schedule(m, inputs)
+    prepare(m, inputs, drives)
     return observe(m, roms, frames * frame_cycles(m.ntsc), regs=start, progress=progress)
 
 
@@ -537,6 +534,7 @@ def play(
     quiet=True,
     progress=False,
     inputs=(),
+    drives=(),
 ):
     """Facts of a tune on a booted C64 with ``image``'s ``segments`` placed, per song (from 1):
     init with A the song less one, then play once a frame, for ``frames`` frames. ``entries``
@@ -547,7 +545,7 @@ def play(
     frame = frame_cycles(ntsc)
     out = Facts()
     for song in songs:
-        m = _schedule(_placed(image, segments, roms, ntsc), inputs)
+        m = prepare(_placed(image, segments, roms, ntsc), inputs, drives)
         if quiet:
             mask(m)
         rep = Call(play_pc, 0, play_port, True) if play_pc else None
@@ -558,38 +556,8 @@ def play(
     return out
 
 
-#: The kinds of :class:`Cut`.
-CUTS = ("pc", "cycle", "stage", "unpacked", "end")
 _REGS = ("pc", "a", "x", "y", "sp", "p", "port_dir", "port_data")
 _PROBE = 128
-
-
-class Cut(NamedTuple):
-    """A point of a run to take its state at: ``("pc", addr)`` the first execution of
-    ``addr``, ``("cycle", n)`` the first instruction from cycle ``n`` of the run, ``("stage",
-    k)`` the cut of stage ``k`` (:func:`stages`; 0 the run's start), ``("unpacked",)`` the last
-    stage's cut and ``("end",)`` the end of the run (where the CPU jammed, if it did)."""
-
-    kind: str
-    value: int = 0
-
-
-def cut(text):
-    """The :class:`Cut` ``text`` names: ``end``, ``unpacked``, ``pc=ADDR``, ``cycle=N`` or
-    ``stage=K``; a number is decimal, ``0x`` or ``$`` hexadecimal.
-
-    Raises:
-      ValueError: ``text`` names no cut.
-    """
-    kind, _, value = str(text).strip().lower().partition("=")
-    if kind not in CUTS or (kind in ("end", "unpacked")) == bool(value):
-        raise ValueError(f"not a cut: {text!r} (one of end, unpacked, pc=, cycle=, stage=)")
-    if not value:
-        return Cut(kind)
-    n = int(value[1:], 16) if value.startswith("$") else int(value, 0)
-    if n < 0 or (kind == "pc" and n > 0xFFFF):
-        raise ValueError(f"not a cut: {text!r}")
-    return Cut(kind, n)
 
 
 class RunState(NamedTuple):
@@ -742,20 +710,20 @@ class _Plan(NamedTuple):
 
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-def _plan(image, entry, segments, roms, ntsc, chips=None, inputs=()):
+def _plan(image, entry, segments, roms, ntsc, chips=None, inputs=(), drives=()):
     """The :class:`_Plan` of a run entered at ``entry`` as ``SYS`` enters it with ``image``'s
     ``segments`` placed, or (``entry`` a dict of registers) resumed with ``image`` as RAM and
-    the snapshot ``chips``, as :func:`resume`; ``inputs`` scheduled, which every clone keeps.
+    the snapshot ``chips``, as :func:`resume`; ``inputs`` and ``drives``, which every clone keeps.
 
     Raises:
       ValueError: ``chips`` with an ``entry`` that is not a dict of registers.
     """
     if isinstance(entry, dict):
         m, start = _resumed(image, entry, roms, ntsc, chips)
-        return _Plan(_schedule(m, inputs), start, None, [])
+        return _Plan(prepare(m, inputs, drives), start, None, [])
     if chips is not None:
         raise ValueError("chips resume a snapshot: entry must be a dict of registers")
-    m = _schedule(_placed(image, segments, roms, ntsc), inputs)
+    m = prepare(_placed(image, segments, roms, ntsc), inputs, drives)
     idle = _idle(m, segments)
     _loop(m, idle)
     return _Plan(m, {"pc": idle}, idle, [Call(entry)])
@@ -881,6 +849,7 @@ def states(
     progress=False,
     chips=None,
     inputs=(),
+    drives=(),
 ):
     """The :class:`RunState` at each :class:`Cut` (or :func:`cut` text) of ``at``, None for one
     the run never reaches, in a run of ``frames`` frames of a booted C64: entered at ``entry``
@@ -888,21 +857,30 @@ def states(
     or, ``entry`` a dict of registers, given ``image`` as RAM (and ``chips``) as :func:`resume`."""
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     roms = real_roms() if roms is None else roms
-    plan = _plan(image, entry, segments, roms, ntsc, chips, inputs)
+    plan = _plan(image, entry, segments, roms, ntsc, chips, inputs, drives)
     want = _at(plan, _total(frames, plan.m), at, progress)
     got = _replay(plan, sorted({w for w in want if w is not None}), (), progress)
     return [None if w is None else got[w][0] for w in want]
 
 
 def stages(
-    image, entry, frames, segments=(), roms=None, ntsc=False, progress=False, chips=None, inputs=()
+    image,
+    entry,
+    frames,
+    segments=(),
+    roms=None,
+    ntsc=False,
+    progress=False,
+    chips=None,
+    inputs=(),
+    drives=(),
 ):
     """The :class:`Stage` list of a run (as :func:`states` runs it): a stage starts at the run's
     start, then at each first execution of a byte the run wrote there since its start, or since
     the stage cut of the run of written bytes it lies in; an address cuts once."""
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     roms = real_roms() if roms is None else roms
-    plan = _plan(image, entry, segments, roms, ntsc, chips, inputs)
+    plan = _plan(image, entry, segments, roms, ntsc, chips, inputs, drives)
     total = _total(frames, plan.m)
     cand, wrote = _candidates(plan, total, progress)
     found, _, _, end = _cuts(plan, total, cand, (), (), progress, wrote)
@@ -966,6 +944,7 @@ def who_writes(
     progress=False,
     chips=None,
     inputs=(),
+    drives=(),
 ):
     """:class:`WhoWrites` of ``lo..hi`` (inclusive; ``hi`` None: ``lo`` alone) in a run as
     :func:`states` runs it, up to the :class:`Cut` ``at`` (None if the run never reaches it):
@@ -974,7 +953,7 @@ def who_writes(
     # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     hi = lo if hi is None else hi
     roms = real_roms() if roms is None else roms
-    plan = _plan(image, entry, segments, roms, ntsc, chips, inputs)
+    plan = _plan(image, entry, segments, roms, ntsc, chips, inputs, drives)
     until = _at(plan, _total(frames, plan.m), [at], progress)[0]
     if until is None:
         return None
