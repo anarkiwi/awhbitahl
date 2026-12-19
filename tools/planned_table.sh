@@ -1,10 +1,11 @@
 #!/bin/sh
 # usage: tools/planned_table.sh OUT_DIR  -- every curated tune and variant by tools/planned_facts.py
-# against the references of out/ref, one JSON line each in OUT_DIR/table.jsonl
+# against the references of out/ref, one JSON line each in OUT_DIR/table.jsonl; $GI is the
+# gravity-inversion checkout, $CLOSURE its directory of curated tunes and variants
 set -e
 W=$(cd "$(dirname "$0")/.." && pwd)
-G=/scratch/claude/anarkiwi/re/gravity-inversion
-CL=$G/.claude/worktrees/gi-closure/out/closure
+G=${GI:?set GI to the gravity-inversion checkout}
+CL=${CLOSURE:-$G/out/closure}
 mkdir -p "$1"
 "$W/tools/stack.sh" python tools/planned_facts.py --ref out/ref \
   "$CL/skydive.sid" "$CL/commando.sid" "$CL/emomyst.sid" "$G/fixtures/Ghouls_n_Ghosts.sid" \

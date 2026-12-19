@@ -33,8 +33,8 @@ from awhbitahl._native import (
     Valued,
     follow_units,
     least_period,
-    repeat_of,
     periods_of,
+    repeat_of,
 )
 
 __all__ = [
@@ -62,7 +62,7 @@ __all__ = [
 
 
 class Cancel:
-    """A cancellation scope for threads over awhbitahl's drives and jennings' alike: each
+    """A cancellation scope for threads over the drives of awhbitahl and jennings alike: each
     thread that enters it has every drive it runs asked to stop once :meth:`cancel` is called
     (from any thread), until it leaves."""
 
