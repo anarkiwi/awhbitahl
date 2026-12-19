@@ -526,15 +526,16 @@ def _exact(out, closed, added):
     if out.kind == "units apart, each repeating":
         return {**base, "by": "taint", "only_claimed": none}
     shut = [c for c in closed if c is not None]
-    reached = all(
-        c["unreached"] == 0 and c["partition"] and c["start_reached"] and not c["refined"]
-        for c in shut
-    )
     if not any(added.values()):
         return {**base, "by": "sandwich", "only_claimed": none}
-    if reached:
+    lone = {
+        "classes": sum(c["only_classes"] for c in shut),
+        "fetches": sum(len(c["only_fetched"]) for c in shut),
+        "unfollowed": sum(not c["witnesses"] or not c["start_reached"] for c in shut),
+    }
+    if not any(lone.values()):
         return {**base, "by": "congruence", "only_claimed": none}
-    return {**base, "claim": "bound", "by": "closure", "only_claimed": added}
+    return {**base, "claim": "bound", "by": "closure", "only_claimed": {**added, **lone}}
 
 
 def _noted(seen):
@@ -559,10 +560,23 @@ def _sizes(noted):
     }
 
 
-def _valued(seen, out, noted, early):
+def _unstored(closed):
+    """``{address: values}`` only situations no call reaches store, of units whose calls
+    were followed through their closure."""
+    shut = [c for c in closed if c is not None]
+    if any(not c["witnesses"] or not c["start_reached"] for c in shut):
+        return {}
+    real = {tuple(x) for c in shut for x in c["real_stored"]}
+    out = {}
+    for a, v in {tuple(x) for c in shut for x in c["only_stored"]} - real:
+        out.setdefault(a, set()).add(v)
+    return out
+
+
+def _valued(seen, out, noted, early, lone):
     """``(accesses, edges, Valued)`` of the facts ``noted`` holds, as
     :func:`~awhbitahl.runfacts.composed_valued` builds them from a composition's runs;
-    ``early`` the bytes loaded before stored."""
+    ``early`` the bytes loaded before stored, ``lone`` the values no call stores."""
     state, pc = seen.state, seen.pc
     keys = noted["accesses"]
     acc = {}
@@ -596,7 +610,7 @@ def _valued(seen, out, noted, early):
     fetched = {a: tuple(v) for a, v in F.widened(fetched, wide).items() if a not in left}
     held = dict(zip(noted["stored"][0], R._bits(noted["stored"][1], len(noted["stored"][0]))))  # pylint: disable=protected-access
     values = {
-        a: tuple(sorted({int(image[a])} | held.get(a, set())))
+        a: tuple(sorted({int(image[a])} | held.get(a, set()) - lone.get(a, set())))
         for a in np.flatnonzero(data).tolist()
         if a in feed or a not in held
     }
@@ -646,7 +660,7 @@ def certify(states, pc, volatile, limit=LIMIT):
         t = time.perf_counter()
         out, seen, closed, noted, early, spent, added = _one(state, pc, volatile, limit)
         t1 = time.perf_counter()
-        mine, mine_edges, got[state] = _valued(seen, out, noted, early)
+        mine, mine_edges, got[state] = _valued(seen, out, noted, early, _unstored(closed))
         spent["facts"] = time.perf_counter() - t1
         edges.update(mine_edges)
         shut = [c for c in closed if c is not None]
@@ -659,7 +673,7 @@ def certify(states, pc, volatile, limit=LIMIT):
             "kind": out.kind,
             "strategy": out.strategy,
             "units": [[list(u.segs), u.kind, u.orbit or u.lam] for u in out.units],
-            "closed": [dict(c) for c in shut],
+            "closed": [{k: len(v) if isinstance(v, list) else v for k, v in c.items()} for c in shut],
             **got[state].record(),
             "assumed": [],
             "cost": {

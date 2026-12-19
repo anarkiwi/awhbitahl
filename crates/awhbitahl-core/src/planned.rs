@@ -39,8 +39,21 @@ struct Fast<'a> {
     n: &'a mut Noted,
     hot: &'a mut [bool],
     log: &'a mut Vec<(u16, u8)>,
+    floor: Option<&'a Floor>,
+    extra: &'a mut Vec<(bool, u16, u8)>,
     class: Fx,
     at: u16,
+}
+
+/// The values stores left and fetches met in the calls observed, per byte.
+struct Floor {
+    stored: Vec<[u64; 4]>,
+    fetched: Vec<[u64; 4]>,
+}
+
+#[inline(always)]
+fn has(bits: &[[u64; 4]], a: usize, v: u8) -> bool {
+    bits[a][v as usize >> 6] >> (v & 63) & 1 != 0
 }
 
 impl Bus for Fast<'_> {
@@ -54,6 +67,11 @@ impl Bus for Fast<'_> {
         self.log.push((addr, self.ram.0[addr as usize]));
         self.hot[addr as usize] = true;
         self.n.wrote(addr, v);
+        if let Some(f) = self.floor {
+            if !has(&f.stored, addr as usize, v) && has(&self.n.stored, addr as usize, v) {
+                self.extra.push((true, addr, v));
+            }
+        }
         self.ram.0[addr as usize] = v;
     }
 
@@ -83,6 +101,9 @@ impl Bus for Fast<'_> {
             key = key << 8 ^ v as u64;
             if self.hot[a] {
                 self.n.fetched[a][v as usize >> 6] |= 1 << (v & 63);
+                if self.floor.is_some_and(|f| !has(&f.fetched, a, v)) {
+                    self.extra.push((false, a as u16, v));
+                }
             }
         }
         self.class.add(key);
@@ -234,6 +255,9 @@ pub struct Observation {
     pub classes: Vec<Class>,
     w: Watcher,
     log: Vec<(u16, u8)>,
+    floor: Option<Floor>,
+    extra: Vec<(bool, u16, u8)>,
+    known: Vec<usize>,
 }
 
 /// How a run of calls ended early.
@@ -281,6 +305,9 @@ impl Observation {
             classes: Vec::new(),
             w: Watcher::new(),
             log: Vec::new(),
+            floor: None,
+            extra: Vec::new(),
+            known: Vec::new(),
         }
     }
 
@@ -361,6 +388,8 @@ impl Observation {
             n: &mut self.noted,
             hot: &mut self.hot,
             log: &mut self.log,
+            floor: self.floor.as_ref(),
+            extra: &mut self.extra,
             class: Fx::default(),
             at: 0,
         };
@@ -660,14 +689,20 @@ pub struct Closed {
     pub classes: u64,
     /// The phases of the links' sources against the core's: 0 where the reach is not computed.
     pub witnesses: u64,
-    pub sweeps: u64,
+    /// The periods of the core the calls take from the closure's start to a state met before.
+    pub laps: u64,
     /// The situations and nodes no call reaches.
     pub unreached: u64,
     pub unreached_nodes: u64,
-    /// Whether each phase's nodes take each witness phase exactly once.
-    pub partition: bool,
-    /// Whether the state the closure starts from is one the reach holds.
+    /// Whether the calls from the closure's start stay within its situations.
     pub start_reached: bool,
+    /// The classes not seen before that only situations no call reaches run.
+    pub only_classes: u64,
+    /// `(address, value)` only situations no call reaches store, and fetch.
+    pub only_stored: Vec<(u16, u8)>,
+    pub only_fetched: Vec<(u16, u8)>,
+    /// `(address, value)` past the calls observed that situations some call reaches store.
+    pub real_stored: Vec<(u16, u8)>,
 }
 
 fn gcd(a: u64, b: u64) -> u64 {
@@ -701,6 +736,15 @@ struct Closing<'a> {
     declared: Vec<Vec<bool>>,
     variable: Vec<bool>,
     classes: u64,
+    /// `(situation, stored, address, value)` past what the calls observed stored and fetched.
+    news: Vec<(u32, bool, u16, u8)>,
+    /// `(situation, segment, class)` of each run of a class the calls observed lack.
+    fresh: Vec<(u32, u32, u32)>,
+    /// Per segment, the classes the calls observed hold.
+    known: Vec<usize>,
+    /// What the situation being run adds to `news` and `fresh`.
+    pending: Vec<(bool, u16, u8)>,
+    ran: Vec<(u32, u32)>,
 }
 
 impl Observation {
@@ -752,6 +796,13 @@ impl Observation {
             cands.push(per);
             moduli.push(g);
         }
+        if self.floor.is_none() {
+            self.floor = Some(Floor {
+                stored: self.noted.stored.clone(),
+                fetched: self.noted.fetched.clone(),
+            });
+            self.known = self.segs.iter().map(Seg::classes).collect();
+        }
         let mut c = Closing {
             unit,
             nodes: FxMap::default(),
@@ -764,6 +815,11 @@ impl Observation {
             declared,
             variable,
             classes: 0,
+            news: Vec::new(),
+            fresh: Vec::new(),
+            known: self.known.clone(),
+            pending: Vec::new(),
+            ran: Vec::new(),
         };
         let rest: Vec<u8> = unit
             .rest
@@ -817,6 +873,11 @@ impl Observation {
                 c.conds.push((k as u8, sets[k][pick[k]].0));
             }
             let next = c.node((i + 1) % unit.lam, &next);
+            let k = c.steps.len() as u32;
+            let (pending, ran) = (std::mem::take(&mut c.pending), std::mem::take(&mut c.ran));
+            c.news
+                .extend(pending.into_iter().map(|(st, a, v)| (k, st, a, v)));
+            c.fresh.extend(ran.into_iter().map(|(seg, n)| (k, seg, n)));
             c.steps.push(Step {
                 node: n,
                 next,
@@ -867,6 +928,9 @@ impl Observation {
         for (&(a, _), &v) in unit.core.iter().zip(row).chain(unit.rest.iter().zip(rest)) {
             poke(&mut self.ram, a, v);
         }
+        c.pending.clear();
+        c.ran.clear();
+        self.extra.clear();
         let mut read = vec![false; unit.links.len()];
         let mut log: Vec<(u16, u8)> = Vec::new();
         let mut got = Ok(());
@@ -904,6 +968,10 @@ impl Observation {
             };
             if got.is_ok() {
                 got = self.held(c, si, n, exit);
+            }
+            c.pending.append(&mut self.extra);
+            if n >= c.known[s.seg] {
+                c.ran.push((s.seg as u32, n as u32));
             }
             let info = &self.segs[s.seg].info[n];
             for (k, l) in unit.links.iter().enumerate() {
@@ -1016,9 +1084,9 @@ impl Closing<'_> {
         })
     }
 
-    /// Which nodes and situations the calls reach, into `out`: a node at core phase `i` is
-    /// met at the calls `i + lam * q`, `q` a witness phase, and the witness phases of each
-    /// node are narrowed to those some step into it carries, to a fixed point.
+    /// Which nodes and situations the calls from the closure's start reach, into `out`: a
+    /// node at core phase `i` is met at the calls `i + lam * q`, `q` a witness phase, and the
+    /// calls are followed a period of the core at a time, as sets of witness phases.
     fn reach(&self, start: u32, out: &mut Closed) {
         let unit = self.unit;
         let keyed: Vec<usize> = (0..unit.links.len())
@@ -1042,83 +1110,92 @@ impl Closing<'_> {
             })
             .collect();
         let n = self.phase.len();
-        let mut b: Vec<u64> = (0..n).flat_map(|_| full.iter().copied()).collect();
-        let mut by_phase: Vec<Vec<u32>> = vec![Vec::new(); unit.lam as usize];
-        for (k, s) in self.steps.iter().enumerate() {
-            by_phase[self.phase[s.node as usize] as usize].push(k as u32);
+        let mut first = vec![self.steps.len() as u32; n + 1];
+        for (k, s) in self.steps.iter().enumerate().rev() {
+            first[s.node as usize] = k as u32;
         }
-        let mut into: Vec<Vec<u32>> = vec![Vec::new(); unit.lam as usize];
-        for (k, &i) in self.phase.iter().enumerate() {
-            into[i as usize].push(k as u32);
+        for k in (0..n).rev() {
+            first[k] = first[k].min(first[k + 1]);
         }
-        let mut masks: FxMap<(u8, u32, u8), Vec<u64>> = FxMap::default();
-        let mut acc = vec![0u64; n * words];
-        let mut carried = vec![0u64; words];
+        let mut lap = Lap {
+            c: self,
+            m,
+            words,
+            first,
+            b: vec![0u64; n * words],
+            masks: FxMap::default(),
+            touched: Vec::new(),
+            reached: Vec::new(),
+        };
+        let heads: Vec<u32> = (0..n as u32)
+            .filter(|&k| self.phase[k as usize] == 0)
+            .collect();
+        let mut map: FxMap<u32, Vec<(u32, Vec<u64>)>> = FxMap::default();
+        for &h in &heads {
+            let back = lap.run(&[(h, full.clone())]);
+            lap.clear();
+            map.insert(h, back);
+        }
+        let mut met: FxMap<u32, Vec<u64>> = FxMap::default();
+        let (mut at, mut q) = (start, 0u64);
+        out.start_reached = true;
         loop {
-            let mut changed = false;
-            out.sweeps += 1;
-            for (i, steps) in by_phase.iter().enumerate() {
-                let to = (i + 1) % unit.lam as usize;
-                for &t in &into[to] {
-                    acc[t as usize * words..(t as usize + 1) * words].fill(0);
-                }
-                for &k in steps {
-                    let s = &self.steps[k as usize];
-                    let src = s.node as usize * words;
-                    carried.copy_from_slice(&b[src..src + words]);
-                    for &(link, v) in &self.conds[s.at as usize..(s.at + s.n as u32) as usize] {
-                        let mask = self.witness(&mut masks, link, i as u64, v, m, words);
-                        for (c, w) in carried.iter_mut().zip(mask) {
-                            *c &= w;
-                        }
-                    }
-                    if to == 0 {
-                        rotate(&mut carried, m);
-                    }
-                    let dst = s.next as usize * words;
-                    for (a, c) in acc[dst..dst + words].iter_mut().zip(&carried) {
-                        *a |= c;
-                    }
-                }
-                for &t in &into[to] {
-                    let at = t as usize * words;
-                    for w in 0..words {
-                        let narrowed = b[at + w] & acc[at + w];
-                        changed |= narrowed != b[at + w];
-                        b[at + w] = narrowed;
-                    }
-                }
-            }
-            if !changed {
+            let bits = met.entry(at).or_insert_with(|| vec![0u64; words]);
+            if bits[q as usize / 64] >> (q % 64) & 1 != 0 {
                 break;
             }
-        }
-        for s in &self.steps {
-            let src = s.node as usize * words;
-            carried.copy_from_slice(&b[src..src + words]);
-            let i = self.phase[s.node as usize] as u64;
-            for &(link, v) in &self.conds[s.at as usize..(s.at + s.n as u32) as usize] {
-                let mask = self.witness(&mut masks, link, i, v, m, words);
-                for (c, w) in carried.iter_mut().zip(mask) {
-                    *c &= w;
+            bits[q as usize / 64] |= 1 << (q % 64);
+            out.laps += 1;
+            q = (q + 1) % m;
+            let to = map[&at]
+                .iter()
+                .find(|(_, w)| w[q as usize / 64] >> (q % 64) & 1 != 0);
+            match to {
+                Some(&(next, _)) => at = next,
+                None => {
+                    out.start_reached = false;
+                    break;
                 }
             }
-            out.unreached += carried.iter().all(|&w| w == 0) as u64;
         }
+        lap.reached = vec![false; self.steps.len()];
+        let seeds: Vec<(u32, Vec<u64>)> = met.into_iter().collect();
+        lap.run(&seeds);
+        let reached = lap.reached;
+        out.unreached = reached.iter().filter(|&&r| !r).count() as u64;
+        let b = lap.b;
         let empty = |k: usize| b[k * words..(k + 1) * words].iter().all(|&w| w == 0);
         out.unreached_nodes = (0..n).filter(|&k| empty(k)).count() as u64;
-        out.partition = into.iter().all(|nodes| {
-            let mut all = vec![0u64; words];
-            let mut count = 0u64;
-            for &t in nodes {
-                for (a, w) in all.iter_mut().zip(&b[t as usize * words..]) {
-                    *a |= w;
-                    count += w.count_ones() as u64;
-                }
+        let mut real: FxSet<(bool, u16, u8)> = FxSet::default();
+        let mut claimed: FxSet<(bool, u16, u8)> = FxSet::default();
+        for &(k, st, a, v) in &self.news {
+            if reached[k as usize] {
+                real.insert((st, a, v));
+            } else {
+                claimed.insert((st, a, v));
             }
-            count == m && all == full
-        });
-        out.start_reached = b[start as usize * words] & 1 != 0;
+        }
+        for &(st, a, v) in claimed.difference(&real) {
+            if st {
+                out.only_stored.push((a, v));
+            } else {
+                out.only_fetched.push((a, v));
+            }
+        }
+        out.real_stored = real.iter().filter(|r| r.0).map(|r| (r.1, r.2)).collect();
+        out.real_stored.sort_unstable();
+        out.only_stored.sort_unstable();
+        out.only_fetched.sort_unstable();
+        let mut run: FxSet<(u32, u32)> = FxSet::default();
+        let mut lone: FxSet<(u32, u32)> = FxSet::default();
+        for &(k, seg, class) in &self.fresh {
+            if reached[k as usize] {
+                run.insert((seg, class));
+            } else {
+                lone.insert((seg, class));
+            }
+        }
+        out.only_classes = lone.difference(&run).count() as u64;
     }
 
     /// The witness phases `q` at which link `link` holds masked value `v` at core phase `i`:
@@ -1144,6 +1221,90 @@ impl Closing<'_> {
             }
             bits
         })
+    }
+}
+
+/// One period of a closed unit's core, followed as sets of witness phases.
+struct Lap<'a, 'b> {
+    c: &'a Closing<'b>,
+    m: u64,
+    words: usize,
+    /// Per node, where its situations start.
+    first: Vec<u32>,
+    /// Per node, the witness phases it is met at.
+    b: Vec<u64>,
+    masks: FxMap<(u8, u32, u8), Vec<u64>>,
+    touched: Vec<u32>,
+    /// Per situation, whether some witness phase runs it; empty where not asked for.
+    reached: Vec<bool>,
+}
+
+impl Lap<'_, '_> {
+    /// Follow `seeds` (nodes at core phase 0 with their witness phases) through one period:
+    /// the nodes at phase 0 they come back to, with the witness phases they do so at.
+    fn run(&mut self, seeds: &[(u32, Vec<u64>)]) -> Vec<(u32, Vec<u64>)> {
+        let (c, words) = (self.c, self.words);
+        let lam = c.unit.lam;
+        let mut layer: Vec<u32> = Vec::new();
+        for (node, bits) in seeds {
+            let at = *node as usize * words;
+            self.b[at..at + words].copy_from_slice(bits);
+            layer.push(*node);
+            self.touched.push(*node);
+        }
+        let mut back: FxMap<u32, Vec<u64>> = FxMap::default();
+        let mut carried = vec![0u64; words];
+        for i in 0..lam {
+            let mut next: Vec<u32> = Vec::new();
+            for &node in &layer {
+                let src = node as usize * words;
+                let steps = self.first[node as usize]..self.first[node as usize + 1];
+                for k in steps {
+                    let s = &c.steps[k as usize];
+                    carried.copy_from_slice(&self.b[src..src + words]);
+                    for &(link, v) in &c.conds[s.at as usize..(s.at + s.n as u32) as usize] {
+                        let mask = c.witness(&mut self.masks, link, i, v, self.m, words);
+                        for (w, x) in carried.iter_mut().zip(mask) {
+                            *w &= x;
+                        }
+                    }
+                    if carried.iter().all(|&w| w == 0) {
+                        continue;
+                    }
+                    if !self.reached.is_empty() {
+                        self.reached[k as usize] = true;
+                    }
+                    if i + 1 == lam {
+                        rotate(&mut carried, self.m);
+                        let to = back.entry(s.next).or_insert_with(|| vec![0u64; words]);
+                        for (a, w) in to.iter_mut().zip(&carried) {
+                            *a |= w;
+                        }
+                        continue;
+                    }
+                    let dst = s.next as usize * words;
+                    if self.b[dst..dst + words].iter().all(|&w| w == 0) {
+                        next.push(s.next);
+                        self.touched.push(s.next);
+                    }
+                    for (a, w) in self.b[dst..dst + words].iter_mut().zip(&carried) {
+                        *a |= w;
+                    }
+                }
+            }
+            layer = next;
+        }
+        let mut back: Vec<(u32, Vec<u64>)> = back.into_iter().collect();
+        back.sort_unstable();
+        back
+    }
+
+    /// Forget the witness phases of every node a run touched.
+    fn clear(&mut self) {
+        for node in self.touched.drain(..) {
+            let at = node as usize * self.words;
+            self.b[at..at + self.words].fill(0);
+        }
     }
 }
 

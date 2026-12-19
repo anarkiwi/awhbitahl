@@ -2597,11 +2597,14 @@ impl PyObservation {
         out.set_item("situations", c.situations)?;
         out.set_item("classes", c.classes)?;
         out.set_item("witnesses", c.witnesses)?;
-        out.set_item("sweeps", c.sweeps)?;
+        out.set_item("laps", c.laps)?;
         out.set_item("unreached", c.unreached)?;
         out.set_item("unreached_nodes", c.unreached_nodes)?;
-        out.set_item("partition", c.partition)?;
         out.set_item("start_reached", c.start_reached)?;
+        out.set_item("only_classes", c.only_classes)?;
+        out.set_item("only_stored", c.only_stored)?;
+        out.set_item("only_fetched", c.only_fetched)?;
+        out.set_item("real_stored", c.real_stored)?;
         Ok(out)
     }
 }

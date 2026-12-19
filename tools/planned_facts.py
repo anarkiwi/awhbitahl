@@ -1,6 +1,6 @@
 """Facts of PSID files by one observation and the proof its model chooses (docs/planned.md).
 
-python tools/planned_facts.py SID... [--ref DIR] [--out DIR] [--kinds] [--songs N]
+python tools/planned_facts.py SID... [--ref DIR] [--out DIR] [--kinds] [--songs N] [--record]
 """
 
 import argparse
@@ -33,7 +33,7 @@ def kinds(path, songs):
         print("\n".join("  " + line for line in P.table(out)), flush=True)
 
 
-def row(path, ref, out):
+def row(path, ref, out, record=False):
     """One result line of ``path`` certified, compared with its reference in ``ref``."""
     name = pathlib.Path(path).stem
     play, states = states_of(path)
@@ -47,6 +47,9 @@ def row(path, ref, out):
         with open(pathlib.Path(out) / f"{name}.pkl", "wb") as f:
             pickle.dump(facts, f)
     recs = facts.certificates
+    if record:
+        keys = ("kind", "strategy", "units", "closed", "cost", "exact")
+        print(json.dumps({k: recs[0][k] for k in keys}, indent=1, default=str))
     got = {
         "tune": name,
         "songs": len(recs),
@@ -83,13 +86,15 @@ def main(argv=None):
     ap.add_argument("--ref", help="directory of tools/reference_facts.py pickles")
     ap.add_argument("--out", help="directory to pickle the facts in")
     ap.add_argument("--kinds", action="store_true", help="observe and model only")
+    ap.add_argument("--record", action="store_true", help="print the first song's record")
     ap.add_argument("--songs", type=int, default=1, help="with --kinds, the songs modelled")
     args = ap.parse_args(argv)
     for path in args.sids:
         if args.kinds:
             kinds(path, args.songs)
         else:
-            print(json.dumps(row(path, args.ref, args.out), default=str), flush=True)
+            got = row(path, args.ref, args.out, args.record)
+            print(json.dumps(got, default=str), flush=True)
     return 0
 
 
