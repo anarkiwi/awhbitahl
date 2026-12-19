@@ -48,8 +48,8 @@ One JSON record per element:
              "i": null, "base": null, "y": null},
  "origins": [
    {"origin": "song", "state": "0",
-    "entries": [{"entry": 4096, "route": "composed", "closed": true, "calls": 12,
-                 "exact": "exact"}]},
+    "entries": [{"entry": 4096, "route": "composed", "kind": "units linked", "closed": true,
+                 "calls": 4096, "exact": "exact", "by": "congruence"}]},
    {"origin": "synthetic", "run": 0, "side": [4120, 4122], "source": "0", "call": 0,
     "round": 1, "regs": [0, 0, 48], "exact": "exact",
     "changed": [{"loc": 4202, "mask": 1, "value": 1, "kind": "song data",
@@ -59,9 +59,11 @@ One JSON record per element:
  "exact": "exact"}
 ```
 
-- `entries`: per entry certified from the state, its route (`form` of the record), whether a
-  unit is closed, its calls and its claim: `exact`, or `upper-bound` for a closed composition
-  not sandwiched.
+- `entries`: per entry certified from the state, its route (`form` of the record), its `kind`
+  ([planned](planned.md#decision-table): `whole state repeats`, `units apart, each repeating`
+  or `units linked`), whether a unit is closed, its calls, its claim (`exact.claim` of the
+  record) and what makes it exact (`exact.by`: `determinism`, `taint`, `congruence`,
+  `sandwich`, ...). A record without `exact` claims `exact` unless a unit is closed.
 - `changed[].kind`: the domain's kind of the byte when the run was accepted (`stored`,
   `init-only`, `song data` or `fixed`); `stores`, the stores naming it, each `song`
   (certified) or `synthetic`, or one `none` where no store names it.

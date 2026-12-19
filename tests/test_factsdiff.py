@@ -3,13 +3,14 @@
 import json
 import pickle
 
+import fixtures as X
 import progs as W
 import pytest
 import test_synth as TS
 
 from awhbitahl import facts as F
 from awhbitahl import factsdiff as D
-from awhbitahl import runfacts
+from awhbitahl import planned, synth
 
 
 @pytest.fixture(scope="module", name="pair")
@@ -93,8 +94,25 @@ d1:     .byte 9
     )
     one = bytearray(img)
     one[lab["f"]] = 1
-    a = runfacts.certify([bytes(img)], lab["play"], [W.IO])
-    b = runfacts.certify([bytes(img), bytes(one)], lab["play"], [W.IO])
+    a = planned.certify([bytes(img)], lab["play"], [W.IO])
+    b = planned.certify([bytes(img), bytes(one)], lab["play"], [W.IO])
     out = D.compare(a, b)
     (rec,) = [r for r in out["access"]["added"] if r["element"]["addr"] == lab["d1"]]
     assert [o["state"] for o in rec["origins"]] == ["1"]
+
+
+def test_a_closed_unit_s_synth_result_against_its_song_names_the_runs():
+    """A closed unit's sides are closed from its observation's classes: the run taking the
+    first, a phase no call meets, also reaches the store behind the second, which the diff
+    adds as given by that run alone."""
+    ram, _ = X.image(X.TWINS_SLOW)
+    states = [bytes(ram)]
+    facts = planned.certify(states, X.PLAY, X.VOLATILE)
+    assert facts.certificates[0]["closed"]
+    got = synth.synth(states, X.PLAY, X.VOLATILE, facts, quiet=True)
+    out = D.compare(facts, got)
+    assert {s["to"] for s in out["sides"]} == {"closed"} and not out["access"]["removed"]
+    (store,) = [r for r in out["access"]["added"] if r["element"]["store"]]
+    assert (store["element"]["pc"], store["element"]["addr"]) == (got.sides[1].target, 0xB406)
+    assert [o["run"] for o in store["origins"]] == [0]
+    assert [r.side for r in got.runs] == [got.sides[0][:2]]

@@ -53,9 +53,11 @@ def _entry(rec):
     return {
         "entry": rec.get("entry"),
         "route": rec.get("form"),
+        "kind": rec.get("kind"),
         "closed": bool(rec.get("closed", False)),
         "calls": rec.get("calls"),
         "exact": _claim(rec),
+        "by": rec.get("exact", {}).get("by"),
     }
 
 
@@ -297,7 +299,8 @@ def _text(rec):
     names = []
     for o in rec["origins"]:
         if o["origin"] == "song":
-            names.append(f"state {o['state']} ({', '.join(e['route'] for e in o['entries'])})")
+            routes = ", ".join(e["kind"] or e["route"] for e in o["entries"])
+            names.append(f"state {o['state']} ({routes})")
         else:
             ch = " ".join(f"${c['loc']:04X}&{c['mask']:02X}={c['value']:02X}" for c in o["changed"])
             names.append(f"run {o['run']} side ${o['side'][0]:04X}->${o['side'][1]:04X} [{ch}]")
