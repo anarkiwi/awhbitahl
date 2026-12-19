@@ -3,6 +3,9 @@ side closed by a run that changes only the bits it needs, proven unreachable, ne
 address no state reads, or reached only in a later frontier."""
 
 import dataclasses
+import importlib
+import pathlib
+import pickle
 
 import fixtures as X
 import numpy as np
@@ -678,25 +681,26 @@ spare:  .byte 0
 
 
 #: Two copies of a compare on a voice's song byte. Voice 0's has a join just before its
-#: compare (the songs take its gate both ways), so its chain is the compare alone and no
-#: candidate of its own sets its byte; voice 1's chain reaches its byte.
+#: compare (the songs take its gate both ways), so its chain is the compare alone; voice 1's
+#: chain reaches its byte. Voice 1's copy comes first, so its side closes before voice 0's
+#: is searched, and voice 0's tries the carried change before its own candidates.
 COPIES = """
 play:   LDX cur
-        LDA m0
-        CPX #$00
-        BEQ j0
-        NOP
-j0:     CMP #$05
-b0:     BNE n0
-a0:     STA $C000
-n0:     LDA m1
+        LDA m1
         CPX #$07
         BEQ j1
         NOP
 j1:     CMP #$05
 b1:     BNE n1
 a1:     STA $C001
-n1:     LDA cur
+n1:     LDA m0
+        CPX #$00
+        BEQ j0
+        NOP
+j0:     CMP #$05
+b0:     BNE n0
+a0:     STA $C000
+n0:     LDA cur
         EOR #$01
         STA cur
         RTS
@@ -919,3 +923,213 @@ def test_a_self_modifying_count_in_three_copies():
     assert side(got, labels["b1"], labels["i1"]).outcome == "closed"
     assert side(got, labels["b2"], labels["i2"]).outcome == "unreachable"
     assert synth.unproven(facts, got) == {labels["i1"]: frozenset({labels["o1"] + 1})}
+
+
+#: A ``JSR`` whose operand play patches from a table entry before a join: the chain to the
+#: ``JSR`` holds only the operand, stored in the call before it is read.
+PATCHED_JOIN = """
+play:   LDX cur
+ld:     LDA tab,X
+        STA go+1
+        CPX #$01
+        BEQ join
+        NOP
+join:   LDY #$00
+go:     JSR hd0
+        INX
+        CPX #$02
+        BNE keep
+        LDX #$00
+keep:   STX cur
+        RTS
+cur:    .byte 0
+tab:    .byte lo(hd0),lo(hd1)
+        .org $1100
+hd0:    RTS
+hd1:    RTS
+        .byte $60,$60,$60,$60,$60
+hd2:    STA $C000
+        RTS
+"""
+
+
+def test_a_patched_operand_stored_before_a_join_takes_its_entry_s_cube():
+    """The handler no table entry names closes by the entry the call reads set to its low
+    byte, which differs from every entry in more than one bit."""
+    img, lab = W.assemble(PATCHED_JOIN, 0x1000)
+    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
+    table = {
+        "pc": lab["go"],
+        "operands": [lab["go"] + 1],
+        "loads": [(lab["ld"], lab["tab"], lab["tab"], lab["tab"] + 2)],
+        "entries": [0, 1],
+        "targets": [lab["hd0"], lab["hd1"], lab["hd2"]],
+    }
+    got = synth.synth(
+        [State("song", bytes(img), (), ())],
+        lab["play"],
+        [W.IO],
+        facts,
+        dispatch=[table],
+        quiet=True,
+    )
+    assert side(got, lab["go"], lab["hd2"]).outcome == "closed"
+    (run,) = [r for r in got.runs if r.side == (lab["go"], lab["hd2"])]
+    assert run.changed == ((lab["tab"], 0xFF, lab["hd2"] & 0xFF),)
+
+
+#: A handler a patched ``JMP`` reaches in one of two calls; its branch tests a byte both
+#: calls read alike before the ``JMP``.
+DISPATCHED_TEST = """
+play:   LDX cur
+        LDA tlo,X
+        STA go+1
+        LDA val
+go:     JMP hd0
+hd0:    JMP next
+hd1:
+br:     BEQ arm
+        JMP next
+arm:    STA $C000
+next:   INX
+        CPX #$02
+        BNE keep
+        LDX #$00
+keep:   STX cur
+        RTS
+cur:    .byte 0
+val:    .byte 5
+tlo:    .byte lo(hd0),lo(hd1)
+"""
+
+
+def test_a_side_past_a_patched_jump_is_tried_where_the_jump_reaches_it():
+    """The situations of the handler's side are the calls the ``JMP`` sends there, not every
+    call making the chain's accesses before it: the call that runs the handler closes it."""
+    got, lab = synthesized(DISPATCHED_TEST)
+    s = side(got, lab["br"], lab["arm"])
+    assert s.outcome == "closed"
+    (run,) = [r for r in got.runs if r.side == (lab["br"], lab["arm"])]
+    assert run.changed == ((lab["val"], 0xFF, 0),)
+
+
+#: Two copies of a self-modifying test: the songs run copy 1, which counts its operand, and
+#: never copy 0, whose operand only a synthetic run's ``INC`` stores.
+COPY_OPERANDS = """
+play:   LDA flag
+br:     BEQ one
+zero:   LDY #$00
+b0:     BNE a0
+        INC zero+1
+        RTS
+a0:     STA $C000
+        RTS
+one:    LDY #$00
+b1:     BNE a1
+        INC one+1
+        RTS
+a1:     STA $C001
+        RTS
+flag:   .byte 0
+"""
+
+
+def test_no_run_varies_an_object_s_byte_only_a_synthetic_store_writes():
+    """Copy 0's operand is an object's byte play never stores; once a run's ``INC`` stores
+    it, it holds the states' value, as a song-data byte would, and no run varies it."""
+    img, lab = W.assemble(COPY_OPERANDS, 0x1000)
+    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
+    ops = (lab["zero"] + 1, lab["one"] + 1)
+    got = synth.synth(
+        [State("song", bytes(img), (), ())],
+        lab["play"],
+        [W.IO],
+        facts,
+        objects=[ops],
+        quiet=True,
+    )
+    assert side(got, lab["br"], lab["zero"]).outcome == "closed"
+    bad = set().union(*synth.unproven(facts, got).values())
+    assert bad == {ops[0]}
+    assert not [loc for r in got.runs for loc, _, _ in r.changed if loc in bad]
+    assert side(got, lab["b0"], lab["a0"]).outcome != "closed"
+
+
+def test_synth_side_traces_a_saved_song_set(tmp_path, capsys, monkeypatch):
+    """``tools/synth_side.py`` prints the named side's need, its candidates and its outcome,
+    and pickles the result it traced."""
+    monkeypatch.syspath_prepend(str(pathlib.Path(__file__).parent.parent / "tools"))
+    synth_side = importlib.import_module("synth_side")
+    img, lab = W.assemble(SONG_DATA, 0x1000)
+    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
+    saved = tmp_path / "song.pkl"
+    saved.write_bytes(
+        pickle.dumps(
+            {
+                "play": lab["play"],
+                "volatile": [W.IO],
+                "states": [("song", bytes(img), ())],
+                "facts": tuple(getattr(facts, f.name) for f in dataclasses.fields(facts)),
+            }
+        )
+    )
+    out = tmp_path / "synth.pkl"
+    side_arg = f"${lab['br']:04X}:${lab['arm']:04X}"
+    assert synth_side.main([str(saved), side_arg, "--out", str(out)]) == 0
+    text = capsys.readouterr().out
+    assert f"${lab['br']:04X}->${lab['arm']:04X} need:" in text
+    assert "accepted" in text and f"${lab['br']:04X}->${lab['arm']:04X} closed" in text
+    assert synth_side.parse_side("0x10") == (0x10, None)
+    assert synth_side.changes_text(((synth.REG + 1, 1, 1),)) == "x&01=01"
+    assert side(pickle.loads(out.read_bytes()), lab["br"], lab["arm"]).outcome == "closed"
+
+
+#: A command stream: each command byte steps an operand down, then the note's ``INC`` of it
+#: counts back; only two commands in one call leave it other than 0 after the ``INC``.
+TWO_COMMANDS = """
+play:   LDY cur
+next:   LDA stream,Y
+cmd:    BPL note
+        INY
+        DEC op+1
+        JMP next
+note:
+op:     LDX #$00
+skip:   BEQ done
+        INC op+1
+br:     BEQ done
+arm:    STA $C000
+done:   LDY cur
+        INY
+        CPY #$03
+        BNE keep
+        LDY #$00
+keep:   STY cur
+        RTS
+cur:    .byte 0
+stream: .byte $01,$01,$01,$01,$01
+"""
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="control-dependent changes are not tried: the arm needs a second command byte, "
+    "which no root or taint of its chain names",
+)
+def test_an_arm_two_commands_in_one_call_reach_is_closed():
+    """The operand only synthetic runs store holds 0 at entry; the arm is reached in one call
+    with two command bytes, the second a change no candidate tier proposes."""
+    got, lab = synthesized(TWO_COMMANDS)
+    assert side(got, lab["cmd"], lab["cmd"] + 2).outcome == "closed"
+    assert side(got, lab["br"], lab["arm"]).outcome == "closed"
+
+
+def test_two_commands_in_one_call_reach_the_arm_with_the_operand_at_its_states_value():
+    """The arm is not unreachable: with the operand at 0, two command bytes take it in one
+    certified call, and synth leaves it open, never unreachable."""
+    img, lab = W.assemble(TWO_COMMANDS, 0x1000)
+    img[lab["stream"]] = img[lab["stream"] + 1] = 0x81
+    call = synth.certify_call(bytes(img), lab["play"], [W.IO])
+    assert (lab["br"], lab["arm"]) in call.edges
+    got, _ = synthesized(TWO_COMMANDS)
+    assert side(got, lab["br"], lab["arm"]).outcome == "open"

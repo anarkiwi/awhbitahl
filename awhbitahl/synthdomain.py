@@ -161,8 +161,9 @@ def domain(
     darc-cyty's dispatch tables; ``tables`` ``[(pc, addresses)]`` each load's table bytes,
     those of them that are song data loads there may read (docs/synth.md, *Objects and
     dispatch tables*); ``played`` bytes some run of play stores, certified or not, which are
-    not song data: where no certified call stores one, it holds the states' values."""
-    mems = [memory(s) for s in states]
+    then neither song data nor an object's varied bytes: where no certified call stores one,
+    it holds the states' values."""
+    mems, played = [memory(s) for s in states], frozenset(played)
     loaded, written, code = footprint(facts, mems[0])
     vol = masks.mask(volatile)
     keep = ~vol
@@ -175,7 +176,9 @@ def domain(
     song = loaded & ~written & ~code & keep
     song[sorted(by_init)] = False
     song[sorted(played)] = False
-    mates = {a: m for a, m in _mates(written, keep, objects).items() if not song[a]}
+    mates = {
+        a: m for a, m in _mates(written, keep, objects).items() if not song[a] and a not in played
+    }
     stored = frozenset(np.flatnonzero(written & keep).tolist()) | frozenset(mates)
     init_only = [a for a in sorted(by_init) if keep[a] and a not in stored and not code[a]]
     init = {a: tuple(sorted(set(at[:, a].tolist()))) for a in init_only if differ[a]}
