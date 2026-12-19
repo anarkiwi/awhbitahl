@@ -43,7 +43,7 @@ def reference(path, out):
     play, states = states_of(path)
     t = time.perf_counter()
     try:
-        got = {"facts": R.certify(states, play, volatile())}
+        got = {"facts": R.routed(states, play, volatile())}
     except R.Unproven as e:
         got = {"facts": None, "unproven": str(e)}
     got["seconds"] = time.perf_counter() - t

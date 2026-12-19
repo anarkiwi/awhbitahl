@@ -160,19 +160,13 @@ def test_a_state_with_no_count_is_certified_for_every_call_and_joined():
     both = R.certify([one, two], pc, X.VOLATILE, calls=[40, None])
     a = R.certify([one], pc, X.VOLATILE, calls=40)
     b = R.certify([two], pc, X.VOLATILE)
-    assert [c["scope"] if "scope" in c else None for c in both.certificates] == [
-        {"calls": 40},
-        None,
-    ]
+    assert [c["scope"] for c in both.certificates] == [{"calls": 40}, {"calls": None}]
     joined = F.joined([a, b], [one, two])
     for field in ("accesses", "edges", "states", "slots", "bases", "cells", "fetches", "scratch"):
         assert getattr(both, field) == getattr(joined, field), field
     assert F.certify([one, two], pc, X.VOLATILE, calls=[40, None]).cells == both.cells
 
 
-@pytest.mark.xfail(
-    strict=True, reason="facts.certify without calls is the old route until it is switched"
-)
 def test_every_call_claimed_is_one_thing_however_it_is_asked_for():
     """No count, a list of None and facts.certify with either give equal facts."""
     one, pc = image(X.PEER, (7, 11))

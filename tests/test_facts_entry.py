@@ -59,8 +59,8 @@ def test_a_stubs_call_is_the_call_of_play_entered_with_the_registers(regs):
 def test_facts_with_entry_registers_are_those_of_play_entered_with_them(values, memo_limit):
     ram, syms = _image()
     play, at = syms["play"], syms["spare"]
-    plain = F.certify([ram], play, values=values, memo_limit=memo_limit)
-    got = F.certify([ram], play, values=values, memo_limit=memo_limit, entry=((0, 2, 5, 0x31), at))
+    plain = F.routed([ram], play, values=values, memo_limit=memo_limit)
+    got = F.routed([ram], play, values=values, memo_limit=memo_limit, entry=((0, 2, 5, 0x31), at))
     assert plain.accesses[(play, False)] == {syms["tab"]}
     assert got.accesses[(play, False)] == {syms["tab"] + 2}
     assert set(got.proven) == {play} and got.proven == plain.proven
@@ -81,8 +81,8 @@ def test_the_registers_reach_what_the_plain_entry_does_not():
         + "extra !byte 0\n"
     )
     play = syms["play"]
-    plain = F.certify([ram], play)
-    got = F.certify([ram], play, entry=((0, 1, 0, 0x30), syms["spare"]))
+    plain = F.routed([ram], play)
+    got = F.routed([ram], play, entry=((0, 1, 0, 0x30), syms["spare"]))
     inc = next(q for q, st in got.accesses if st and got.accesses[(q, st)] == {syms["extra"]})
     assert inc in got.executed and inc not in plain.executed
 
@@ -91,8 +91,8 @@ def test_a_play_that_touches_its_stub_is_unproven():
     ram, syms = _image(INDEXED.replace("    tya\n", "    lda spare+3\n    tya\n"))
     play, at = syms["play"], syms["spare"]
     with pytest.raises(F.Unproven, match="entry stub at \\$%04X" % (at + 3)):
-        F.certify([ram], play, entry=((0, 0, 0, 0x30), at))
+        F.routed([ram], play, entry=((0, 0, 0, 0x30), at))
     with pytest.raises(ValueError, match="within the image"):
-        F.certify([ram], play, entry=((0, 0, 0, 0x30), 0xFFFA))
+        F.routed([ram], play, entry=((0, 0, 0, 0x30), 0xFFFA))
     with pytest.raises(ValueError, match="machine"):
-        F.certify([ram], play, entry=((0, 0, 0, 0x30), at), machine=object())
+        F.routed([ram], play, entry=((0, 0, 0, 0x30), at), machine=object())

@@ -61,8 +61,8 @@ def test_passes_restores_and_compositions_are_counted():
 
 def test_certify_records_the_route_used_and_is_deterministic(short):
     img, labels = short
-    one = R.certify([img], labels["play"], [W.IO]).certificates[0]["cost"]
-    two = R.certify([img], labels["play"], [W.IO]).certificates[0]["cost"]
+    one = R.routed([img], labels["play"], [W.IO]).certificates[0]["cost"]
+    two = R.routed([img], labels["play"], [W.IO]).certificates[0]["cost"]
     assert one == two
     used = [a for a in one["attempts"] if a["used"]]
     assert [a["route"] for a in used] == ["cover point"] and used[0]["outcome"] == "proved"
@@ -95,7 +95,7 @@ def test_a_composition_is_counted_against_its_route(monkeypatch):
 
 def test_the_tool_prints_each_record(short, tmp_path, capsys):
     img, labels = short
-    facts = R.certify([img], labels["play"], [W.IO])
+    facts = R.routed([img], labels["play"], [W.IO])
     path = tmp_path / "facts.pkl"
     path.write_bytes(pickle.dumps(facts))
     assert costreport.main([str(path), "--json"]) == 0
@@ -121,7 +121,7 @@ def test_the_skydive_miniature_counts(monkeypatch):
     """The composed route's work on skydive's shape, in counts."""
     monkeypatch.setattr(V, "COMPOSED_FIRST", True)
     ram, _ = TC.G.T.image(MINI)
-    facts = R.certify([bytes(ram)], TC.PLAY, [TC.IO])
+    facts = R.routed([bytes(ram)], TC.PLAY, [TC.IO])
     rec = facts.certificates[0]
     assert (rec["form"], rec["closed"]) == ("composed", True)
     assert rec["situations"][3] == (268, 134) and rec["sandwich"] == [1 << 20, 1 << 16]
@@ -154,7 +154,7 @@ def test_the_linked_miniature_s_unforced_route_counts():
     """Two voices, each reading the other's position, with a joint period past the limit: the
     unforced route meets skydive's refusals before composition proves it, in counts."""
     ram, _ = TS.image(TS.PEER, 151, 157)
-    facts = R.certify([bytes(ram)], TS.PLAY, [TC.IO], 20000)
+    facts = R.routed([bytes(ram)], TS.PLAY, [TC.IO], 20000)
     rec = facts.certificates[0]
     assert (rec["form"], rec["closed"], rec["calls"]) == ("composed", False, 151 * 157)
     got = rec["cost"]
@@ -175,4 +175,4 @@ def test_a_sandwich_whose_stored_cells_do_not_agree_within_its_bound_is_refused(
     monkeypatch.setattr(K, "SANDWICH", 1 << 15)
     ram, _ = TC.G.T.image(MINI)
     with pytest.raises(R.Unproven, match="cells, cells_open are not those of 32768 calls"):
-        R.certify([bytes(ram)], TC.PLAY, [TC.IO])
+        R.routed([bytes(ram)], TC.PLAY, [TC.IO])

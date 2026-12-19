@@ -32,7 +32,7 @@ def row(name):
     ram, pc = T.image(src, per)
     t = time.perf_counter()
     try:
-        theirs = R.certify([ram], pc, X.VOLATILE)
+        theirs = R.routed([ram], pc, X.VOLATILE)
     except R.Unproven:
         theirs = None
     old = time.perf_counter() - t

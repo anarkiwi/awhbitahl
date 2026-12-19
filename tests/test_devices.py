@@ -145,11 +145,11 @@ def test_a_device_gives_the_entry_registers():
     got = memo.orbit(machine(ram), PLAY, 0, MAX_CYCLES, 3000, volatile=IO, machine=mach)
     assert set(map(tuple, got[4]["devices"]["entry"])) == seen
     assert {x & 1 for _, x, _, p in seen} == {p & 1 for _, _, _, p in seen} == {0, 1}
-    facts = F.certify([ram], PLAY, machine=mach, workers=1)
+    facts = F.routed([ram], PLAY, machine=mach, workers=1)
     assert facts.entry == F.entry_sets(seen)
     assert facts.entry["c"] == (0, 1) and facts.entry["a"] == (0,)
     assert facts.driver == {(2, False), (2, True)}
-    assert F.certify([image("inc $10\nrts")[0]], PLAY, workers=1).entry is None
+    assert F.routed([image("inc $10\nrts")[0]], PLAY, workers=1).entry is None
 
 
 def test_a_device_writes_memory_as_calls_leave_only_where_it_says_so():
@@ -174,7 +174,7 @@ def test_entry_registers_from_a_device_refuse_the_runs_without_it():
     with pytest.raises(ValueError):
         V.certify(ram, PLAY, 1000, machine=regs)
     with pytest.raises(F.Unproven):
-        F.certify([ram], PLAY, machine=regs, memo_limit=10, workers=1)
+        F.routed([ram], PLAY, machine=regs, memo_limit=10, workers=1)
 
 
 def test_an_input_is_volatile_only_in_its_parts_banks():
@@ -233,7 +233,7 @@ LONG = """
 
 def test_facts_closure_on_the_machine():
     ram = bytes(image(LATCHED)[0])
-    facts = F.certify([ram], PLAY, ((0xB000, 0xC000),), machine=M.Machine([latch()], 1000))
+    facts = F.routed([ram], PLAY, ((0xB000, 0xC000),), machine=M.Machine([latch()], 1000))
     assert facts.proven == {PLAY: "closure"} and facts.certificates[0]["calls"] == 257
     assert facts.accesses[(PLAY, False)] == {0xB020}
 
@@ -241,12 +241,12 @@ def test_facts_closure_on_the_machine():
 def test_facts_values_on_the_machine_take_the_certificate_where_a_device_is_read():
     ram = bytes(image("lda $b020\nsta $b400\n" + LONG)[0])
     mach = M.Machine([latch()], 1000)
-    facts = F.certify(
+    facts = F.routed(
         [ram], PLAY, ((0xB000, 0xC000),), True, memo_limit=1 << 17, machine=mach, workers=1
     )
     assert facts.proven == {PLAY: "certificate"}
     quiet = bytes(image(LONG)[0])
-    facts = F.certify(
+    facts = F.routed(
         [quiet], PLAY, ((0xB000, 0xC000),), True, memo_limit=1 << 17, machine=mach, workers=1
     )
     assert facts.proven == {PLAY: "closure"}

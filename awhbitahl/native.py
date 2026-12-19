@@ -33,8 +33,8 @@ from awhbitahl._native import (
     Valued,
     follow_units,
     least_period,
-    repeat_of,
     periods_of,
+    repeat_of,
 )
 
 __all__ = [

@@ -48,11 +48,19 @@ def _exclude(volatile):
 
 def certify(states, pc, volatile, limit=LIMIT, *, calls=None):
     """The :class:`~awhbitahl.facts.Facts` of entry ``pc`` called with ``A = 0`` from each of
-    ``states`` (images of the whole address space): of every call, each state certified and
-    verified with the values its certified calls give (:func:`valued`), or with ``calls``, one
-    count or one per state (None: every call), of that many calls (:func:`played`)."""
+    ``states`` (images of the whole address space): of every call (docs/planned.md), or with
+    ``calls``, one count or one per state (None: every call), of that many (:func:`played`)."""
     if calls is not None:
         return played(states, pc, volatile, calls, limit)
+    # pylint: disable-next=import-outside-toplevel,cyclic-import
+    from awhbitahl import planned
+
+    return planned.certify(states, pc, volatile, limit)
+
+
+def routed(states, pc, volatile, limit=LIMIT):
+    """The facts of every call as the routes before :mod:`~awhbitahl.planned` certified them,
+    each state verified with the values its certified calls give (:func:`valued`)."""
     vol, states = masks.mask(volatile), [bytes(s) for s in states]
     edges, certs, own, got = set(), {}, {}, {}
     for state in tqdm(sorted(set(states)), desc="certify", unit="state"):
