@@ -1,19 +1,119 @@
 """Facts of a number of calls of an entry, as one observation of them plays them
 (docs/facts.md#length-mode): what those calls run, access, store and fetch, nothing more."""
 
-import numpy as np
+import time
 
+import numpy as np
+from cloudchaymber import masks as M
+from tqdm import tqdm
+
+from awhbitahl import components as C
+from awhbitahl import compose as K
 from awhbitahl import facts as F
-from awhbitahl import planned as P
+from awhbitahl._native import Observation  # pylint: disable=no-name-in-module
+from awhbitahl.facts import Unproven
+from awhbitahl.layout import accesses_of, edges_of, flat
+from awhbitahl.native import REG
+
+#: The calls run whole before the cut is chosen.
+LOOK = 64
+#: The calls the observation runs before its first model.
+FIRST = 1 << 12
+
+
+class _Bar(tqdm):
+    """A progress bar with no monitor thread."""
+
+    monitor_interval = 0
+
+
+class Watched:
+    """One run of the calls of ``pc`` from ``state``, run on as more is asked of it."""
+
+    def __init__(self, state, pc, volatile=()):
+        self.state, self.pc = flat(state), pc
+        self.volatile = tuple(volatile)
+        m = C.machine(self.state)
+        regs = (m.a, m.x, m.y, m.sp, m.p)
+        self.obs = Observation(self.state, regs, pc, 0, F.MAX_CYCLES, list(K.tables()), LOOK)
+        self.seconds = 0.0
+
+    @property
+    def calls(self):
+        """The calls run."""
+        return self.obs.calls
+
+    def run(self, calls):
+        """Run on to ``calls`` calls; :class:`Unproven` where one does not return."""
+        more = calls - self.obs.calls
+        t = time.perf_counter()
+        with _Bar(total=more, desc="observe", unit="call", disable=more <= FIRST << 6) as progress:
+            while self.obs.calls < calls:
+                n = min(C.CHUNK * 8, calls - self.obs.calls)
+                try:
+                    self.obs.run(n)
+                except RuntimeError as e:
+                    raise Unproven(f"entry ${self.pc:04X}: {e}") from e
+                progress.update(n)
+        self.seconds += time.perf_counter() - t
+        return self
+
+    def excluded(self, loc):
+        """Whether ``loc`` is taken to carry no state: the stack page and the volatile."""
+        return loc < REG and (0x100 <= loc < 0x200 or any(a <= loc < b for a, b in self.volatile))
+
+
+def observe(state, pc, volatile=(), calls=FIRST):
+    """A :class:`Watched` of ``calls`` calls of ``pc`` from ``state``."""
+    return Watched(state, pc, volatile).run(calls)
+
+
+def _noted(seen):
+    """The observation's noted facts, with the keys of its accesses and edges."""
+    firsts, noted = seen.obs.firsts(), seen.obs.noted()
+    noted["accesses"] = np.frombuffer(firsts["accesses"][0], np.uint64).astype(np.int64)
+    noted["edges"] = np.frombuffer(firsts["edges"][0], np.uint64).astype(np.int64)
+    return noted
+
+
+def _frame(seen, noted):
+    """``(accesses, edges, facts, masks)`` of what ``noted`` holds: ``masks`` the data bytes
+    asked for, the scratch candidates, the bytes stored and those of code."""
+    state, pc = seen.state, seen.pc
+    acc = accesses_of(noted["accesses"])
+    vol = M.mask(seen.volatile)
+    for (q, store), at in acc.items():
+        if not store and vol[list(at)].any():
+            raise Unproven(f"entry ${pc:04X} loads a volatile address at ${q:04X}")
+    e = noted["edges"]
+    edges = set(edges_of(e))
+    mine = F.Facts(acc, frozenset({pc} | {q for x in edges for q in x}))
+    return (
+        acc,
+        edges,
+        mine,
+        _masks(state, mine, seen.volatile),
+    )
+
+
+def _masks(state, mine, volatile):
+    """``(data, cand, stores, code)`` bool masks of accesses and instructions ``mine``: the
+    data bytes whose values are asked for, those loaded and stored, those stored and those of
+    code (:func:`~awhbitahl.facts.footprint`)."""
+    loaded, stores, code = F.footprint(mine, state)
+    data, cand = stores & (~code | loaded), loaded & stores
+    for lo, hi in F.exclude(tuple((lo, hi) for lo, hi in volatile)):
+        data[lo:hi] = cand[lo:hi] = False
+    return data, cand, stores, code
 
 
 def played(state, pc, volatile, calls):
     """``(Facts, live)`` of ``calls`` calls of ``pc`` from ``state``, ``live`` the bytes loaded
     and stored that some call loads before storing; :class:`~awhbitahl.facts.Unproven` where a
     call loads a volatile byte or does not return."""
-    seen = P.Watched(state, pc, volatile).run(calls)
-    noted = P._noted(seen)  # pylint: disable=protected-access
-    frame = P._frame(seen, noted)  # pylint: disable=protected-access
+    seen = Watched(state, pc, volatile).run(calls)
+    noted = _noted(seen)
+    frame = _frame(seen, noted)
     acc, edges, _, (data, cand, stores, code) = frame
     slots = np.frombuffer(noted["slots"], np.uint64).astype(np.int64)
     twos = np.frombuffer(noted["pairs"], np.uint64).astype(np.int64)

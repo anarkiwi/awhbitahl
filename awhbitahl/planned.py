@@ -8,24 +8,18 @@ from dataclasses import dataclass, field
 
 import networkx as nx
 import numpy as np
-from cloudchaymber import masks as M
 from cloudchaymber.flow.graph import control_dependence
-from tqdm import tqdm
 
 from awhbitahl import components as C
 from awhbitahl import compose as K
 from awhbitahl import facts as F
 from awhbitahl import runfacts as R
-from awhbitahl._native import Observation  # pylint: disable=no-name-in-module
-from awhbitahl.layout import accesses_of, byte_sets, edges_of, first_repeat, flat
+from awhbitahl.layout import byte_sets, edges_of, first_repeat
 from awhbitahl.native import REG
+from awhbitahl.observe import FIRST, Watched, _Bar, _frame, _noted, observe
 
 __all__ = ["Model", "Unit", "Unproven", "Watched", "certify", "model", "observe", "prove", "table"]
 
-#: The calls run whole before the cut is chosen.
-LOOK = 64
-#: The calls the observation runs before its first model.
-FIRST = 1 << 12
 #: How many times the taint of each class of run is learned.
 ROUNDS = 1
 #: The most situations one unit's closure runs before it is refused.
@@ -114,53 +108,6 @@ class Model:  # pylint: disable=too-many-instance-attributes
     loose: dict = field(default_factory=dict, repr=False)
     moving: int = 0
     final: bool = False
-
-
-class _Bar(tqdm):
-    """A progress bar with no monitor thread."""
-
-    monitor_interval = 0
-
-
-class Watched:
-    """One run of the calls of ``pc`` from ``state``, run on as more is asked of it."""
-
-    def __init__(self, state, pc, volatile=()):
-        self.state, self.pc = flat(state), pc
-        self.volatile = tuple(volatile)
-        m = C.machine(self.state)
-        regs = (m.a, m.x, m.y, m.sp, m.p)
-        self.obs = Observation(self.state, regs, pc, 0, F.MAX_CYCLES, list(K.tables()), LOOK)
-        self.seconds = 0.0
-
-    @property
-    def calls(self):
-        """The calls run."""
-        return self.obs.calls
-
-    def run(self, calls):
-        """Run on to ``calls`` calls; :class:`Unproven` where one does not return."""
-        more = calls - self.obs.calls
-        t = time.perf_counter()
-        with _Bar(total=more, desc="observe", unit="call", disable=more <= FIRST << 6) as progress:
-            while self.obs.calls < calls:
-                n = min(C.CHUNK * 8, calls - self.obs.calls)
-                try:
-                    self.obs.run(n)
-                except RuntimeError as e:
-                    raise Unproven(f"entry ${self.pc:04X}: {e}") from e
-                progress.update(n)
-        self.seconds += time.perf_counter() - t
-        return self
-
-    def excluded(self, loc):
-        """Whether ``loc`` is taken to carry no state: the stack page and the volatile."""
-        return loc < REG and (0x100 <= loc < 0x200 or any(a <= loc < b for a, b in self.volatile))
-
-
-def observe(state, pc, volatile=(), calls=FIRST):
-    """A :class:`Watched` of ``calls`` calls of ``pc`` from ``state``."""
-    return Watched(state, pc, volatile).run(calls)
 
 
 def _columns(got, calls, image=None, written=None):
@@ -668,14 +615,6 @@ def _claimed(seen, out, base):
     return got.cells, got.fetches, sizes
 
 
-def _noted(seen):
-    """The observation's noted facts, with the keys of its accesses and edges."""
-    firsts, noted = seen.obs.firsts(), seen.obs.noted()
-    noted["accesses"] = np.frombuffer(firsts["accesses"][0], np.uint64).astype(np.int64)
-    noted["edges"] = np.frombuffer(firsts["edges"][0], np.uint64).astype(np.int64)
-    return noted
-
-
 def _sizes(noted):
     """The count of each kind of element ``noted`` holds."""
     stored = np.frombuffer(noted["stored"][1], np.uint8)
@@ -688,26 +627,6 @@ def _sizes(noted):
         "fetches": int(np.unpackbits(np.frombuffer(noted["fetched"][1], np.uint8)).sum()),
         "early": len(noted["early"]),
     }
-
-
-def _frame(seen, noted):
-    """``(accesses, edges, facts, masks)`` of what ``noted`` holds: ``masks`` the data bytes
-    asked for, the scratch candidates, the bytes stored and those of code."""
-    state, pc = seen.state, seen.pc
-    acc = accesses_of(noted["accesses"])
-    vol = M.mask(seen.volatile)
-    for (q, store), at in acc.items():
-        if not store and vol[list(at)].any():
-            raise Unproven(f"entry ${pc:04X} loads a volatile address at ${q:04X}")
-    e = noted["edges"]
-    edges = set(edges_of(e))
-    mine = F.Facts(acc, frozenset({pc} | {q for x in edges for q in x}))
-    return (
-        acc,
-        edges,
-        mine,
-        R._masks(state, mine, seen.volatile),
-    )  # pylint: disable=protected-access
 
 
 def _moving(out, noted, masks):

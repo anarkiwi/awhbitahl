@@ -13,6 +13,7 @@ from awhbitahl import components as C
 from awhbitahl import compose as K
 from awhbitahl import cost
 from awhbitahl import facts as F
+from awhbitahl import observe
 from awhbitahl.facts import LIMIT, MAX_CYCLES, TAINT, Facts
 from awhbitahl.native import Stored
 from awhbitahl.native import Valued as NativeValued
@@ -142,8 +143,6 @@ def _form(cert):
 def played(states, pc, volatile, calls):
     """The :class:`~awhbitahl.facts.Facts` of ``calls`` calls of ``pc`` from each of
     ``states``, one count or one per state: what those calls do (docs/facts.md#length-mode)."""
-    from awhbitahl import observe  # pylint: disable=import-outside-toplevel
-
     states = [bytes(s) for s in states]
     counts = [calls] * len(states) if isinstance(calls, int) else list(calls)
     if len(counts) != len(states):
