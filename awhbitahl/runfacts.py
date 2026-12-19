@@ -23,7 +23,6 @@ __all__ = [
     "ASSUMED",
     "Unproven",
     "certify",
-    "certify_call",
     "composed",
 ]
 
@@ -258,11 +257,6 @@ def _scratch(each, per):
     )
 
 
-def _kept(placed, shut):
-    """``placed`` (``{(pc, store, i): set}``) without the instructions ``shut``."""
-    return {k: v for k, v in placed.items() if k[0] not in shut}
-
-
 def _joined_values(each, states, name):
     """``{addr: values}`` of the :class:`Valued` field ``name`` joined over the start states:
     the bytes bound in every state that has them, each with its values in all of them and, in
@@ -355,12 +349,6 @@ def valued(state, pc, cert, acc, volatile, limit=LIMIT, sandwich=0, noted=None, 
     )
 
 
-def _bits(raw, n):
-    """``n`` rows of the values set in 32-byte bitsets ``raw``."""
-    bits = np.unpackbits(np.frombuffer(raw, np.uint8), bitorder="little").reshape(n, 256)
-    return [set(np.flatnonzero(b).tolist()) for b in bits]
-
-
 def _noted_calls(state, pc, n, stores, asked, ran=None):
     """``(slots, pairs, open, fetched, stored, early)`` of the first ``n`` whole calls
     (``stores`` the bool bytes stored), ``asked`` the bool code and data bytes whose values
@@ -392,7 +380,7 @@ def _full(state, pc, n, stores, asked, ran=None):
     cells, bits, seen, other = got.cells()
     cells = np.frombuffer(cells, np.uint16).tolist()
     kinds = [int(f) | int(o) << 1 for f, o in zip(seen, other)]
-    fetched = {a: (v, k) for a, v, k in zip(cells, _bits(bits, len(cells)), kinds) if k}
+    fetched = {a: (v, k) for a, v, k in zip(cells, observe._bits(bits, len(cells)), kinds) if k}
     held = F._stored_of(got.stored())  # pylint: disable=protected-access
     early = set(F.loaded_first(state, pc, n, **run, calls=ran))
     return m, (slots, pairs, set(shut), fetched, {a: set(v) for a, v in held.items()}, early)
@@ -401,7 +389,7 @@ def _full(state, pc, n, stores, asked, ran=None):
 def _seen(noted):
     """``({addr: values}, {addr: kind})`` of the fetches a native ``noted`` holds."""
     addrs, raw = noted["fetched"]
-    return dict(zip(addrs, _bits(raw, len(addrs)))), dict(zip(addrs, noted["kind"]))
+    return dict(zip(addrs, observe._bits(raw, len(addrs)))), dict(zip(addrs, noted["kind"]))
 
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
@@ -433,15 +421,6 @@ def _fetched(state, pc, cert, noted, lead, cells):
 
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments,too-many-locals
-def _masks(state, mine, volatile):
-    """``(data, cand, stores, code)`` bool masks of composed accesses and instructions
-    ``mine``: the data bytes whose values are asked for, those loaded and stored, those stored
-    and those of code (:func:`~awhbitahl.facts.footprint`)."""
-    loaded, stores, code = F.footprint(mine, state)
-    data, cand = stores & (~code | loaded), loaded & stores
-    for lo, hi in F.exclude(_spans(volatile)):
-        data[lo:hi] = cand[lo:hi] = False
-    return data, cand, stores, code
 
 
 def composed_valued(state, pc, cert, mine, volatile, sandwich=0, noted=None, calls=None):
@@ -452,7 +431,7 @@ def composed_valued(state, pc, cert, mine, volatile, sandwich=0, noted=None, cal
     played, ``calls`` a :class:`~.components.Calls` of them whose census it reads, None for one
     of its own;
     ``noted`` what its runs show, None to compose again for it."""
-    data, cand, stores, code = _masks(state, mine, volatile)
+    data, cand, stores, code = observe._masks(state, mine, volatile)
     if noted is None:
         run = {"acc": cert.acc, "max_cycles": cert.max_cycles}
         noted = K.noted(state, cert.composition(), pc, **run)
@@ -466,7 +445,7 @@ def composed_valued(state, pc, cert, mine, volatile, sandwich=0, noted=None, cal
     pairs = F.merge(F._decoded([twos], bad, F._pair), lead[1])  # pylint: disable=protected-access
     fetched, open_ = _fetched(state, pc, cert, noted, lead[3], np.flatnonzero(code & stores))
     addrs, raw = noted["stored"]
-    held = dict(zip(addrs, _bits(raw, len(addrs))))
+    held = dict(zip(addrs, observe._bits(raw, len(addrs))))
     still = set(np.flatnonzero(data).tolist()) - set(held)
     for a, v in lead[4].items():
         held[a] = held.get(a, set()) | v
@@ -608,96 +587,3 @@ def _called(state, regs, pc):
     m.mpu.x, m.mpu.y, m.mpu.p = regs
     trace, log = m.run_to_rts_accesses(pc, 0, MAX_CYCLES)
     return m, np.asarray(trace.pc, np.int64), np.asarray(log, np.int64)
-
-
-def certify_call(state, pc, volatile, regs=(0, 0, 0)):
-    """The :class:`~awhbitahl.facts.Facts` of one call of entry ``pc`` with ``A = 0`` from ``state``
-    and ``regs`` ``(x, y, p)``, its certificate the call run again and seen alike, event for
-    event; :class:`Unproven` where it does not return, loads a volatile address or differs."""
-    flat = bytes(state)[:0x10000]
-    m, pcs, log = _called(flat, regs, pc)
-    if m.pc != 2:
-        raise Unproven(f"entry ${pc:04X} does not return within {MAX_CYCLES} cycles")
-    _, again, twice = _called(flat, regs, pc)
-    if not (np.array_equal(pcs, again) and np.array_equal(log, twice)):
-        raise Unproven(f"entry ${pc:04X}: the call run again differs")
-    at, store, ea = log >> 17, log >> 16 & 1, log & 0xFFFF
-    vol = masks.mask(volatile)
-    loads = ea[(store == 0) & vol[ea]]
-    if loads.size:
-        raise Unproven(f"entry ${pc:04X} loads a volatile address ${int(loads[0]):04X}")
-    acc = {}
-    for q, w, a in set(zip(at.tolist(), store.astype(bool).tolist(), ea.tolist())):
-        acc.setdefault((q, w), set()).add(a)
-    acc = {k: frozenset(v) for k, v in sorted(acc.items())}
-    edges = frozenset(zip(pcs[:-1].tolist(), pcs[1:].tolist()))
-    mine = F.Facts(acc, frozenset(pcs.tolist()))
-    _, wrote, code = F.footprint(mine, flat)
-    keep = ~vol
-    keep[C.STACK.start : C.STACK.stop] = False
-    fetched, cells, pairs = _passed(flat, regs, pc, code & wrote, wrote & ~code & keep)
-    k, more = _slots(flat, regs, pc)
-    bad = {int(q) for q in np.unique(k >> 36) if code[q] and wrote[q]}
-    slots = F._decoded([k], bad, F._address)  # pylint: disable=protected-access
-    bases = F._decoded([pairs, more], bad, F._pair)  # pylint: disable=protected-access
-    first = {}
-    for w, a in zip(store.tolist(), ea.tolist()):
-        first.setdefault(a, w)
-    loaded = {a for a, w in zip(ea.tolist(), store.tolist()) if not w}
-    scratch = frozenset(a for a, w in first.items() if w and a in loaded and keep[a])
-    record = {
-        "how": "call",
-        "state": V.state_digest(flat),
-        "regs": list(regs),
-        "calls": 1,
-        "ok": True,
-        "accesses": int(sum(len(v) for v in acc.values())),
-        "edges": len(edges),
-    }
-    return Facts(
-        accesses=acc,
-        executed=frozenset(pcs.tolist()) | {pc},
-        edges=edges,
-        proven={pc: "call"},
-        certificates=(record,),
-        states=(acc,),
-        assumed=ASSUMED,
-        slots=slots,
-        bases=bases,
-        state_slots=(slots,),
-        state_bases=(bases,),
-        cells=cells,
-        scratch=scratch,
-        fetches=fetched,
-    )
-
-
-def _passed(flat, regs, pc, code, data):
-    """``(fetches, cells, pairs)`` of the call: each byte of bool ``code`` it fetches with the
-    values it held then and in ``flat``, each byte of bool ``data`` with its start value and
-    every value the call stores, and the call's pair keys."""
-    got = NativeValued(
-        np.asarray(code, np.uint8).tobytes(), flat, *F.FETCH_TABLES, flat, *F.SLOT_TABLES, True
-    )
-    got.store(np.asarray(data, np.uint8).tobytes(), flat)
-    m = mpu_of(NativeMemory(flat))
-    m.mpu.x, m.mpu.y, m.mpu.p = regs
-    m.value_calls(got, pc, 0, MAX_CYCLES, 1)
-    addrs, raw, seen, _ = got.cells()
-    addrs = np.frombuffer(addrs, np.uint16).tolist()
-    fetched = {
-        a: tuple(sorted(v | {flat[a]})) for a, v, s in zip(addrs, _bits(raw, len(addrs)), seen) if s
-    }
-    cells = {
-        a: tuple(v) for a, v in F._stored_of(got.stored()).items()
-    }  # pylint: disable=protected-access
-    return fetched, cells, np.frombuffer(got.pairs()[0], np.uint64).astype(np.int64)
-
-
-def _slots(flat, regs, pc):
-    """``(slots, pairs)``: the keys of the call's data accesses and pairs, as
-    :func:`awhbitahl.facts.slots` has them."""
-    m = mpu_of(NativeMemory(flat))
-    m.mpu.x, m.mpu.y, m.mpu.p = regs
-    _, keys, pairs, _ = m.slot_calls(pc, 0, MAX_CYCLES, 1, flat, *F.SLOT_TABLES)
-    return tuple(np.frombuffer(b, np.uint64).astype(np.int64) for b in (keys, pairs))

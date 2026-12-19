@@ -103,6 +103,8 @@ strict-roots = true
 "target/**" = "cargo build output, gitignored"
 
 [tool.pysayme.allow]
+"awhbitahl/facts.py:footprint -> tests/oracle.py:_scratch" = "the play-only oracle computes scratch independently of the code it checks"
+"awhbitahl/facts.py:_cells -> tests/facts_reference.py:values_separately" = "the reference values the facts are tested against, computed apart"
 
 [tool.pysayme.ignore-dists]
 pytest = "test runner: tests call it, they do not reimplement it"

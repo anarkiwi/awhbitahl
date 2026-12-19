@@ -256,3 +256,14 @@ wherever a synthetic call reads the byte unbounded.
 `frontier` (the domain, frontier, `stored_bits` and unreachability recomputed per round).
 `tools/synth_report.py` runs `synth` on saved song sets and prints each tune's frontier before
 and after, its outcome counts, its phases, and each side's reason and time.
+
+## Known open questions
+
+These synth answers are the same as on the routes before planned, and are kept for after
+0.8.0 (asked through gravity-inversion's synth check, every song of each tune):
+
+- ghouls, varied-unproven: $6382 (via runs 28 and 29) and $656F; five stores unproven.
+- incoherent, copy-asymmetry: the $0C49 sides are closed while their $0A65 copies are open
+  or unread.
+- emomyst, copy-asymmetry: $136D-$136F against $1B49-$1B54, and the $1951 sides against
+  $1A13-$1A15, which are unreachable.
