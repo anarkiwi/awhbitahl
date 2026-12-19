@@ -605,3 +605,19 @@ LATE_LINK = MINI.replace(
     "+   sty c\n    lda b+1\n",
     "+   sty c\n    lda b+1\n    cmp #8\n    bcs +\n    lda #0\n    beq ++\n+   lda b+1\n++\n",
 )
+
+#: Beside :data:`_APART`, a voice that turns its ``lda #1`` into ``ldy #1`` and back each call:
+#: two of the opcode's bits differ, and which instruction runs decides what it stores.
+SELF_OPCODE = _APART + """    bne next
+    lda op
+    eor #$09
+    sta op
+    lda #0
+op  lda #1
+    sta $b407
+next dex
+    bpl loop
+    rts
+p !byte 0
+q !byte 0
+"""

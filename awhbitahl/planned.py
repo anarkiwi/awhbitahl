@@ -196,7 +196,7 @@ def model(seen, last=False):
         out.feed = tuple(sorted(comps.feed))
         out.need = (dict(out.masks),)
     else:
-        needs, entry = K.needs([[r] for r in learned], _played_code(seen))
+        needs, entry = K.needs([[r] for r in learned], _opcodes(seen))
         out.masks = {c: b for c, b in needs.items() if c in written and not seen.excluded(c)}
         out.feed, out.need = tuple(sorted(out.masks)), tuple(entry)
     regs = {c: b for c, b in out.need[0].items() if c >= REG and c != _SP}
@@ -623,14 +623,14 @@ def _sizes(noted):
     }
 
 
-def _played_code(seen):
-    """``{addr: 0xFF}`` of the stored code bytes fetched other than only as an address:
-    each is needed whole, so the unit that writes or reads it is keyed on every bit of it."""
+def _opcodes(seen):
+    """``{addr: 0xFF}`` of the stored code bytes fetched as an opcode: each decides which
+    instruction runs, so it is needed in every bit."""
     noted = _noted(seen)
     _, kind = R._seen(noted)  # pylint: disable=protected-access
     masks = _frame(seen, noted)[3]
     cells = np.flatnonzero(masks[3] & masks[2]).tolist()
-    return {a: 0xFF for a in cells if kind.get(a, 0) != 1}
+    return {a: 0xFF for a in cells if kind.get(a, 0) & 4}
 
 
 def _moving(out, noted, masks):

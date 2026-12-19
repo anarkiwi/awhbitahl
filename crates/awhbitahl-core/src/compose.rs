@@ -217,7 +217,8 @@ pub struct Noted {
     pub placed: Placed,
     /// Per byte, the values it held when fetched as part of an instruction.
     pub fetched: Vec<[u64; 4]>,
-    /// Per byte, bit 0 once fetched, bit 1 once fetched other than as an address or transfer.
+    /// Per byte, bit 0 once fetched, bit 1 once fetched other than as an address or transfer,
+    /// bit 2 once fetched as an opcode.
     pub kind: Vec<u8>,
     /// Per byte, the values stores left in it, where writable.
     pub stored: Vec<[u64; 4]>,
@@ -340,7 +341,7 @@ impl<B: Bus> Bus for Noting<'_, B> {
             let n = &mut *self.n;
             n.fetched[a as usize][v as usize >> 6] |= 1 << (v & 63);
             let operand = j > 0 && n.ops.addressing[op];
-            let kind = 1 | (!operand as u8) << 1;
+            let kind = 1 | (!operand as u8) << 1 | ((j == 0) as u8) << 2;
             n.kind[a as usize] |= kind;
             if let Some(t) = n.trail.as_mut() {
                 t.push((a, kind));

@@ -121,7 +121,7 @@ def closed_units(src):
     return out, [c for c in P.prove(seen, out) if c]
 
 
-@pytest.mark.parametrize("name", ["TWINS_SLOW", "TWINS_FETCH_SLOW", "HIGH_OPERAND"])
+@pytest.mark.parametrize("name", ["TWINS_SLOW", "TWINS_FETCH_SLOW"])
 def test_a_closure_s_checks_hold_on_the_situations_the_calls_reach(name):
     """Situations no call reaches may fail a check, run classes and fetch values of their
     own: the facts are those of the calls alone, exact by congruence."""
@@ -185,3 +185,27 @@ def test_a_closure_with_no_walk_holds_every_situation_to_its_checks(monkeypatch)
     ram, pc = T.image(X.TWINS_SLOW, None)
     with pytest.raises(P.Unproven, match="write: a run of segment 4 writes 0xb406"):
         P.certify([ram], pc, X.VOLATILE)
+
+
+def test_a_self_modified_opcode_is_needed_whole_and_given():
+    """Which instruction runs is decided by every bit of its opcode: the byte is keyed whole,
+    holds both opcodes stored there and is never left open."""
+    ram, pc = T.image(X.SELF_OPCODE, None)
+    seen = P.Watched(ram, pc, X.VOLATILE).run(P.FIRST)
+    op = next(iter(P._opcodes(seen)))  # pylint: disable=protected-access
+    assert P.model(seen).masks[op] == 0xFF
+    facts = P.certify([ram], pc, X.VOLATILE)
+    assert facts.cells[op] == facts.fetches[op] == (0xA0, 0xA9)
+    assert op not in facts.certificates[0]["open"].get("unneeded bits", ())
+    T.same_as_played(facts, ram, pc, 1 << 14)
+
+
+def test_an_immediate_operand_gets_only_the_bits_the_taint_gives():
+    """HIGH_OPERAND's operand byte is stored and fetched, never decides anything: it is
+    open, not claimed, and every value given is played."""
+    ram, pc = T.image(X.HIGH_OPERAND, None)
+    facts = P.certify([ram], pc, X.VOLATILE)
+    played = O.played(ram, pc, LONG)
+    operand = [a for a, v in played.fetched.items() if len(v) == 0x100]
+    assert operand and not set(operand) & set(facts.fetches)
+    assert facts.certificates[0]["exact"]["by"] == "taint"
