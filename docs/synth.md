@@ -117,6 +117,12 @@ the call, `STY $1464` at `$1400` re-stores the `AND` mask operand, `$FF` only wh
 is 0 or at least `$2F` (signed), else `$3F`. Closing them needs that branch's byte changed
 together with the song byte's bit 6 or 7.
 
+The same holds where a side needs a store repeated in one call. A byte only synthetic runs
+store holds the states' value at entry. Where a command byte steps it, and a later `INC`
+counts it back, only two commands in one call take the other way. Nothing roots or taints the
+second command byte, so the side stays `open`; it is not `unreachable`
+(`test_an_arm_two_commands_in_one_call_reach_is_closed`).
+
 ## Accepting a run
 
 The candidate's call is run once and checked in this order:
@@ -282,3 +288,8 @@ copy-asymmetry and varied-unproven causes in synth were fixed; neither is a synt
 - emomyst, copy-asymmetry: `$1A13->$1A15` is `unreachable`. `CLC` makes the branch always
   taken, and its patched offset comes from a dispatch table with no zero entry, so its
   targets never include `$1A15`; `$1951`'s table holds a zero entry and its side closes.
+- ghouls, copy-asymmetry: `$6388->$638A` and `$6575->$6577` are `open`, while copy 2's
+  `$6764->$6766` closes by setting its operand `$675E`, which play stores. The operands of
+  copies 0 and 1 are stored only by synthetic runs, so they hold 0 at entry. Those sides then
+  need two `DEC` commands in one call (*Not yet tried: control-dependent changes*). The
+  question also lists closings from synth's first pass, which the fixpoint discards.

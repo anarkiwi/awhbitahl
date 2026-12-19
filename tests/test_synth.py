@@ -1082,3 +1082,54 @@ def test_synth_side_traces_a_saved_song_set(tmp_path, capsys, monkeypatch):
     assert synth_side.parse_side("0x10") == (0x10, None)
     assert synth_side.changes_text(((synth.REG + 1, 1, 1),)) == "x&01=01"
     assert side(pickle.loads(out.read_bytes()), lab["br"], lab["arm"]).outcome == "closed"
+
+
+#: A command stream: each command byte steps an operand down, then the note's ``INC`` of it
+#: counts back; only two commands in one call leave it other than 0 after the ``INC``.
+TWO_COMMANDS = """
+play:   LDY cur
+next:   LDA stream,Y
+cmd:    BPL note
+        INY
+        DEC op+1
+        JMP next
+note:
+op:     LDX #$00
+skip:   BEQ done
+        INC op+1
+br:     BEQ done
+arm:    STA $C000
+done:   LDY cur
+        INY
+        CPY #$03
+        BNE keep
+        LDY #$00
+keep:   STY cur
+        RTS
+cur:    .byte 0
+stream: .byte $01,$01,$01,$01,$01
+"""
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="control-dependent changes are not tried: the arm needs a second command byte, "
+    "which no root or taint of its chain names",
+)
+def test_an_arm_two_commands_in_one_call_reach_is_closed():
+    """The operand only synthetic runs store holds 0 at entry; the arm is reached in one call
+    with two command bytes, the second a change no candidate tier proposes."""
+    got, lab = synthesized(TWO_COMMANDS)
+    assert side(got, lab["cmd"], lab["cmd"] + 2).outcome == "closed"
+    assert side(got, lab["br"], lab["arm"]).outcome == "closed"
+
+
+def test_two_commands_in_one_call_reach_the_arm_with_the_operand_at_its_states_value():
+    """The arm is not unreachable: with the operand at 0, two command bytes take it in one
+    certified call, and synth leaves it open, never unreachable."""
+    img, lab = W.assemble(TWO_COMMANDS, 0x1000)
+    img[lab["stream"]] = img[lab["stream"] + 1] = 0x81
+    call = synth.certify_call(bytes(img), lab["play"], [W.IO])
+    assert (lab["br"], lab["arm"]) in call.edges
+    got, _ = synthesized(TWO_COMMANDS)
+    assert side(got, lab["br"], lab["arm"]).outcome == "open"
