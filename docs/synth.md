@@ -68,8 +68,10 @@ it executes. A search works on the slices of the classes it reaches, never the w
   instruction) whose way the side does not need. Where the chain makes none there, the
   classes whose call executes the branch are used.
 - Situations are keyed on the needed bits at the side's value roots. Two are one where each
-  value root is the same location (a load root's last address read), last stored in the call
-  by the same instruction, or not stored and holding the same bits of `need`'s mask.
+  value root is the same location (a load root's last address read), not stored in the call
+  and holding the same bits of `need`'s mask. A root the call stores before it reads keys
+  each class apart: its entry value decides nothing, and the store's own inputs (the path to
+  it, the bytes it reads) differ from call to call.
 - A state accepted in an earlier round is a source of one situation: its one call.
 - A start state whose record is `closed` (a unit closed over its links' values,
   [planned](planned.md#proof-of-a-closed-unit)) is not replayed: its calls may be far more
@@ -109,6 +111,12 @@ side the side's chain is a copy of (*Copies*):
    handler table, which is fixed).
 6. Selector bytes of a resolved dispatch (*Selector bytes*), only where the tiers above give
    no accepted run.
+7. Arguments: a candidate of the tiers above refused for an indexed (`abs,X`, `abs,Y`) load
+   outside the song set's, with the index moved to those the song set reads at that load's
+   base (at most `INDEXES`): the byte the call last loaded holding the index set to it, or a
+   byte the candidate changed shifted as far, its changed bits kept. A handler's command is
+   then set with the argument it indexes by. At most `ARGUMENTS` refused candidates per side
+   are kept for it.
 Each set is bounded by the roots, the cubes and the song set's accesses. Nothing is
 enumerated past these sets.
 
@@ -240,7 +248,13 @@ and no synthetic fact changes them, the extents, song data or header sizes.
 | `unread` | every candidate that took the side read a byte the song set does not read there and that is not constant across it | those addresses |
 | `open` | otherwise | situations, distinct keys, candidates, and refusals by reason; or that no certified call executes the branch |
 
-A side is `unreachable` only where code makes it so: a flag a constant sets, a repeated test
+A candidate refused for storing outside play's stores and objects names, in its
+explanation's group, each such store's instruction, its address and that address's kind.
+
+A played byte (*Fixpoint*) no certified call stores is stored for the proof: its bound is
+the states' value and what play's own stores, run or not, may leave in it, so a flag only
+another entry (a sound-effect call) sets stays at its value. A side is `unreachable` only
+where code makes it so: a flag a constant sets, a repeated test
 of a byte nothing changes in between, a guard on every path, or a bit every store clears. A
 side that depends on any data value (song data, an init-only byte the states disagree on, a
 stored byte some store may set) is never unreachable: synth closes it, or it stays `unread`
@@ -260,7 +274,7 @@ dispatch tables*): its handler tables are code pointers, never varied.
   with `need`'s conditions on the chain; `path` and `roots` the chain back to its roots;
 - `varies` and `excluded`: the chain's bytes (its cell and operand roots and the bytes its
   instructions read by name), each with its domain kind or the reason it is not varied (code,
-  fixed, dispatch table, or written before it is read);
+  fixed, dispatch table, played, or written before it is read);
 - `situations`, `tiers` (the candidates each tier proposed) and `candidates`: the refused
   candidates grouped by changed locations and refusal, each group's count and one example, at
   most `GROUPS` groups.

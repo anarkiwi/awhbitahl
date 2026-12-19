@@ -100,7 +100,7 @@ def _bytes(dom, chain, overwritten):
             varies.append((a, kind))
         elif kind == "init-only":
             varies.append((a, f"init-only {'/'.join(f'${v:02X}' for v in dom.init[a])}"))
-        elif kind == "dispatch table":
+        elif kind in ("dispatch table", "played"):
             excluded.append((a, kind))
         else:
             excluded.append((a, "code" if dom.code[a] else "fixed"))

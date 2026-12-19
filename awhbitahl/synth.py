@@ -67,9 +67,13 @@ ASSUMED = R.ASSUMED + (
 )
 #: Per register location of the taint that a state may change, ``(register, bit of P)``.
 REGISTERS = TAINT_REGS
-TIERS = 5
+TIERS = 6
 #: The most selector bytes in a row the selector tier sets.
 SELECTS = 3
+#: The most candidates refused for their reads a side keeps for the argument tier, and the
+#: most indexes per misread it tries.
+ARGUMENTS = 32
+INDEXES = 8
 #: The modes whose operand alone names the byte accessed, with their instructions' sizes.
 _DIRECT = {"zp": 2, "abs": 3}
 #: Per opcode, whether its operand names the address it accesses.
@@ -561,17 +565,27 @@ class _Search:
     def __init__(self, side, need, ctx):
         self.side, self.need, self.ctx = side, need, ctx
         self.tried = dict.fromkeys(
-            ("situations", "keys", "untainted", "candidates", "certified", "selectors"), 0
+            (
+                "situations",
+                "keys",
+                "untainted",
+                "candidates",
+                "certified",
+                "selectors",
+                "arguments",
+            ),
+            0,
         )
         self.refused, self.unread, self.keys, self.sources = {}, set(), set(), 0
         self.time, self.carried = {}, set()
         self.seeds, self.site_pcs = set(), {}
         self.groups, self.proposed, self.overwritten, self.last = {}, {}, set(), None
+        self.misread, self.misreads = (), {}
 
-    def refuse(self, why, addrs=()):
+    def refuse(self, why, addrs=(), detail=""):
         self.refused[why] = self.refused.get(why, 0) + 1
         self.unread.update(addrs)
-        self.last = why
+        self.last = f"{why} ({detail})" if detail else why
 
     def _note(self, changes):
         """Count a refused candidate under its changed locations and refusal, at most
@@ -607,7 +621,8 @@ class _Search:
         flipped one at a time and together; 2, a relation's other roots over their values; 3,
         each tainted location with a cube's bits where its tainted bits hold the cube's mask;
         4, selector bytes of a resolved dispatch to a handler storing a byte the side's chain
-        reads (:meth:`_selected`)."""
+        reads (:meth:`_selected`); 5, an earlier candidate's misread index set by its argument
+        (:meth:`_arguments`)."""
         if k == 0:
             return self._solved(mem, regs, log) + self._indexed(mem, regs, log)
         if k == 1:
@@ -619,6 +634,8 @@ class _Search:
             return self._related(mem, regs, log)
         if k == 4:
             return self._selected(mem, regs, log)
+        if k == 5:
+            return self._arguments(mem)
         return self._passed_cubes(mem, regs, taint().get(self.side[0], {}))
 
     def _handlers(self, mem):
@@ -913,12 +930,15 @@ class _Search:
         the side, returns, loads no volatile byte and reads and stores only where the song set
         does, its one call then certified; else None, the refusal noted."""
         self.tried["candidates"] += 1
+        base, self.misread = mem, ()
         mem, regs = _apply(mem, regs, changes)
         with clock("runs", self.time):
             pcs, log, returned = _run(mem, regs, self.ctx.pc)
             ok = self._checked(pcs, log, returned, changes)
         if not ok:
             self._note(changes)
+            if self.last == _READS and self.misread:
+                self._keep_misread(base, changes, mem)
             return None
         self.tried["certified"] += 1
         with clock("certification", self.time):
@@ -929,6 +949,46 @@ class _Search:
                 self._note(changes)
                 return None
         return mem, regs, facts
+
+    def _keep_misread(self, situation, changes, mem):
+        """Keep a candidate refused for its reads, with the indexed loads it misread, for
+        :meth:`_arguments`, at most :data:`ARGUMENTS` per side."""
+        if sum(len(v) for v in self.misreads.values()) < ARGUMENTS:
+            self.misreads.setdefault(id(situation), []).append((changes, mem, self.misread))
+
+    def _arguments(self, mem):
+        """Each candidate of situation ``mem`` refused for an indexed load outside the song
+        set's, with the byte the call last loaded holding that index (its argument), or a byte
+        it changed shifted as far, moved to the indexes the song set reads there (at most
+        :data:`INDEXES`), keeping the bits the candidate changed."""
+        out = {}
+        image, dom = self.ctx.image, self.ctx.dom
+        for changes, changed, (_, store, ea, misread) in self.misreads.get(id(mem), ()):
+            done = {loc: (m, v) for loc, m, v in changes}
+            for (q, a), k in misread:
+                mode = OPCODES[image[q]][1]
+                if mode not in ("absx", "absy"):
+                    continue
+                base = image[(q + 1) & 0xFFFF] | image[(q + 2) & 0xFFFF] << 8
+                index = (a - base) & 0xFFFF
+                want = sorted(
+                    (r - base) & 0xFFFF
+                    for r in dom.reach.get(base_key(image, q), ())
+                    if (r - base) & 0xFFFF < 0x100
+                )[:INDEXES]
+                prior = np.flatnonzero((store[:k] == 0) & (ea[:k] < REG))[::-1].tolist()
+                held = [int(ea[j]) for j in prior if changed[int(ea[j])] == index]
+                srcs = [(src, 0) for src in held[:1] if not C.STACK.start <= src < C.STACK.stop]
+                srcs += [(loc, changed[loc] - index) for loc in done if loc < REG]
+                for src, shift in srcs:
+                    m, v0 = done.get(src, (0, 0))
+                    rest = tuple(c for c in changes if c[0] != src)
+                    for w in want:
+                        v = (w + shift) & 0xFF
+                        if (v ^ v0) & m == 0 and self._admits(src, v):
+                            out[rest + ((src, 0xFF, v),)] = None
+        self.tried["arguments"] += len(out)
+        return list(out)
 
     def _checked(self, pcs, log, returned, changes):
         """Whether the call takes the side, returns, loads no volatile byte, loads only where
@@ -960,14 +1020,22 @@ class _Search:
             if a not in reach if reach is not None else not (dom.loaded[a] or dom.written[a]):
                 bad.add(a)
         if bad:
+            first = {}
+            for k in np.flatnonzero(loads).tolist():
+                if int(ea[k]) in bad:
+                    first.setdefault((int(at[k]), int(ea[k])), k)
+            self.misread = (at, store, ea, sorted(first.items(), key=lambda kv: kv[1]))
             self.refuse(_READS, bad)
             return False
         stores = (store == 1) & ~stack
         stores &= ~(dom.storable[ea] | dom.volatile[ea])
-        if not all(
-            self._named(q, a) for q, a in set(zip(at[stores].tolist(), ea[stores].tolist()))
-        ):
-            self.refuse(_STORES)
+        out = sorted(
+            (q, a)
+            for q, a in set(zip(at[stores].tolist(), ea[stores].tolist()))
+            if not self._named(q, a)
+        )
+        if out:
+            self.refuse(_STORES, detail=_outside(out, dom))
             return False
         return True
 
@@ -1022,6 +1090,14 @@ def _data_reads(image, log, site):
     at, store, _ = access_fields(log)
     mine = np.flatnonzero((at == site) & (store == 0))
     return mine[2::3] if OPCODES[image[site]][1] in ("indx", "indy") else mine
+
+
+def _outside(stores, dom):
+    """``stores`` (``[(pc, address)]``) outside play's stores and objects for reading: each
+    store's instruction and address, and the address's domain kind."""
+    return ", ".join(f"${q:04X} to ${a:04X} {dom.kind(a)}" for q, a in stores[:4]) + (
+        ", ..." if len(stores) > 4 else ""
+    )
 
 
 def _selector_reads(src, cls, q, sites):
@@ -1110,7 +1186,8 @@ def _writers(log):
 def _keys(src, classes, values, needed):
     """``[(key, cls)]`` per class of ``classes``: per value root, its location (a load
     root's last address read), the instruction that last stores it in the call before it is
-    first read, and where none does, its ``needed`` bits at entry."""
+    first read and then the class itself, its entry value deciding nothing, and where none
+    does, its ``needed`` bits at entry."""
     out = []
     for cls in classes:
         s, e = src.starts[cls], src.ends[cls]
@@ -1119,7 +1196,7 @@ def _keys(src, classes, values, needed):
         peek = [k for k, (loc, w) in enumerate(cols) if w < 0 <= loc]
         got = dict(zip(peek, src.peek(cls, [cols[k][0] for k in peek]) if peek else ()))
         key = tuple(
-            (loc, w, int(got[k]) & m if k in got else None)
+            (loc, w, int(got[k]) & m if k in got else cls if w >= 0 else None)
             for k, ((loc, w), m) in enumerate(zip(cols, needed))
         )
         out.append((key, cls))
@@ -1152,6 +1229,7 @@ def _search(search, sources, ctx, taints, clock):
     ``sources`` it has not tried, else ``(None, None)``. Source by source and tier by tier
     (:meth:`_Search.tier`), each situation's first change is tried before any's second."""
     for src in sources[search.sources :]:
+        search.misreads = {}
         with clock("situations", search.time):
             reps = search.situations(src)
         for loc, v in src.regs.items():
@@ -1508,13 +1586,13 @@ def _rounds(ctx, facts, mems, sources, clock, quiet):  # pylint: disable=too-man
     done, runs, synthetic, taints, searches, rounds = {}, [], [], {}, {}, 0
     explained = {}
     closings = []
-    held, held_for = dom.held, 0
+    held, held_for = {**dom.held, **(dom.kept or {})}, 0
     while True:
         rounds += 1
         with clock("frontier"):
             joined = _all(facts, _facts(pc, runs, synthetic))
             executed, edges, fetches = joined.executed, joined.edges, joined.fetches
-            args = proof_args(mems, joined, volatile, dom.stored, dom.fixed)
+            args = proof_args(mems, joined, volatile, dom.stored | set(dom.kept or ()), dom.fixed)
             if len(synthetic) != held_for:
                 held = FR.stored_bits(
                     image,

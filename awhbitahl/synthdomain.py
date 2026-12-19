@@ -37,7 +37,8 @@ class Domain(NamedTuple):
     page and the volatile ranges, ``targets`` ``{pc: targets}`` the patched transfers'
     targets of the dispatch tables, ``constant`` the bytes play never stores that every
     state holds alike outside the stack page and the volatile ranges, ``code`` the song set's
-    instruction bytes and ``pointers`` the dispatch tables' bytes (:func:`_pointers`)."""
+    instruction bytes, ``pointers`` the dispatch tables' bytes (:func:`_pointers`) and ``kept``
+    the values of the played bytes no certified call stores, stored for the proof only."""
 
     stored: frozenset
     held: dict
@@ -53,6 +54,7 @@ class Domain(NamedTuple):
     constant: np.ndarray
     code: np.ndarray
     pointers: np.ndarray = None
+    kept: dict = None
 
     def variable(self):
         """The addresses a synthetic state may change, as ascending ranges."""
@@ -83,11 +85,14 @@ class Domain(NamedTuple):
         return bool(self.song[a])
 
     def kind(self, a):
-        """``stored``, ``init-only``, ``song data``, ``dispatch table`` or ``fixed``."""
+        """``stored``, ``init-only``, ``played``, ``song data``, ``dispatch table`` or
+        ``fixed``."""
         if a in self.init:
             return "init-only"
         if a in self.held:
             return "stored"
+        if a in (self.kept or ()):
+            return "played"
         if self.song[a]:
             return "song data"
         return "dispatch table" if self.pointers is not None and self.pointers[a] else "fixed"
@@ -230,6 +235,7 @@ def domain(
         if not song[a] and a not in played and not pointers[a]
     }
     stored = frozenset(np.flatnonzero(written & keep).tolist()) | frozenset(mates)
+    kept = frozenset(a for a in played if keep[a] and not written[a] and not code[a]) - stored
     init_only = [
         a
         for a in sorted(by_init)
@@ -244,12 +250,13 @@ def domain(
         facts.executed,
         facts.edges,
         [pc],
-        **proof_args(mems, facts, volatile, stored, fixed),
+        **proof_args(mems, facts, volatile, stored | kept, fixed),
         writes=accesses_of(facts, True),
         targets=targets,
     )
     for a, mine in mates.items():
         held[a] = held.get(a, 0) | functools.reduce(operator.or_, (held.get(b, 0) for b in mine))
+    kept = {a: held.pop(a) for a in kept if a in held}
     reach = {}
     for q, addrs in accesses_of(facts, False).items():
         reach.setdefault(base_key(mems[0], q), set()).update(addrs)
@@ -278,4 +285,5 @@ def domain(
         constant,
         code,
         pointers,
+        kept,
     )

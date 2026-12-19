@@ -643,18 +643,18 @@ lim:    .byte $03
 
 def test_a_byte_only_an_arm_s_own_store_writes_is_not_song_data():
     """``cnt`` is loaded and never stored by a certified call, but the arm's ``DEC`` names
-    it: it is play's own state, not song data, so it holds its states' ``$FF`` and the arm
-    behind its bit 7 stays open with no run."""
+    it: it is play's own state, not song data, so it holds its states' ``$FF``, which its own
+    stores never change, and the arm behind its bit 7 is unreachable with no run."""
     got, labels = synthesized(COUNTDOWN)
     s = side(got, labels["br"], labels["arm"])
-    assert s.outcome == "open"
+    assert s.outcome == "unreachable"
     assert got.runs == ()
     img, _ = W.assemble(COUNTDOWN, 0x1000)
     facts = planned.certify([bytes(img)], labels["play"], [W.IO])
     dom = synthdomain.domain([bytes(img)], facts, [W.IO], labels["play"])
     assert dom.kind(labels["cnt"]) == "song data"
     played = synthdomain.domain([bytes(img)], facts, [W.IO], labels["play"], played=[labels["cnt"]])
-    assert played.kind(labels["cnt"]) == "fixed"
+    assert played.kind(labels["cnt"]) == "played" and labels["cnt"] not in played.held
     assert played.kind(labels["lim"]) == dom.kind(labels["lim"])
 
 
@@ -1278,7 +1278,7 @@ def test_two_commands_a_dispatch_table_selects_in_one_call_reach_the_arm(monkeyp
     """The handler that steps the note's operand is reached by its command; the arm, which
     needs it stepped twice in one call, closes from a song call with its command and the note
     after it set to that command, and without the selector tier stays open."""
-    monkeypatch.setattr(synth, "TIERS", synth.TIERS - 1)
+    monkeypatch.setattr(synth, "TIERS", 4)
     got, lab = selector("op+1")
     assert side(got, lab["br"], lab["arm"]).outcome == "open"
     monkeypatch.undo()
@@ -1427,11 +1427,6 @@ def test_explain_classifies_each_way_a_side_stays_open():
     """An explanation per way a side is not closed: every byte deciding it excluded, every
     candidate refused (grouped by changed location and refusal, summing to the candidates
     tried), unreachable with its proof, and unread with the bytes it needs."""
-    got, lab = synthesized(COUNTDOWN)
-    (s,) = [s for s in got.sides if s.outcome == "open"]
-    e = synth.explain(got, (s.branch, s.target))
-    assert e.kind == "no candidate" and e.why.startswith("every byte deciding it is excluded")
-    assert e.excluded and not e.varies and "no candidate" in str(e)
     got, lab = synthesized(STORES)
     e = synth.explain(got, (lab["br"], lab["arm"]))
     assert (
@@ -1447,10 +1442,199 @@ def test_explain_classifies_each_way_a_side_stays_open():
     got, lab = synthesized(TWO_COMMANDS)
     e = synth.explain(got, (lab["br"], lab["arm"]))
     assert e.kind == "no candidate" and e.path and e.decides.startswith("the branch BEQ")
+    assert e.why.startswith("every byte deciding it is excluded")
+    assert e.excluded and not e.varies and "no candidate" in str(e)
     e = synth.explain(got, (lab["cmd"], lab["cmd"] + 2))
     assert e.kind == e.outcome == "closed"
     with pytest.raises(KeyError):
         synth.explain(got, (0, 0))
+
+
+#: A flag play reads and stores only on paths its own value closes: only another entry would
+#: set it.
+FLAG = """
+play:   LDA flag
+br:     BEQ arm
+mi:     BMI done
+        DEC flag
+done:   RTS
+arm:    DEC flag
+        RTS
+flag:   .byte $FF
+"""
+
+
+def test_a_flag_only_unrun_stores_write_is_proven_by_its_stores():
+    """A run setting the flag to zero stores it, so it is played: held to its value, and its
+    stores' bounds from that value prove both sides the flag's sign or zero gives unreachable."""
+    got, lab = synthesized(FLAG)
+    assert side(got, lab["br"], lab["arm"]).outcome == "unreachable"
+    assert side(got, lab["mi"], lab["mi"] + 2).outcome == "unreachable"
+    assert not got.runs
+
+
+#: A cell the call stores before it reads it, through a mask only one voice's path widens.
+OVERWRITTEN = """
+play:   LDX cur
+        LDY #$FF
+        LDA sel,X
+        BEQ full
+        LDY #$3F
+full:   STY msk+1
+        LDA tab,X
+msk:    AND #$3F
+        STA cell
+        JSR sub
+        BIT cell
+br:     BVS arm
+        INX
+        CPX #$02
+        BNE keep
+        LDX #$00
+keep:   STX cur
+        RTS
+arm:    STA $C000
+        RTS
+sub:    RTS
+cur:    .byte 0
+sel:    .byte 1,0
+tab:    .byte 0,0
+cell:   .byte 0
+"""
+
+
+def test_a_cell_stored_before_it_is_read_keys_each_call_apart():
+    """The cell's entry value decides nothing, so each call is its own situation: the voice
+    whose path keeps bit 6 of its table byte has it set, and the arm closes."""
+    got, lab = synthesized(OVERWRITTEN)
+    s = side(got, lab["br"], lab["arm"])
+    (run,) = got.runs
+    assert s.outcome == "closed" and run.changed == ((lab["tab"] + 1, 0x40, 0x40),)
+
+
+#: Commands dispatched with an argument a handler indexes a table by; the song's one command
+#: indexing it is inline, and the dispatched one's argument is out of the table's reach.
+ARGUMENT = """
+play:   LDY pos
+        LDA song,Y
+        BMI inline
+        TAX
+ld:     LDA tlo,X
+        STA go+1
+lh:     LDA thi,X
+        STA go+2
+        LDA arg,Y
+        TAX
+        JSR step
+        TXA
+        TAY
+go:     JMP hd0
+inline: LDA arg,Y
+        TAX
+        JSR step
+        TXA
+        TAY
+        LDA vals,Y
+        STA out
+        RTS
+step:   INY
+        CPY #$02
+        BNE keep
+        LDY #$00
+keep:   STY pos
+        RTS
+hd0:    RTS
+hd1:    RTS
+hd2:    LDA vals,Y
+        STA out
+        RTS
+pos:    .byte 0
+out:    .byte 0
+song:   .byte $FF,0
+arg:    .byte 5,$80
+tlo:    .byte lo(hd0),lo(hd1),lo(hd2)
+thi:    .byte hi(hd0),hi(hd1),hi(hd2)
+vals:   .byte 0,0,0,0,0,0,0,0
+"""
+
+
+def argument(tiers=None):
+    """``(got, labels)`` of :data:`ARGUMENT`, its split tables a dispatch table, with
+    ``tiers`` tiers where given."""
+    img, lab = W.assemble(ARGUMENT, 0x1000)
+    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
+    table = {
+        "pc": lab["go"],
+        "operands": [lab["go"] + 1, lab["go"] + 2],
+        "loads": [(lab["ld"], lab["tlo"], lab["tlo"], lab["tlo"] + 3)]
+        + [(lab["lh"], lab["thi"], lab["thi"], lab["thi"] + 3)],
+        "entries": [0, 1, 2],
+        "targets": [lab["hd0"], lab["hd1"], lab["hd2"]],
+    }
+    with pytest.MonkeyPatch.context() as mp:
+        if tiers is not None:
+            mp.setattr(synth, "TIERS", tiers)
+        got = synth.synth(
+            [State("song", bytes(img), (), ())],
+            lab["play"],
+            [W.IO],
+            facts,
+            dispatch=[table],
+            quiet=True,
+        )
+    return got, lab
+
+
+def test_a_handler_s_argument_is_set_with_its_command():
+    """Selecting the handler alone reads its table at the argument the song gave another
+    command, outside the song's reads; with the argument set to the index the song reads,
+    the handler is reached."""
+    got, lab = argument(tiers=5)
+    assert side(got, lab["go"], lab["hd2"]).outcome == "unread"
+    got, lab = argument()
+    s = side(got, lab["go"], lab["hd2"])
+    (run,) = [r for r in got.runs if r.side == (lab["go"], lab["hd2"])]
+    assert s.outcome == "closed" and s.tried["arguments"] > 0
+    assert run.changed[-1] == (lab["arg"] + 1, 0xFF, 5)
+
+
+#: A note indexing a table transposed; the song's notes are rests, its one read of the table
+#: at a fixed index.
+TRANSPOSED = """
+play:   LDY #$02
+        LDA freq,Y
+        STA out
+        LDX cur
+        LDA notes,X
+br:     BMI rest
+        CLC
+        ADC #$02
+        TAY
+        LDA freq,Y
+        STA out
+rest:   INX
+        CPX #$02
+        BNE keep
+        LDX #$00
+keep:   STX cur
+        RTS
+cur:    .byte 0
+out:    .byte 0
+notes:  .byte $FF,$FF
+freq:   .byte 0,0,0,0
+"""
+
+
+def test_a_changed_byte_is_shifted_to_an_index_the_song_reads():
+    """Clearing the rest's bit 7 reads the table far past the song's one index; the note
+    shifted by as much, bit 7 kept clear, reads it there."""
+    for tiers, want in ((5, "unread"), (6, "closed")):
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(synth, "TIERS", tiers)
+            got, lab = synthesized(TRANSPOSED)
+        assert side(got, lab["br"], lab["br"] + 2).outcome == want
+    (run,) = got.runs
+    assert run.changed == ((lab["notes"], 0xFF, 0),)
 
 
 RESOLVED = {
@@ -1465,8 +1649,17 @@ RESOLVED = {
         ("copies", COPIES),
         ("self count", SELF_COUNT),
         ("dispatched test", DISPATCHED_TEST),
+        ("flag", FLAG),
+        ("countdown", COUNTDOWN),
+        ("overwritten", OVERWRITTEN),
+        ("transposed", TRANSPOSED),
     )
-} | {"dispatch": dispatched, "selector": lambda: selector("op+1"), "guarded": guarded}
+} | {
+    "dispatch": dispatched,
+    "selector": lambda: selector("op+1"),
+    "guarded": guarded,
+    "argument": argument,
+}
 
 
 @pytest.mark.parametrize("name", sorted(RESOLVED))
