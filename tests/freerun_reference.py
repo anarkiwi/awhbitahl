@@ -81,8 +81,8 @@ class SiteHost(freerun._Host):  # pylint: disable=protected-access
         self._rearm(mc)
 
 
-def observe(m, roms, cycles, proto, _progress=False):
-    """The two-pass ``freerun._observe``."""
+def observe(m, roms, cycles, proto, _progress=False, _end=None):
+    """The two-pass ``freerun._observe`` (its facts alone)."""
     # pylint: disable=protected-access,too-many-locals
     end = m.cycle + cycles
     first = m.clone()

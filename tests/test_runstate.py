@@ -129,3 +129,15 @@ def test_snapshot_of_a_booted_machine(roms):
     s = freerun.snapshot(m, m.cycle - 5)
     assert s.cycle == 5 and s.pc == kernal.READY and not s.jammed
     assert not s.sid.any() and int(s.ram[0x0314]) | int(s.ram[0x0315]) << 8 == 0xEA31
+
+
+def test_run_gives_its_end_state(roms):
+    """``run(..., end=True)`` gives the facts and the machine where the observing pass ended,
+    SID writes and the IRQ handler's count included."""
+    p = C.chain()
+    f, end = freerun.run(p.image, p.entry, FRAMES, p.segments, roms, end=True)
+    assert f.to_dict() == freerun.run(p.image, p.entry, FRAMES, p.segments, roms).to_dict()
+    (cut,) = freerun.states(p.image, p.entry, FRAMES, p.segments, roms=roms)
+    assert end.cycle >= FRAMES * freerun.frame_cycles() and end.drives == {}
+    assert end.sid[0x18] == 0x0F and np.array_equal(end.sid, cut.sid)
+    assert end.vic[0x20] & 0x0F == 6 and _ticks(cut, end) <= 1

@@ -1,6 +1,7 @@
 """awhbitahl.freerun's disk drives: a program opening drive 8's command channel finds the drive
 only when one is attached, in the run, each clone, fork and replay the run makes; the drive's own
-CPU is traced in its own address space, code uploaded with M-W and run with M-E included."""
+CPU is traced in its own address space, code uploaded with M-W and run with M-E included, and
+the drive's RAM and registers are part of each run state."""
 
 import numpy as np
 import pytest
@@ -57,12 +58,12 @@ body:
   .byte {body}
 end:
 """
-# Drive code at $0500: a store to $0580, then back to the DOS.
+# Drive code at $0500: a store of {value} to {mark}, then back to the DOS.
 DRIVE = """
 .org $0500
 upload:
-  LDA #$A5
-  STA $0580
+  LDA #{value}
+  STA {mark}
 stored:
   RTS
 """
@@ -119,8 +120,8 @@ def _open():
     return img, dict(labels, **run_at), [(0xC000, labels["end"])]
 
 
-def _upload():
-    drive, labels = assemble(DRIVE, 0x0500)
+def _upload(value=0xA5, mark=0x0580):
+    drive, labels = assemble(DRIVE.format(value="$%02X" % value, mark="$%04X" % mark), 0x0500)
     code = drive[0x0500 : labels["stored"] + 1]
     src = UPLOAD.format(
         mw_len=6 + len(code), n=len(code), code=", ".join("$%02X" % b for b in code)
@@ -218,3 +219,69 @@ def test_a_unit_attaches_once(roms):
         peripherals.attach(freerun.boot(roms), [(8, "1541", None), (8, "1571", None)])
     m = peripherals.attach(freerun.boot(roms), [(9, "1571", None)])
     assert m.drives == [9]  # pylint: disable=no-member
+
+
+def _in_ram(roms, segments, img):
+    ram = bytearray(freerun.boot(roms).ram)
+    for lo, hi in segments:
+        ram[lo:hi] = img[lo:hi]
+    return ram
+
+
+def test_the_end_state_holds_the_uploaded_drive_code(roms, drives):
+    img, labels, segments = _upload(0x5A, 0x0510)
+    f, end = freerun.run(img, 0xC000, FRAMES, segments, roms, drives=drives, end=True)
+    assert f.to_dict() == freerun.run(img, 0xC000, FRAMES, segments, roms, drives=drives).to_dict()
+    d = end.drives[8]
+    assert list(end.drives) == [8] and d.ram.dtype == np.uint8
+    assert d.ram.size == peripherals.RAM["1541"] and d.ram[0x0510] == 0x5A
+    assert bytes(d.ram[0x0500 : labels["stored"] + 1]) == bytes(
+        [0xA9, 0x5A, 0x8D, 0x10, 0x05, 0x60]
+    )
+    assert d.pc >= DRIVE_ROM and all(0 <= v < 0x100 for v in (d.a, d.x, d.y, d.sp, d.p))
+    assert end.cycle >= FRAMES * freerun.frame_cycles() and end.ram[0xC000] == img[0xC000]
+    _, bare = freerun.run(img, 0xC000, 1, segments, roms, end=True)
+    assert bare.drives == {} and bare.drives is peripherals.NO_DRIVES
+    assert bare.drives.get(8) is None and len(bare.drives) == 0
+    assert repr(bare).endswith("drives={})")
+
+
+def test_resume_and_play_give_their_end_states(roms, drives):
+    img, _, segments = _upload()
+    _, end = freerun.resume(
+        _in_ram(roms, segments, img), {"pc": 0xC000}, FRAMES, roms, drives=drives, end=True
+    )
+    assert end.drives[8].ram[0x0580] == 0xA5
+    entries = ((0xC000, 0x37), (None, None))
+    tune, ends = freerun.play(img, segments, entries, [1, 2], 2, roms, drives=drives, end=True)
+    assert sorted(ends) == [1, 2] and all(list(e.drives) == [8] for e in ends.values())
+    again = freerun.play(img, segments, entries, [1, 2], 2, roms, drives=drives)
+    assert tune.to_dict() == again.to_dict()
+
+
+def test_states_and_stages_carry_the_drives(roms, drives):
+    img, _, segments = _open()
+    (closed,) = freerun.states(img, 0xC000, FRAMES, segments, ["end"], roms, drives=iter(drives))
+    assert list(closed.drives) == [8] and closed.drives[8].ram.size == 0x800
+    st = freerun.stages(img, 0xC000, FRAMES, segments, roms, drives=drives)
+    assert all(list(s.state.drives) == [8] for s in st)
+    assert not np.array_equal(st[0].state.drives[8].ram, st[1].state.drives[8].ram)
+    (bare,) = freerun.states(img, 0xC000, 1, segments, ["end"], roms)
+    assert bare.drives == {}
+
+
+@pytest.mark.parametrize("model", peripherals.MODELS)
+def test_snapshot_reads_each_models_ram(roms, model):
+    m = peripherals.attach(freerun.boot(roms), [(9, model, None)])
+    m.run(m.cycle + 1000)
+    s = peripherals.snapshot(m, drives=[(9, model, None)])
+    assert s.drives[9].ram.size == peripherals.RAM[model] and s.regs() == freerun.snapshot(m).regs()
+    with pytest.raises(TypeError):
+        freerun.snapshot(m).drives[9] = s.drives[9]
+
+
+def test_last_writes_keeps_each_registers_last_write():
+    hits = [(0, 0xD400, 1, 1, 5), (0, 0xD420, 1, 2, 6), (0, 0xD401, 0, 3, 9), (0, 0xD018, 1, 4, 1)]
+    sid = peripherals.last_writes(hits, 0xD400, 0xD7FF, 0x20)
+    assert sid[0] == 6 and sid[1] == 0 and sid.size == 0x20
+    assert not peripherals.last_writes([], 0xD400, 0xD7FF, 0x20).any()
