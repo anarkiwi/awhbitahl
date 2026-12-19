@@ -48,6 +48,61 @@ struct Fast<'a> {
     at: u16,
 }
 
+/// A hash of the locations tracked at each call's entry, those `skip` holds and the stack
+/// pointer aside, and the first call each hash was met at since the locations last changed.
+struct Hashed {
+    skip: Vec<bool>,
+    mask: u64,
+    first: FxMap<u64, u32>,
+    from: u32,
+    repeat: Option<(u32, u32)>,
+    stop: bool,
+}
+
+#[inline(always)]
+fn mix(key: u64) -> u64 {
+    let mut z = key.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+impl Hashed {
+    fn new() -> Self {
+        let mut skip = vec![false; LOCS];
+        skip[SP as usize] = true;
+        Hashed {
+            skip,
+            mask: u64::MAX,
+            first: FxMap::default(),
+            from: 0,
+            repeat: None,
+            stop: false,
+        }
+    }
+
+    /// Meet call `call`'s hash `h`: a repeat where an earlier call since `from` had it.
+    fn meet(&mut self, h: u64, call: u32) {
+        match self.first.entry(h & self.mask) {
+            std::collections::hash_map::Entry::Occupied(e) => {
+                if self.repeat.is_none() && call >= self.from {
+                    self.repeat = Some((*e.get(), call));
+                    self.stop = true;
+                }
+            }
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(call);
+            }
+        }
+    }
+
+    /// The locations tracked change from call `call` on: no earlier hash is comparable.
+    fn renew(&mut self, call: u32) {
+        self.first.clear();
+        self.from = self.from.max(call);
+    }
+}
+
 /// Per byte, a set of values.
 pub type Values = [[u64; 4]];
 
@@ -226,13 +281,16 @@ pub struct Columns {
 }
 
 impl Columns {
-    fn track(&mut self, loc: u32, from: u32) {
-        if !self.at.contains_key(&loc) {
-            self.at.insert(loc, self.tracked.len());
-            self.tracked.push(loc);
-            self.from.push(from);
-            self.columns.push(Vec::new());
+    /// Track `loc` from call `from` on; whether it was not tracked.
+    fn track(&mut self, loc: u32, from: u32) -> bool {
+        if self.at.contains_key(&loc) {
+            return false;
         }
+        self.at.insert(loc, self.tracked.len());
+        self.tracked.push(loc);
+        self.from.push(from);
+        self.columns.push(Vec::new());
+        true
     }
 
     #[inline]
@@ -240,6 +298,20 @@ impl Columns {
         for (col, &loc) in self.columns.iter_mut().zip(&self.tracked) {
             col.push(value(ram, cpu, loc));
         }
+    }
+
+    /// [`Columns::push`], with the hash of the values pushed but at locations `skip` holds.
+    #[inline]
+    fn push_hashed(&mut self, ram: &Ram, cpu: &Cpu, skip: &[bool]) -> u64 {
+        let mut h = 0;
+        for (col, &loc) in self.columns.iter_mut().zip(&self.tracked) {
+            let v = value(ram, cpu, loc);
+            col.push(v);
+            if !skip[loc as usize] {
+                h ^= mix((loc as u64) << 8 | v as u64);
+            }
+        }
+        h
     }
 }
 
@@ -351,6 +423,7 @@ pub struct Observation {
     /// The situations every closure ran, those of a refused one included.
     pub situations: u64,
     kept: Vec<Kept>,
+    hashed: Hashed,
 }
 
 /// How a run of calls ended early.
@@ -369,6 +442,7 @@ impl Observation {
         noted: Noted,
     ) -> Self {
         Observation {
+            hashed: Hashed::new(),
             image: ram.clone(),
             ram: Ram(ram),
             cpu,
@@ -422,20 +496,51 @@ impl Observation {
         out
     }
 
-    /// Run `calls` more calls; why the run ended early, where it did.
+    /// Run `calls` more calls, or up to the call after the first entry whose state's hash
+    /// an earlier entry had; why the run ended early, where it did.
     pub fn run(&mut self, calls: usize) -> Result<(), Ended> {
         for _ in 0..calls {
             self.call()?;
             if self.cut.is_none() && self.calls == self.look {
                 self.choose();
             }
+            if std::mem::take(&mut self.hashed.stop) {
+                break;
+            }
         }
         Ok(())
     }
 
+    /// Bytes no state hash covers: each address in `skip`.
+    pub fn skip(&mut self, skip: &[u16]) {
+        for &a in skip {
+            self.hashed.skip[a as usize] = true;
+        }
+        self.hashed.renew(self.calls);
+    }
+
+    /// `(earlier, later)` calls whose entries' states hashed alike, the first met from the
+    /// call `from` set last on.
+    pub fn repeat(&self) -> Option<(u32, u32)> {
+        self.hashed.repeat
+    }
+
+    /// Meet a repeat of the state hash again, from call `from` on, its hash cut to `mask`.
+    pub fn hint_from(&mut self, from: u32, mask: u64) {
+        self.hashed.repeat = None;
+        self.hashed.from = from;
+        if mask != self.hashed.mask {
+            self.hashed.mask = mask;
+            self.hashed.first.clear();
+        }
+    }
+
     fn call(&mut self) -> Result<(), Ended> {
         let call = self.calls;
-        self.at_call.push(&self.ram, &self.cpu);
+        let h = self
+            .at_call
+            .push_hashed(&self.ram, &self.cpu, &self.hashed.skip);
+        self.hashed.meet(h, call);
         let base = self.cpu.sp;
         let end = self.cpu.cycles + self.max_cycles;
         let mut shape = Vec::new();
@@ -648,7 +753,9 @@ impl Observation {
                 self.written_at.push((loc, call));
                 for seg in self.segs.iter_mut().filter(|s| s.read.contains(&loc)) {
                     seg.at_start.track(loc, call + 1);
-                    self.at_call.track(loc, call + 1);
+                    if self.at_call.track(loc, call + 1) {
+                        self.hashed.renew(call + 1);
+                    }
                 }
             }
         }
@@ -661,7 +768,9 @@ impl Observation {
         for &loc in &info.feed {
             if seg.read.insert(loc) && (loc >= REG || self.written[loc as usize]) {
                 seg.at_start.track(loc, call + 1);
-                self.at_call.track(loc, call + 1);
+                if self.at_call.track(loc, call + 1) {
+                    self.hashed.renew(call + 1);
+                }
             }
         }
         let now: FxSet<u32> = info.wrote.iter().copied().collect();

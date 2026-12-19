@@ -2469,6 +2469,23 @@ impl PyObservation {
         self.0.calls
     }
 
+    /// Bytes no state hash covers: each address in ``skip``.
+    fn skip(&mut self, skip: Vec<u16>) {
+        self.0.skip(&skip);
+    }
+
+    /// ``(earlier, later)`` calls whose entries' states hashed alike, or None.
+    #[getter]
+    fn repeat(&self) -> Option<(u32, u32)> {
+        self.0.repeat()
+    }
+
+    /// Meet a repeat of the state hash again from call ``from_`` on, its hash cut to ``mask``.
+    #[pyo3(signature = (from_, mask=u64::MAX))]
+    fn hint_from(&mut self, from_: u32, mask: u64) {
+        self.0.hint_from(from_, mask);
+    }
+
     /// The situations every closure ran, those of a refused one included.
     #[getter]
     fn situations(&self) -> u64 {

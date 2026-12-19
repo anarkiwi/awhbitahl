@@ -162,14 +162,27 @@ def _last(firsts):
     return {k: int(v[-1]) if len(v) else 0 for k, v in at.items()}
 
 
+def _same(seen, cols, hint):
+    """``(mu, lam, "determinism")`` where every location tracked holds at the entry of call
+    ``hint[1]`` what it held at call ``hint[0]``'s, as their states' hashes say; else None."""
+    if hint is None:
+        return None
+    m, t = hint
+    for c, (start, col) in cols.items():
+        if seen.excluded(c) or c == _SP:
+            continue
+        if start > m or col[m - start] != col[t - start]:
+            return None
+    return (m, t - m, "determinism")
+
+
 def _whole(seen, cols, cells, masks):
     """``(mu, lam, by)`` of the first repeat of the whole state at the calls' entries: every
-    byte of every location tracked, else the bits ``masks`` of ``cells``."""
-    every = [c for c in cols if not seen.excluded(c) and c != _SP]
-    start = max((cols[c][0] for c in every), default=0)
-    got = _repeat(_rows(cols, every, start, {})) if start < seen.calls else None
+    byte of every location tracked where the states' hashes met, else the bits ``masks`` of
+    ``cells``."""
+    got = _same(seen, cols, seen.obs.repeat)
     if got is not None:
-        return (start + got[0], got[1], "determinism")
+        return got
     cells = [c for c in cells if c in cols]
     start = max((cols[c][0] for c in cells), default=0)
     got = _repeat(_rows(cols, cells, start, masks)) if start < seen.calls else None
@@ -201,6 +214,8 @@ def model(seen, last=False):
         out.feed, out.need = tuple(sorted(out.masks)), tuple(entry)
     regs = {c: b for c, b in out.need[0].items() if c >= REG and c != _SP}
     out.repeat = _whole(seen, cols, [*out.feed, *regs], {**regs, **out.masks})
+    if out.repeat is not None and out.repeat[2] == "determinism":
+        return decide(out)
     if obs.cut is not None:
         _units(seen, out, cols)
     if out.repeat is None or out.repeat[2] != "determinism":
@@ -686,12 +701,16 @@ def _one(state, pc, volatile, limit):
     seen = Watched(state, pc, volatile)
     calls, spent = FIRST, {}
     while True:
-        seen.run(calls)
+        seen.run(calls, hint=True)
         t = time.perf_counter()
         out = model(seen, calls >= limit)
         spent["model"] = spent.get("model", 0) + time.perf_counter() - t
         if out.kind != "undecided":
             break
+        if seen.calls < calls:
+            seen.hints += 1
+            seen.obs.hint_from(2 * seen.calls)
+            continue
         if calls >= limit:
             raise Unproven(f"entry ${pc:04X}: no proof chosen within {limit} calls: {out.why}")
         calls = min(2 * calls, limit)
@@ -757,6 +776,7 @@ def _record(pc, out, seen, closed, exact):
             "classes": len(seen.obs.classes()),
             "passes": [{"by": "observation", "calls": seen.calls}],
             "discarded": {"situations": seen.obs.situations - situations},
+            "hints": {"rejected": seen.hints},
             "refined": refined,
         },
         "exact": exact,

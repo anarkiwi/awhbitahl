@@ -63,8 +63,8 @@ def test_a_volatile_load_or_a_stall_is_refused(name):
 #: Per case: kind, the calls to the claim, those observed, situations per closed unit and
 #: the check that makes it exact.
 COUNTS = {
-    "short": ("whole state repeats", 4, 1 << 12, [], "determinism"),
-    "peer": ("whole state repeats", 142, 1 << 12, [], "determinism"),
+    "short": ("whole state repeats", 5, 6, [], "determinism"),
+    "peer": ("whole state repeats", 142, 143, [], "determinism"),
     "voices": ("units apart, each repeating", 1 << 12, 1 << 12, [], "taint"),
     "peer-long": ("units linked", 1 << 12, 1 << 12, [23707, 23707], "sandwich"),
     "mini": ("units linked", 1 << 12, 1 << 16, [1 << 16, 268], "sandwich"),
@@ -73,8 +73,8 @@ COUNTS = {
 
 @pytest.mark.parametrize("name", sorted(COUNTS))
 def test_each_proof_s_work_in_counts(name):
-    """One observation, never replayed; each closed unit closed once, nothing discarded and
-    no refinement."""
+    """One observation, never replayed, ended at the call after a whole state's repeat; each
+    closed unit closed once, nothing discarded and no refinement."""
     kind, calls, observed, closures, by = COUNTS[name]
     rec = certified(name)[0].certificates[0]
     assert (rec["kind"], rec["calls"], rec["exact"]["by"]) == (kind, calls, by)
@@ -209,3 +209,22 @@ def test_an_immediate_operand_gets_only_the_bits_the_taint_gives():
     operand = [a for a, v in played.fetched.items() if len(v) == 0x100]
     assert operand and not set(operand) & set(facts.fetches)
     assert facts.certificates[0]["exact"]["by"] == "taint"
+
+
+def test_a_state_hash_that_meets_a_different_state_is_rejected_and_observing_goes_on(monkeypatch):
+    """With every state hashed alike each hint is wrong but the one the columns confirm: the
+    facts are those of the true hashes, the wrong hints counted."""
+    ram, pc = T.image(X.PEER, (7, 11))
+    want = P.certify([ram], pc, X.VOLATILE)
+    made = P.Watched.__init__
+
+    def colliding(self, *args, **kwargs):
+        made(self, *args, **kwargs)
+        self.obs.hint_from(0, 0)
+
+    monkeypatch.setattr(P.Watched, "__init__", colliding)
+    got = P.certify([ram], pc, X.VOLATILE)
+    assert got.certificates[0]["cost"]["hints"]["rejected"] > 0
+    assert want.certificates[0]["cost"]["hints"]["rejected"] == 0
+    for field in ("accesses", "edges", "slots", "bases", "cells", "fetches", "scratch"):
+        assert getattr(got, field) == getattr(want, field), field

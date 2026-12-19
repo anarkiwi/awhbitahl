@@ -36,15 +36,19 @@ class Watched:
         m = C.machine(self.state)
         regs = (m.a, m.x, m.y, m.sp, m.p)
         self.obs = Observation(self.state, regs, pc, 0, F.MAX_CYCLES, list(K.tables()), LOOK)
+        self.obs.skip([a for a in range(0x10000) if self.excluded(a)])
         self.seconds = 0.0
+        self.hints = 0
 
     @property
     def calls(self):
         """The calls run."""
         return self.obs.calls
 
-    def run(self, calls):
-        """Run on to ``calls`` calls; :class:`Unproven` where one does not return."""
+    def run(self, calls, hint=False):
+        """Run on to ``calls`` calls, with ``hint`` only to the call after the first entry
+        whose state hashes as an earlier entry's did; :class:`Unproven` where one does not
+        return."""
         more = calls - self.obs.calls
         t = time.perf_counter()
         with _Bar(total=more, desc="observe", unit="call", disable=more <= FIRST << 6) as progress:
@@ -55,6 +59,8 @@ class Watched:
                 except RuntimeError as e:
                     raise Unproven(f"entry ${self.pc:04X}: {e}") from e
                 progress.update(n)
+                if hint and self.obs.repeat is not None:
+                    break
         self.seconds += time.perf_counter() - t
         return self
 
