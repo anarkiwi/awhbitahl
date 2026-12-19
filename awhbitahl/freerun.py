@@ -871,27 +871,29 @@ def stages(
     chips=None,
     inputs=(),
     drives=(),
+    end=False,
 ):
     """The :class:`Stage` list of a run (as :func:`states` runs it): a stage starts at the run's
     start, then at each first execution of a byte the run wrote there since its start, or since
-    the stage cut of the run of written bytes it lies in; an address cuts once."""
+    the stage cut of the run of written bytes it lies in; an address cuts once. ``end=True``:
+    ``(stages, state)`` with the :class:`RunState` ``states(..., at=["end"])`` gives."""
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     roms = real_roms() if roms is None else roms
     plan = _plan(image, entry, segments, roms, ntsc, chips, inputs, drives)
     total = _total(frames, plan.m)
     cand, wrote = _candidates(plan, total, progress)
-    found, _, _, end = _cuts(plan, total, cand, (), (), progress, wrote)
+    found, _, _, last = _cuts(plan, total, cand, (), (), progress, wrote)
     first = plan.regs["pc"] if plan.regs else plan.m.mpu.pc
     pcs = [plan.calls[0].pc if plan.calls else first] + [p for p, _ in found]
     at = [0] + [c for _, c in found]
-    got = _replay(plan, at, set(at), progress)
+    got = _replay(plan, sorted({*at, last} if end else at), set(at), progress)
     out = []
     for k, (pc, c) in enumerate(zip(pcs, at)):
-        stop = at[k + 1] if k + 1 < len(at) else end
+        stop = at[k + 1] if k + 1 < len(at) else last
         state, (m, proto) = got[c]
         facts = _observe(m, roms, stop - c, proto, progress)
         out.append(Stage(pc, c, stop, facts, state))
-    return out
+    return (out, got[last][0]) if end else out
 
 
 def where(states_, value):

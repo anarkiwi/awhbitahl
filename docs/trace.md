@@ -246,7 +246,8 @@ does not say which model a unit is, and the model sets the RAM's size. `peripher
 `run`, `resume` and `play` take `end`: with `end=True` they give `(facts, state)`, the `Facts`
 as without it and the `RunState` where the observing pass stopped, `cycle` counted from its
 start, its drives, and its `sid` from the CPU's SID writes over the pass. `play` gives
-`(facts, {song: state})`, one per song's machine. `observe` takes `end` as the drives attached
+`(facts, {song: state})`, one per song's machine. `stages(..., end=True)` gives `(stages, state)`, the state
+`states(..., at=["end"])` gives, taken in the stages' own replay pass. `observe` takes `end` as the drives attached
 to its machine (`()` for none) and gives the same pair. The default `end=False` returns `Facts`
 alone, so callers that do not ask are unchanged.
 

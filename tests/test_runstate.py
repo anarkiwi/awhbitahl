@@ -141,3 +141,15 @@ def test_run_gives_its_end_state(roms):
     assert end.cycle >= FRAMES * freerun.frame_cycles() and end.drives == {}
     assert end.sid[0x18] == 0x0F and np.array_equal(end.sid, cut.sid)
     assert end.vic[0x20] & 0x0F == 6 and _ticks(cut, end) <= 1
+
+
+def test_stages_give_the_end_state_of_states(roms):
+    """``stages(..., end=True)`` gives the stages unchanged and the state ``states`` gives at
+    the end, from the same replay."""
+    p = C.chain()
+    got, end = freerun.stages(p.image, p.entry, FRAMES, p.segments, roms, end=True)
+    plain = freerun.stages(p.image, p.entry, FRAMES, p.segments, roms)
+    (cut,) = freerun.states(p.image, p.entry, FRAMES, p.segments, roms=roms)
+    assert [(s.pc, s.cycle, s.end) for s in got] == [(s.pc, s.cycle, s.end) for s in plain]
+    assert end.cycle == cut.cycle == got[-1].end and end.pc == cut.pc
+    assert np.array_equal(end.ram, cut.ram) and np.array_equal(end.sid, cut.sid)
