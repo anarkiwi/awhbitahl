@@ -132,6 +132,8 @@ def _same(new, old):
     d = new.to_dict()
     d.pop("entry_beams", None)
     d.pop("io_beams", None)
+    d.pop("copies", None)
+    d.pop("copies_dropped", None)
     assert d == old.to_dict()
 
 

@@ -52,12 +52,15 @@ native core over a copy of an image.
 | `accesses` | from `freerun`, `{(pc, store): [address, ...]}` the data addresses each site read or stored |
 | `entries` | from `freerun`, `{pc: kind}` the interrupt handlers entered (`irq`, `nmi`) |
 | `drives` | from `freerun` with drives, `{unit: Facts}` of each drive's CPU ([Drive facts](#drive-facts)) |
+| `copies` | from `freerun`, `[[dst, src, length, under_io], ...]` the copied runs ([Copies](#copies)) |
+| `copies_dropped` | from `freerun`, the copies vagrant-moses' log dropped (`0` when none) |
 
 `collect` fills every field but `banks`, `entry_port`, `fetches`, `accesses` and `entries`.
 `Facts.to_dict` / `from_dict` and `dumps` / `loads` keep every field; `ea`, `fetches`, `accesses`,
-`entries` and `drives` are absent from the dict when empty. `a.union(b)` holds the facts of both
-runs (sets merged, page-1 ranges widened; `ea` only where one side has none; `drives` joined per
-unit, a unit on one side only kept).
+`entries`, `drives` and `copies` are absent from the dict when empty, `copies_dropped` when `0`;
+a dict without them reads back with them empty. `a.union(b)` holds the facts of both runs (sets
+merged, page-1 ranges widened; `ea` only where one side has none; `drives` joined per unit, a
+unit on one side only kept; `copies` merged per destination byte, `copies_dropped` summed).
 [jennings-handler](https://github.com/anarkiwi/jennings-handler)'s `listing.facts_oracle(facts)`
 makes them a `dejennings.Oracle`.
 
@@ -213,9 +216,40 @@ its DOS start-up is traced too. Its facts are lifted as the C64's are (`peripher
 - `heights` and `banks` are empty: a drive's CPU has no call to measure heights from and no
   bank bits. `entry_sp`, `entry_port`, `entry_beams`, `io_beams` and `ea` are empty: the host
   makes no calls on a drive, there is no raster or I/O window and no recorder watches it.
-- A drive's own `drives` is empty.
+- A drive's own `drives` and `copies` are empty.
 
 `states`, `who_writes` and the candidate pass of `stages` do not trace the drives.
+
+#### Copies
+
+```python
+f = freerun.run(image, entry, frames, segments)
+f.copies            # [[0x0400, 0x0866, 9, False], [0xD000, 0x086F, 6, True], ...]
+```
+
+`Facts.copies` lists the C64 CPU's copies over the observing pass (`run`, `resume`, `play`,
+`observe` and each stage of `stages`), while the trace's phase is open (as for `io_beams`). Each
+entry `[dst, src, length, under_io]` is a run of bytes stored at `dst..dst+length-1`, each the
+value, unchanged, most recently loaded from the matching byte of `src..src+length-1`. They come
+from vagrant-moses' copy provenance recorder (vagrant-moses `docs/native.md`, *Copy
+provenance*), armed on the machine that runs and taken every frame, in `awhbitahl.copies`:
+
+- A byte is copied when a load (`LDA`, `LDX`, `LDY`, `LAX`, not immediate) sets a register's
+  origin and a store writes that register with it; `TAX`, `TAY`, `TXA`, `TYA` and the stack
+  (`PHA`/`PLA`) carry the origin. Any ALU operation (`EOR`, `ADC`, a shift, ...) clears it, so a
+  decrypted or transformed byte is never a copy.
+- Only stores that reached RAM count, under a ROM or the I/O area included, and only loads that
+  reached RAM or a ROM: a store to an I/O chip (colour RAM included) or the port, and a value
+  read from one, are not copies. `under_io` is true for a run stored to the RAM under the I/O
+  area (`$D000-$DFFF`, I/O banked out).
+- The distinct `(dst, src, under_io)` byte pairs are kept: a byte copied from several sources
+  is in a run for each, and one copied again from the same source once. Pairs whose `dst` and
+  `src` both step by one, with the same `under_io`, merge into a run, whichever order the bytes
+  were stored in. Runs are sorted by `dst`, then `src`.
+- `copies_dropped` counts the copies vagrant-moses' bounded log dropped before they were taken;
+  it is `0` unless more than `copies.LIMIT` copies were made within one frame.
+
+`states`, `who_writes` and the candidate pass of `stages` do not record copies.
 
 ### Run states and stages
 
