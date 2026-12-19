@@ -9,8 +9,9 @@ import pytest
 import test_oracle as T
 import test_synth as TS
 
+from awhbitahl import facts as F
 from awhbitahl import factsources as P
-from awhbitahl import planned, runfacts, synth
+from awhbitahl import planned, synth
 from awhbitahl.provenance import State
 
 #: Each state takes its own way by ``f``: state 0 loads ``d0``, state 1 ``d1``.
@@ -32,7 +33,7 @@ def two_fixture():
     img, labels = W.assemble(TWO, 0x1000)
     one = bytearray(img)
     one[labels["f"]] = 1
-    facts = runfacts.certify([bytes(img), bytes(one)], labels["play"], [W.IO])
+    facts = planned.certify([bytes(img), bytes(one)], labels["play"], [W.IO])
     return P.Sources(facts), labels
 
 
@@ -57,7 +58,9 @@ def test_each_state_alone_gives_its_own_access_and_edge(two):
     assert not s0 & s1
     (shared,) = src.where("access", lambda k: k[0] == lab["play"])
     assert _origins(shared) == ["0", "1"] and shared["exact"] == "exact"
-    assert shared["origins"][0]["entries"][0]["entry"] == lab["play"]
+    (entry,) = shared["origins"][0]["entries"]
+    assert entry["entry"] == lab["play"] and entry["kind"] == "whole state repeats"
+    assert entry["by"] in F.EXACT_BY and not entry["closed"]
 
 
 def test_every_fact_has_an_origin_and_no_origin_gives_one_not_held(two):
@@ -96,7 +99,7 @@ def test_a_synthetic_read_names_its_run_and_the_byte_it_changed():
 def test_a_store_only_a_run_makes_is_left_out_and_its_byte_named():
     img, lab = W.assemble(TS.SELF_COUNT, 0x1000)
     states = [State("song", bytes(img), (), (lab["f2"],))]
-    facts = runfacts.certify([bytes(img)], lab["play"], [W.IO])
+    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
     src = P.Sources(synth.synth(states, lab["play"], [W.IO], facts, quiet=True))
     (rec,) = src.where("access", lambda k: k == (lab["i1"], True, lab["o1"] + 1))
     assert rec["left_out"] == "unproven store" and not rec["joined"]
@@ -171,3 +174,28 @@ def test_an_open_byte_is_named_with_why(tmp_path, capsys):
     assert P.main([str(path), "--cell", str(addr), "--json"]) == 0
     got = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert got == [{"kind": "open", "addr": addr, "state": 0, "why": ["unneeded bits"]}]
+
+
+def test_a_closed_unit_s_facts_name_its_kind_and_proof(tmp_path, capsys):
+    """Facts of a state with a closed unit name it in each element's entry: units linked,
+    a unit closed, exact by the argument its record gives."""
+    ram, _ = X.image(X.MINI)
+    facts = planned.certify([bytes(ram)], X.PLAY, X.VOLATILE)
+    rec = facts.certificates[0]
+    path = tmp_path / "facts.pkl"
+    path.write_bytes(pickle.dumps(facts))
+    assert P.main([str(path), "--pc", str(X.PLAY), "--json"]) == 0
+    got = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert got and all(_origins(r) == ["0"] for r in got)
+    (entry,) = got[0]["origins"][0]["entries"]
+    assert entry == {
+        "entry": X.PLAY,
+        "route": "composed",
+        "kind": "units linked",
+        "closed": True,
+        "calls": rec["calls"],
+        "exact": "exact",
+        "by": rec["exact"]["by"],
+    }
+    assert P.main([str(path), "--pc", str(X.PLAY)]) == 0
+    assert "state 0 (units linked)" in capsys.readouterr().out

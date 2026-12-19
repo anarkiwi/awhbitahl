@@ -3,24 +3,19 @@
 import json
 import pickle
 
+import fixtures as X
 import progs as W
 import pytest
-import test_compose as TC
-import test_inputs as TI
-import test_segments as TS
-from fixtures import MINI, SHORT
 
-from awhbitahl import certificate as V
-from awhbitahl import compose as K
 from awhbitahl import cost, costreport
 from awhbitahl import facts as F
 from awhbitahl import native
-from awhbitahl import runfacts as R
+from awhbitahl import planned as P
 
 
 @pytest.fixture(scope="module", name="short")
 def short_fixture():
-    img, labels = W.assemble(SHORT, 0x1000)
+    img, labels = W.assemble(X.SHORT, 0x1000)
     return bytes(img), labels
 
 
@@ -59,120 +54,78 @@ def test_passes_restores_and_compositions_are_counted():
     assert rec["attempts"][0]["calls"] == 19
 
 
-def test_certify_records_the_route_used_and_is_deterministic(short):
+def test_certify_records_its_counts_and_is_deterministic(short):
+    """A whole state repeating is proven by the one observation: one pass, no situation."""
     img, labels = short
-    one = R.routed([img], labels["play"], [W.IO]).certificates[0]["cost"]
-    two = R.routed([img], labels["play"], [W.IO]).certificates[0]["cost"]
-    assert one == two
-    used = [a for a in one["attempts"] if a["used"]]
-    assert [a["route"] for a in used] == ["cover point"] and used[0]["outcome"] == "proved"
-    assert [a["order"] for a in one["attempts"]] == list(range(1, len(one["attempts"]) + 1))
-    assert set(one["stages"]) == {"certify", "verify", "values"}
-    assert one["calls"] == sum(s["calls"] for s in one["stages"].values())
-    assert one["discarded"]["attempts"] == 0
+    one = P.certify([img], labels["play"], [W.IO]).certificates[0]
+    two = P.certify([img], labels["play"], [W.IO]).certificates[0]
+    got = one["cost"]
+    assert got == two["cost"] and set(got) == set(costreport.COUNTS)
+    assert one["kind"] == "whole state repeats" and not one["closed"]
+    assert got["passes"] == [{"by": "observation", "calls": got["calls"]}]
+    assert got["calls"] >= one["calls"] and got["classes"] >= 1
+    assert (got["situations"], got["discarded"], got["refined"]) == (0, {"situations": 0}, {})
 
 
-def test_every_route_states_its_claim_and_check():
+def test_every_proof_states_its_claim_and_check():
     with pytest.raises(ValueError):
         F.exactness("guess", 1)
-    seg = TI.segmented(TI.routine("store"), inputs=TI.NOISE)
-    assert isinstance(seg, V.Segmented)
-    assert F.exact_of(seg)["checked"]["prefix_calls"] == seg.calls
-    assert F.exact_of(seg)["by"] == "verified transitions"
-
-
-def test_a_composition_is_counted_against_its_route(monkeypatch):
-    monkeypatch.setattr(V, "COMPOSED_FIRST", True)
-    ram, _ = TC.G.T.image(TC.LONG)
-    with cost.recording() as got:
-        cert = V.certify(ram, TC.PLAY, 1 << 12)
-    assert isinstance(cert, V.Composed)
-    rec = got.record()
-    (composed,) = [a for a in rec["attempts"] if a["route"] == "composition"]
-    assert composed["used"] and composed["situations"] == rec["situations"] > 0
-    assert rec["compositions"] >= 1
+    got = F.exactness("congruence", 7, closure_laps=[3])
+    assert got["claim"] == "exact" and got["by"] in F.EXACT_BY
+    assert got["checked"]["prefix_calls"] == 7
 
 
 def test_the_tool_prints_each_record(short, tmp_path, capsys):
     img, labels = short
-    facts = R.routed([img], labels["play"], [W.IO])
+    facts = P.certify([img], labels["play"], [W.IO])
     path = tmp_path / "facts.pkl"
     path.write_bytes(pickle.dumps(facts))
     assert costreport.main([str(path), "--json"]) == 0
     (line,) = capsys.readouterr().out.splitlines()
-    assert json.loads(line)["entry"] == labels["play"]
+    got = json.loads(line)
+    assert (got["entry"], got["kind"]) == (labels["play"], "whole state repeats")
+    assert {k: got[k] for k in costreport.COUNTS} == facts.certificates[0]["cost"]
     assert costreport.main([str(path)]) == 0
-    assert "cover point proved" in capsys.readouterr().out
+    text = capsys.readouterr().out
+    assert text.startswith("record 0: whole state repeats, exact by ") and "1 passes" in text
     song = tmp_path / "song.pkl"
     song.write_bytes(pickle.dumps({"play": labels["play"], "volatile": [W.IO], "states": [img]}))
     assert costreport.main([str(song)]) == 0
-    capsys.readouterr()
+    assert capsys.readouterr().out == text
     old = tmp_path / "old.pkl"
-    old.write_bytes(pickle.dumps(facts.__class__(certificates=({},))))
+    old.write_bytes(pickle.dumps(facts.__class__(certificates=({"cost": {"calls": 1}},))))
     for bad in (old, tmp_path / "none.pkl"):
         assert costreport.main([str(bad)]) == 2
         assert capsys.readouterr().err.startswith("facts_cost: ")
     other = tmp_path / "other.pkl"
     other.write_bytes(pickle.dumps(3))
     assert costreport.main([str(other)]) == 2
+    stuck = tmp_path / "stuck.pkl"
+    ram, _ = X.image("    lda $b400\n    rts\n")
+    stuck.write_bytes(pickle.dumps({"play": X.PLAY, "volatile": X.VOLATILE, "states": [ram]}))
+    assert costreport.main([str(stuck)]) == 2
+    assert "loads a volatile" in capsys.readouterr().err
 
 
-def test_the_skydive_miniature_counts(monkeypatch):
-    """The composed route's work on skydive's shape, in counts."""
-    monkeypatch.setattr(V, "COMPOSED_FIRST", True)
-    ram, _ = TC.G.T.image(MINI)
-    facts = R.routed([bytes(ram)], TC.PLAY, [TC.IO])
+def test_the_skydive_miniature_counts(capsys, tmp_path):
+    """Skydive's shape: units linked, its closures' situations the only ones run, none
+    discarded, the calls observed once."""
+    ram, _ = X.image(X.MINI)
+    facts = P.certify([bytes(ram)], X.PLAY, X.VOLATILE)
     rec = facts.certificates[0]
-    assert (rec["form"], rec["closed"]) == ("composed", True)
-    assert rec["situations"][3] == (268, 134) and rec["sandwich"] == [1 << 20, 1 << 16]
+    assert (rec["kind"], rec["form"], rec["closed"]) == ("units linked", "composed", True)
     got = rec["cost"]
-    assert [(a["route"], a["used"]) for a in got["attempts"]] == [("composition", True)]
-    assert got["compositions"] == 1, "verify and values read certify's composition"
-    whole = [p["by"] for p in got["passes"] if p["calls"] >= 1 << 20]
-    assert whole == ["census"], "the prefix is played from the start once"
-    assert (got["situations"], got["repeated"]["situations"]) == (66324, 0)
-    assert got["discarded"]["situations"] == 268, "voice 3 closed again keyed on its phase"
-    exact = rec["exact"]
-    assert (exact["claim"], exact["by"]) == ("exact", "sandwich")
-    assert exact["checked"] == {
-        "prefix_calls": 1 << 20,
-        "closure_states": 134,
-        "values_calls": 1 << 16,
-    }
-    values = [p for p in got["passes"] if p["by"] == "value_calls"]
-    assert values == [
-        {
-            "by": "value_calls",
-            "calls": 1 << 16,
-            "parts": [["value_calls", 4096], ["stored_calls", 61440]],
-        }
-    ], "every field but the stored cells agrees by the first 4096 calls, the cells by 65280"
-    assert not any(exact["only_claimed"].values())
-
-
-def test_the_linked_miniature_s_unforced_route_counts():
-    """Two voices, each reading the other's position, with a joint period past the limit: the
-    unforced route meets skydive's refusals before composition proves it, in counts."""
-    ram, _ = TS.image(TS.PEER, 151, 157)
-    facts = R.routed([bytes(ram)], TS.PLAY, [TC.IO], 20000)
-    rec = facts.certificates[0]
-    assert (rec["form"], rec["closed"], rec["calls"]) == ("composed", False, 151 * 157)
-    got = rec["cost"]
-    tried = [(a["route"], a["outcome"], a["calls"], a["situations"]) for a in got["attempts"]]
-    assert tried == [
-        ("segments", "refused: links", 7713, 0),
-        ("cover point", "refused: no cover point", 0, 0),
-        ("composition", "proved", 4096, 151 * 157 + 1),
-    ], "the feed's probe runs to the limit inside segments' budget"
-    assert (got["compositions"], got["repeated"]["situations"]) == (1, 0)
-    assert got["discarded"]["situations"] == 0
-
-
-def test_a_sandwich_whose_stored_cells_do_not_agree_within_its_bound_is_refused(monkeypatch):
-    """The miniature's counter reaches every value of its top byte only by call 65280: with
-    fewer calls allowed, the stored-values half names the cells it did not reach."""
-    monkeypatch.setattr(V, "COMPOSED_FIRST", True)
-    monkeypatch.setattr(K, "SANDWICH", 1 << 15)
-    ram, _ = TC.G.T.image(MINI)
-    with pytest.raises(R.Unproven, match="cells, cells_open are not those of 32768 calls"):
-        R.routed([bytes(ram)], TC.PLAY, [TC.IO])
+    closures = rec["model"]["closures"]
+    assert closures and got["situations"] == sum(c["situations"] for c in closures) > 0
+    assert got["passes"] == [{"by": "observation", "calls": got["calls"]}]
+    assert got["discarded"] == {"situations": 0} and got["refined"] == {}
+    assert rec["exact"]["claim"] == "exact" and rec["exact"]["by"] in ("congruence", "sandwich")
+    path = tmp_path / "mini.pkl"
+    path.write_bytes(pickle.dumps(facts))
+    assert costreport.main([str(path)]) == 0
+    text = capsys.readouterr().out
+    assert text.startswith("record 0: units linked, a unit closed, exact by ")
+    assert f"{got['situations']} situations (0 discarded), refined none" in text
+    refined = {**rec, "cost": {**got, "refined": {"link values": 1, "core": 2}}}
+    line = costreport._line(0, refined)  # pylint: disable=protected-access
+    assert "refined core 2, link values 1," in line
