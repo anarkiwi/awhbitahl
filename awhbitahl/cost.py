@@ -136,7 +136,8 @@ def used(got):
 
 def ran(machine, by, calls):
     """Count ``calls`` calls ``machine`` ran by method ``by``: a new pass where it has not
-    run before, else more of its pass."""
+    run before, else more of its pass; a pass run on by more than one method holds ``parts``,
+    ``[by, calls]`` of each in turn, over consecutive calls."""
     now = _NOW.get()
     if now is None or calls <= 0:
         return
@@ -148,7 +149,14 @@ def ran(machine, by, calls):
     if mine[1] is None:
         now.restored += calls
     else:
+        parts = mine[1].setdefault("parts", [[mine[1]["by"], mine[1]["calls"]]])
         mine[1]["calls"] += calls
+        if parts[-1][0] == by:
+            parts[-1][1] += calls
+        else:
+            parts.append([by, calls])
+        if len(parts) == 1:
+            del mine[1]["parts"]
     now._note(calls=calls)  # pylint: disable=protected-access
 
 

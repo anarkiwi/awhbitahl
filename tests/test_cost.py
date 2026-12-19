@@ -10,6 +10,7 @@ import test_inputs as TI
 import test_segments as TS
 
 from awhbitahl import certificate as V
+from awhbitahl import compose as K
 from awhbitahl import cost, costreport
 from awhbitahl import facts as F
 from awhbitahl import native
@@ -180,12 +181,12 @@ def test_the_skydive_miniature_counts(monkeypatch):
     facts = R.certify([bytes(ram)], TC.PLAY, [TC.IO])
     rec = facts.certificates[0]
     assert (rec["form"], rec["closed"]) == ("composed", True)
-    assert rec["situations"][3] == (268, 134) and rec["sandwich"] == [1 << 20, 1 << 20]
+    assert rec["situations"][3] == (268, 134) and rec["sandwich"] == [1 << 20, 1 << 16]
     got = rec["cost"]
     assert [(a["route"], a["used"]) for a in got["attempts"]] == [("composition", True)]
     assert got["compositions"] == 1, "verify and values read certify's composition"
     whole = [p["by"] for p in got["passes"] if p["calls"] >= 1 << 20]
-    assert whole == ["value_calls"], "the prefix is played from the start once"
+    assert whole == ["census"], "the prefix is played from the start once"
     assert (got["situations"], got["repeated"]["situations"]) == (66324, 0)
     assert got["discarded"]["situations"] == 268, "voice 3 closed again keyed on its phase"
     exact = rec["exact"]
@@ -193,8 +194,16 @@ def test_the_skydive_miniature_counts(monkeypatch):
     assert exact["checked"] == {
         "prefix_calls": 1 << 20,
         "closure_states": 134,
-        "values_calls": 1 << 20,
+        "values_calls": 1 << 16,
     }
+    values = [p for p in got["passes"] if p["by"] == "value_calls"]
+    assert values == [
+        {
+            "by": "value_calls",
+            "calls": 1 << 16,
+            "parts": [["value_calls", 4096], ["stored_calls", 61440]],
+        }
+    ], "every field but the stored cells agrees by the first 4096 calls, the cells by 65280"
     assert not any(exact["only_claimed"].values())
 
 
@@ -214,3 +223,13 @@ def test_the_linked_miniature_s_unforced_route_counts():
     ], "the feed's probe runs to the limit inside segments' budget"
     assert (got["compositions"], got["repeated"]["situations"]) == (1, 0)
     assert got["discarded"]["situations"] == 0
+
+
+def test_a_sandwich_whose_stored_cells_do_not_agree_within_its_bound_is_refused(monkeypatch):
+    """The miniature's counter reaches every value of its top byte only by call 65280: with
+    fewer calls allowed, the stored-values half names the cells it did not reach."""
+    monkeypatch.setattr(V, "COMPOSED_FIRST", True)
+    monkeypatch.setattr(K, "SANDWICH", 1 << 15)
+    ram, _ = TC.G.T.image(MINI)
+    with pytest.raises(R.Unproven, match="cells, cells_open are not those of 32768 calls"):
+        R.certify([bytes(ram)], TC.PLAY, [TC.IO])

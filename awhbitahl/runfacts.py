@@ -12,6 +12,7 @@ from awhbitahl import compose as K
 from awhbitahl import cost
 from awhbitahl import facts as F
 from awhbitahl.facts import LIMIT, MAX_CYCLES, TAINT, Facts, merge
+from awhbitahl.native import Stored
 from awhbitahl.native import Valued as NativeValued
 from awhbitahl.native import mpu_of
 
@@ -50,7 +51,7 @@ def certify(states, pc, volatile, limit=LIMIT):
     edges, certs, own, got = set(), {}, {}, {}
     for state in tqdm(sorted(set(states)), desc="certify", unit="state"):
         with cost.recording() as spent:
-            cert, verdict, early = _certified(state, pc, volatile, limit)
+            cert, verdict, ran = _certified(state, pc, volatile, limit)
         mine = {}
         for (q, kind), at in cert.accesses.items():
             store = kind == C.STORE
@@ -68,7 +69,7 @@ def certify(states, pc, volatile, limit=LIMIT):
                 limit,
                 verdict.sandwich,
                 verdict.noted or None,
-                early,
+                ran,
             )
         record = {"entry": pc, "calls": cert.calls, "feed": len(cert.feed), "ok": verdict.ok}
         record.update(_form(cert))
@@ -136,9 +137,10 @@ def _form(cert):
 
 
 def _certified(state, pc, volatile, limit):
-    """``(certificate, verdict, early)`` of entry ``pc`` from ``state``, an image of
+    """``(certificate, verdict, calls)`` of entry ``pc`` from ``state``, an image of
     the whole address space, verified; :class:`Unproven` where it has none or its verdict is
-    not clean. A composed one's calls are run from the start once (:func:`_played_once`)."""
+    not clean. ``calls`` is a composed one's :class:`~.components.Calls`, its census run from
+    the start once for its verdict and its values (:func:`_played_once`), else None."""
     try:
         with cost.stage("certify"):
             cert = V.certify(state, pc, limit, max_cycles=MAX_CYCLES, exclude=_exclude(volatile))
@@ -146,29 +148,23 @@ def _certified(state, pc, volatile, limit):
         raise Unproven(f"entry ${pc:04X} is not certified: {e}") from e
     if isinstance(cert, V.Open):
         raise Unproven(f"entry ${pc:04X} has no cover point within {limit} calls: {cert}")
-    ran, early = _played_once(state, pc, cert, volatile)
+    ran = _played_once(state, cert)
     with cost.stage("verify"):
         verdict = V.verify(state, cert, taint=TAINT, calls=ran)
     if not verdict.ok:
         raise Unproven(f"entry ${pc:04X}: {verdict.failed}: {verdict.detail}")
     if verdict.assumed:
         raise Unproven(f"entry ${pc:04X} leans on excluded locations {verdict.assumed}")
-    return cert, verdict, early
+    return cert, verdict, ran
 
 
-def _played_once(state, pc, cert, volatile):
-    """``(calls, early)`` of a composed ``cert``: one :class:`~.components.Calls` of its
-    calls from ``state`` with a census of its units' cells that its verdict reads, and of a
-    closed one ``(PREFIX, noted calls)``, its value half's first calls, their census run along;
-    ``(None, None)`` for another certificate."""
+def _played_once(state, cert):
+    """One :class:`~.components.Calls` of a composed ``cert``'s calls from ``state`` with a
+    census of its feed, run as far as its verdict and its values read it; None for another
+    certificate."""
     if not isinstance(cert, V.Composed) or (cert.acc, cert.max_cycles) != (0, MAX_CYCLES):
-        return None, None
-    ran = C.Calls(state, pc, sorted(cert.feed), max_cycles=MAX_CYCLES)
-    if not cert.closed:
-        return ran, None
-    with cost.stage("values"):
-        got = _noted_calls(state, pc, K.PREFIX, *_asked(state, pc, cert, volatile), ran=ran)
-    return ran, (K.PREFIX, got)
+        return None
+    return C.Calls(state, cert.pc, sorted(cert.feed), max_cycles=MAX_CYCLES)
 
 
 def _exact(cert, verdict, values):
@@ -275,7 +271,7 @@ class Valued:
 
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-def valued(state, pc, cert, acc, volatile, limit=LIMIT, sandwich=0, noted=None, early=None):
+def valued(state, pc, cert, acc, volatile, limit=LIMIT, sandwich=0, noted=None, calls=None):
     """The :class:`Valued` of certificate ``cert`` of entry ``pc`` from ``state``, an
     image of the whole address space,
     ``acc`` its accesses ``{(pc, store): addresses}``: its calls replayed once each
@@ -285,10 +281,10 @@ def valued(state, pc, cert, acc, volatile, limit=LIMIT, sandwich=0, noted=None, 
     data cell of the feed held, and the bytes dead at entry; ``sandwich`` the calls whose
     accesses and edges a closed composition's verdict found its closure's, ``noted`` what its
     runs showed the verdict (:func:`~awhbitahl.compose.noted`), None to compose again;
-    ``early`` as :func:`composed_valued` takes it."""
+    ``calls`` as :func:`composed_valued` takes it."""
     mine = F.Facts(acc, frozenset({pc} | {q for e in cert.edges for q in e}))
     if isinstance(cert, V.Composed):
-        return composed_valued(state, pc, cert, mine, volatile, sandwich, noted, early)
+        return composed_valued(state, pc, cert, mine, volatile, sandwich, noted, calls)
     ran = C.Calls(state, pc, max_cycles=MAX_CYCLES)
     run = {"limit": limit, "max_cycles": MAX_CYCLES}
     passes = F.Passes(state, pc, cert, mine, **run, calls=ran)
@@ -318,13 +314,29 @@ def _noted_calls(state, pc, n, stores, asked, ran=None):
     """``(slots, pairs, open, fetched, stored, early)`` of the first ``n`` whole calls
     (``stores`` the bool bytes stored), ``asked`` the bool code and data bytes whose values
     are asked for; ``fetched`` ``{addr: (values, kind)}`` as the composed runs note them, and
-    ``early`` the bytes some call loads before storing them; ``ran`` a :class:`~.components.Calls`
-    of them, yet to run, whose census runs along."""
+    ``early`` the bytes some call loads before storing them; ``ran`` a
+    :class:`~.components.Calls` of them whose census gives their classes, None for one of its
+    own (:func:`_full`)."""
+    return _full(state, pc, n, stores, asked, ran)[1]
+
+
+# pylint: disable-next=too-many-arguments,too-many-positional-arguments,too-many-locals
+def _full(state, pc, n, stores, asked, ran=None):
+    """``(machine, noted)``: :func:`_noted_calls`' ``noted`` of the first ``n`` calls, played
+    on ``machine`` of their own, left after them."""
+    flat = bytes(state)[:0x10000]
+    m = C.machine(flat)
     if not n:
-        return {}, {}, set(), {}, {}, set()
+        return m, ({}, {}, set(), {}, {}, set())
     ran = C.Calls(state, pc, max_cycles=MAX_CYCLES) if ran is None else ran
     run = {"max_cycles": MAX_CYCLES}
-    got = F.valued(state, pc, n, asked[0], **run, ran=ran, stored=asked[1])
+    got = NativeValued(
+        np.asarray(asked[0], np.uint8).tobytes(), flat, *F.FETCH_TABLES, flat, *F.SLOT_TABLES, True
+    )
+    got.store(np.asarray(asked[1], np.uint8).tobytes(), flat)
+    F._replayed(  # pylint: disable=protected-access
+        lambda k: m.value_calls(got, pc, 0, MAX_CYCLES, k), n, "values"
+    )
     slots, pairs, shut = F.slots(state, pc, n, stores, **run, ran=ran, pairs=got)
     cells, bits, seen, other = got.cells()
     cells = np.frombuffer(cells, np.uint16).tolist()
@@ -332,7 +344,7 @@ def _noted_calls(state, pc, n, stores, asked, ran=None):
     fetched = {a: (v, k) for a, v, k in zip(cells, _bits(bits, len(cells)), kinds) if k}
     held = F._stored_of(got.stored())  # pylint: disable=protected-access
     early = set(F.loaded_first(state, pc, n, **run, calls=ran))
-    return slots, pairs, set(shut), fetched, {a: set(v) for a, v in held.items()}, early
+    return m, (slots, pairs, set(shut), fetched, {a: set(v) for a, v in held.items()}, early)
 
 
 def _seen(noted):
@@ -381,23 +393,13 @@ def _masks(state, mine, volatile):
     return data, cand, stores, code
 
 
-def _asked(state, pc, cert, volatile):
-    """The ``(stores, (code, data))`` masks composed ``cert``'s value passes ask for."""
-    acc = {}
-    for (q, kind), at in cert.accesses.items():
-        key = (q, kind == C.STORE)
-        acc[key] = acc.get(key, frozenset()) | frozenset(at)
-    mine = F.Facts(acc, frozenset({pc} | {q for e in cert.edges for q in e}))
-    data, _, stores, code = _masks(state, mine, volatile)
-    return stores, (code & stores, data)
-
-
-def composed_valued(state, pc, cert, mine, volatile, sandwich=0, noted=None, early=None):
+def composed_valued(state, pc, cert, mine, volatile, sandwich=0, noted=None, calls=None):
     """The :class:`Valued` of composed certificate ``cert`` (accesses and instructions
     ``mine``): what its runs and lead calls show, a unit's cell's values widened past its mask,
     a byte no run stores bound, and a byte dead where no run loads it before storing it. Of a
     closed one, sandwiched (:func:`_sandwiched`) from the ``sandwich`` calls its verdict
-    played, ``early`` ``(n, noted calls)`` of the first ``n`` calls where already run;
+    played, ``calls`` a :class:`~.components.Calls` of them whose census it reads, None for one
+    of its own;
     ``noted`` what its runs show, None to compose again for it."""
     data, cand, stores, code = _masks(state, mine, volatile)
     if noted is None:
@@ -420,7 +422,7 @@ def composed_valued(state, pc, cert, mine, volatile, sandwich=0, noted=None, ear
     ctx = (state, cert, mine, data, cand, still, open_)
     got = _finish(ctx, (at, pairs, bad), fetched, held, set(noted["early"]) | lead[5])
     if cert.closed:
-        got.sandwich = (sandwich, _sandwiched(ctx, got, (asked, bad), sandwich or K.PREFIX, early))
+        got.sandwich = (sandwich, _sandwiched(ctx, got, (asked, bad), sandwich or K.PREFIX, calls))
     return got
 
 
@@ -470,34 +472,66 @@ def _played(n):
     return r == 0 and k & (k - 1) == 0
 
 
-def _sandwiched(ctx, upper, ask, played, early=None):
+#: The fields of a :class:`Valued` only the values its data bytes hold give.
+HELD = ("cells", "cells_open")
+#: The calls the sandwich's value half plays first.
+FIRST = 1 << 12
+
+
+def _sandwiched(ctx, upper, ask, played, ran=None):
     """The calls played whose :class:`Valued` is ``upper``, a closed composition's, the
     sandwich: what the closure's runs show is an upper bound on its calls' facts, what its
     first ``n`` calls played show a lower bound, and the two equal make it exact at any
-    ``n``. ``n`` starts at the calls the verdict played (``played``) and doubles until they
-    agree; raises :class:`Unproven` where :data:`~awhbitahl.compose.SANDWICH` calls do not,
-    or all the calls before the whole state repeats (``played``, the verdict's, tells
-    where), naming the fields that differ."""
+    ``n``. ``n`` starts at :data:`FIRST` and doubles until they agree; raises
+    :class:`Unproven` where :data:`~awhbitahl.compose.SANDWICH` calls do not, or all the calls
+    before the whole state repeats (``played``, the verdict's, tells where), naming the fields
+    that differ. ``ran`` is a :class:`~.components.Calls` of them whose census gives their
+    classes.
+
+    Each field of the lower bound only grows with ``n`` and stays within the upper, so one
+    that agrees at ``n`` agrees at every later ``n``: once only the fields of :data:`HELD`
+    differ, the calls after are played storing the data bytes' values alone, on the same
+    machine."""
     state, cert = ctx[0], ctx[1]
     asked, bad = ask
     image = np.frombuffer(bytes(state)[:0x10000], np.uint8)
     code = np.flatnonzero(asked[1][0]).tolist()
     whole = K.SANDWICH if _played(played) else played
-    n = played
-    while True:
-        if early is not None and early[0] == n:
-            got = early[1]
-        else:
-            got = _noted_calls(state, cert.pc, n, *asked)
+
+    def lower(got):
         fetched = {a: sorted({int(image[a])} | set(got[3].get(a, (set(), 0))[0])) for a in code}
-        lower = _finish(ctx, (got[0], got[1], bad | got[2]), fetched, got[4], got[5])
-        differ = [k for k in SANDWICHED if getattr(upper, k) != getattr(lower, k)]
+        return _finish(ctx, (got[0], got[1], bad | got[2]), fetched, got[4], got[5])
+
+    def refused(n, differ):
+        how = f"entry ${cert.pc:04X}: its closure's {', '.join(differ)} are not those"
+        return Unproven(f"{how} of {n} calls played")
+
+    n = min(FIRST, whole)
+    while True:
+        m, got = _full(state, cert.pc, n, *asked, ran)
+        differ = [k for k in SANDWICHED if getattr(upper, k) != getattr(lower(got), k)]
         if not differ:
             return n
+        if set(differ) <= set(HELD):
+            break
         if n >= whole:
-            how = f"entry ${cert.pc:04X}: its closure's {', '.join(differ)} are not those"
-            raise Unproven(f"{how} of {n} calls played")
+            raise refused(n, differ)
         n = min(2 * n, whole)
+    held = dict(got[4])
+    values = Stored(np.asarray(asked[1][1], np.uint8).tobytes(), bytes(state)[:0x10000])
+    while n < whole:
+        more = min(2 * n, whole) - n
+        F._replayed(  # pylint: disable=protected-access
+            lambda k: m.stored_calls(values, cert.pc, 0, MAX_CYCLES, k), more, "stored"
+        )
+        n += more
+        for a, v in F._stored_of(values.values()).items():  # pylint: disable=protected-access
+            held[a] = held.get(a, set()) | set(v)
+        low = lower((*got[:4], held, got[5]))
+        differ = [k for k in HELD if getattr(upper, k) != getattr(low, k)]
+        if not differ:
+            return n
+    raise refused(n, differ)
 
 
 def _spans(volatile):

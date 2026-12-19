@@ -22,7 +22,7 @@ load, so tests assert them and budgets hold them. Seconds are not recorded here.
 | field | counts |
 |---|---|
 | `attempts` | each route `certificate.certify` tried, in order: `segments`, `cover point` or `composition`; `outcome` `proved`, `refused: <why>` or `abandoned`; `used` where its certificate is the one returned; the calls and situations run while it was tried |
-| `passes` | each machine run from the start state: the native method that first ran it and the calls it ran in all, every later chunk on the same machine counted in the same pass |
+| `passes` | each machine run from the start state: the native method that first ran it and the calls it ran in all, every later chunk on the same machine counted in the same pass; a pass run on by another method holds `parts`, `[method, calls]` of each in turn |
 | `compositions` | native compositions (`compose_units`) run |
 | `calls` | calls run over all passes |
 | `situations` | situations run over all compositions, every closure tried counted |
