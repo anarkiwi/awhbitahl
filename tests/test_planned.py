@@ -208,7 +208,30 @@ def test_an_immediate_operand_gets_only_the_bits_the_taint_gives():
     played = O.played(ram, pc, LONG)
     operand = [a for a, v in played.fetched.items() if len(v) == 0x100]
     assert operand and not set(operand) & set(facts.fetches)
-    assert facts.certificates[0]["exact"]["by"] == "taint"
+    rec = facts.certificates[0]
+    assert rec["exact"]["by"] == "taint" and set(operand) <= set(rec["open"]["fetched as data"])
+
+
+def test_an_immediate_operand_holds_its_values_where_every_byte_repeats():
+    """Where the whole state repeats by determinism, an operand byte stored and fetched holds
+    every value the calls give it."""
+    src = """
+    inc n
+    lda n
+    and #3
+    sta n
+    sta imm+1
+imm lda #0
+    sta $b407
+    rts
+n !byte 0
+"""
+    ram, pc = T.image(src, None)
+    facts = P.certify([ram], pc, X.VOLATILE)
+    rec = facts.certificates[0]
+    assert rec["exact"]["by"] == "determinism" and rec["open"] == {}
+    assert (0, 1, 2, 3) in facts.fetches.values()
+    T.same_as_played(facts, ram, pc, 64)
 
 
 def test_a_state_hash_that_meets_a_different_state_is_rejected_and_observing_goes_on(monkeypatch):

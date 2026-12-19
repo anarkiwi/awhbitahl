@@ -1739,6 +1739,61 @@ fn stored_values<'py>(py: Python<'py>, s: &Stored) -> (Bound<'py, PyBytes>, Boun
     (PyBytes::new(py, &cells), PyBytes::new(py, &values))
 }
 
+/// ``repeat_of(cols, masks)``: ``(mu, lam)`` of the first row ``mu + lam`` of the equally
+/// long contiguous uint8 columns ``cols``, each cut to its byte of ``masks``, equal to an
+/// earlier row ``mu``, where every row from ``mu`` on equals the row ``lam`` later; else None.
+/// No columns repeat at once: ``(0, 1)``.
+#[pyfunction]
+fn repeat_of(
+    py: Python<'_>,
+    cols: Vec<Bound<'_, PyAny>>,
+    masks: Vec<u8>,
+) -> PyResult<Option<(usize, usize)>> {
+    if cols.len() != masks.len() {
+        return Err(PyValueError::new_err("one mask per column"));
+    }
+    let bufs = cols
+        .iter()
+        .map(PyBuffer::<u8>::get)
+        .collect::<PyResult<Vec<_>>>()?;
+    if bufs.iter().any(|b| !b.is_c_contiguous()) {
+        return Err(PyValueError::new_err(
+            "each column is a contiguous uint8 buffer",
+        ));
+    }
+    let n = bufs.first().map_or(0, |b| b.len_bytes());
+    if bufs.iter().any(|b| b.len_bytes() != n) {
+        return Err(PyValueError::new_err("the columns differ in length"));
+    }
+    // SAFETY: each buffer keeps its contiguous export alive and unmoved until dropped.
+    let data: Vec<&[u8]> = bufs
+        .iter()
+        .map(|b| unsafe { std::slice::from_raw_parts(b.buf_ptr() as *const u8, n) })
+        .collect();
+    Ok(py.detach(|| {
+        if data.is_empty() {
+            return Some((0, 1));
+        }
+        let at = |c: usize, t: usize| data[c][t] & masks[c];
+        let same = |a: usize, b: usize| (0..data.len()).all(|c| at(c, a) == at(c, b));
+        let mut first: HashMap<u64, Vec<usize>> = HashMap::new();
+        for t in 0..n {
+            let mut h = 0xCBF2_9CE4_8422_2325u64;
+            for c in 0..data.len() {
+                h = (h ^ at(c, t) as u64).wrapping_mul(0x0100_0000_01B3);
+            }
+            let seen = first.entry(h).or_default();
+            if let Some(&m) = seen.iter().find(|&&m| same(m, t)) {
+                let lam = t - m;
+                let periodic = (m..n - lam).all(|u| same(u, u + lam));
+                return periodic.then_some((m, lam));
+            }
+            seen.push(t);
+        }
+        None
+    }))
+}
+
 /// ``least_period(col)``: the least ``p`` with ``col[:-p] == col[p:]`` of the contiguous uint8
 /// buffer ``col``, None where it is more than half its length.
 #[pyfunction]
@@ -2721,6 +2776,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyObservation>()?;
     m.add_function(wrap_pyfunction!(periods_of, m)?)?;
     m.add_function(wrap_pyfunction!(least_period, m)?)?;
+    m.add_function(wrap_pyfunction!(repeat_of, m)?)?;
     m.add_function(wrap_pyfunction!(follow_units, m)?)?;
     m.add_function(wrap_pyfunction!(compose_units, m)?)?;
     m.add_function(wrap_pyfunction!(verify_transitions, m)?)?;

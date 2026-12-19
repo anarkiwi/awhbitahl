@@ -33,6 +33,7 @@ from awhbitahl._native import (
     Valued,
     follow_units,
     least_period,
+    repeat_of,
     periods_of,
 )
 
@@ -47,6 +48,7 @@ __all__ = [
     "Stored",
     "Inputs",
     "least_period",
+    "repeat_of",
     "periods_of",
     "follow_units",
     "machine_of",

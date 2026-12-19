@@ -15,8 +15,8 @@ from awhbitahl import components as C
 from awhbitahl import compose as K
 from awhbitahl import facts as F
 from awhbitahl import runfacts as R
-from awhbitahl.layout import byte_sets, edges_of, first_repeat
-from awhbitahl.native import REG, least_period
+from awhbitahl.layout import byte_sets, edges_of
+from awhbitahl.native import REG, least_period, repeat_of
 from awhbitahl.observe import FIRST, Watched, _Bar, _frame, _noted, observe
 
 __all__ = ["Model", "Unit", "Unproven", "Watched", "certify", "model", "observe", "prove", "table"]
@@ -125,30 +125,19 @@ def _columns(got, calls, image=None, written=None):
     return out
 
 
-def _rows(cols, cells, start, masks):
-    """uint8 ``[calls, len(cells)]`` of columns ``cols`` from call ``start``, masked."""
-    if not cells:
-        return np.zeros((0, 0), np.uint8)
-    rows = np.stack([cols[c][1][start - cols[c][0] :] for c in cells], axis=1)
-    return np.ascontiguousarray(rows & np.array([masks.get(c, 0xFF) for c in cells], np.uint8))
-
-
 def _column(cols, cell, start, masks):
     """The column of ``cell`` in ``cols`` from call ``start``, masked."""
     first, col = cols[cell]
     return col[start - first :] & masks.get(cell, 0xFF)
 
 
-def _repeat(rows):
-    """``(mu, lam)`` of the first row of ``rows`` equal to an earlier one, None where none
-    is or the rows from ``mu`` on do not all repeat ``lam`` later."""
-    if rows.shape[1] == 0:
-        return (0, 1)
-    first = first_repeat(rows)
-    if first is None:
-        return None
-    mu, lam = first
-    return (mu, lam) if np.array_equal(rows[mu:-lam], rows[mu + lam :]) else None
+def _repeat_of(cols, cells, start, masks):
+    """``(mu, lam)`` of the first row of ``cells``' columns in ``cols`` from call ``start``,
+    masked, equal to an earlier one, where every later row repeats ``lam`` on; else None."""
+    return repeat_of(
+        [np.ascontiguousarray(cols[c][1][start - cols[c][0] :]) for c in cells],
+        [masks.get(c, 0xFF) for c in cells],
+    )
 
 
 def _learned(seen):
@@ -191,7 +180,7 @@ def _whole(seen, cols, cells, masks):
         return got
     cells = [c for c in cells if c in cols]
     start = max((cols[c][0] for c in cells), default=0)
-    got = _repeat(_rows(cols, cells, start, masks)) if start < seen.calls else None
+    got = _repeat_of(cols, cells, start, masks) if start < seen.calls else None
     return None if got is None else (start + got[0], got[1], "taint")
 
 
@@ -312,7 +301,7 @@ def _unit(
     shut = all(units[a].kind == "run" for a in above)
     shut = shut and all(unit_of.get(j) in above for _, c, _ in links for j in _writers(wrote, c))
     if shut:
-        unit.orbit = _repeat(_rows(cols, cells, start, out.masks))
+        unit.orbit = _repeat_of(cols, cells, start, out.masks)
     if unit.orbit is not None:
         unit.kind = "run"
         return unit
