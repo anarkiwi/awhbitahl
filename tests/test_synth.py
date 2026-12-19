@@ -13,7 +13,7 @@ import progs as W
 import pytest
 
 from awhbitahl import facts as F
-from awhbitahl import planned, synth, synthcopies, synthdomain
+from awhbitahl import planned, synth, synthcopies, synthdomain, synthexplain
 from awhbitahl.provenance import State
 
 #: A song-data arm: the table's entries never set bit 7, which the store's arm needs.
@@ -533,17 +533,18 @@ def test_a_dispatch_needs_its_table_and_the_counters_object(objects, dispatch):
         assert all(s.branch != lab["go"] for s in got.sides)
 
 
-#: :data:`DISPATCH` with ``hd2`` one bit of ``hd0``'s low byte away.
+#: :data:`DISPATCH` with ``hd2`` one bit of ``hd0``'s low byte away, stepping the counter's
+#: other byte directly, and the command's bit 0 alone its index.
 REWRITE = DISPATCH.replace(
     "hd1:    RTS\nhd2:    LDX #$01\nst:     INC cnt,X\n        RTS\n",
-    "hd2:    LDX #$01\nst:     INC cnt,X\n        RTS\nhd1:    RTS\n",
-)
+    "hd2:    NOP\n        NOP\nst:     INC cnt+1\n        RTS\nhd1:    RTS\n",
+).replace("LDA song,Y\n        TAX", "LDA song,Y\n        AND #$01\n        TAX")
 
 
-def test_a_handler_only_a_rewritten_table_reaches_stays_open():
-    """Two songs' inits disagree on both commands, so the index takes only 0 or 1; the entry
-    whose low byte one bit gives ``hd2`` is a handler table's, never song data, so the side stays
-    open and no run changes the tables."""
+def test_a_handler_only_a_rewritten_table_reaches_is_unreachable():
+    """The index takes only 0 or 1; the entry whose low byte one bit gives ``hd2`` is a handler
+    table's, never song data, so no run changes the tables, and the operand's stored bits by the
+    code alone never hold ``hd2``'s low byte."""
     img, lab = W.assemble(REWRITE, 0x1000)
     assert lab["hd2"] == lab["hd0"] + 4
     other = bytearray(img)
@@ -567,10 +568,16 @@ def test_a_handler_only_a_rewritten_table_reaches_stays_open():
         dispatch=[table],
         quiet=True,
     )
-    assert side(got, lab["go"], lab["hd2"]).outcome == "open"
+    s = side(got, lab["go"], lab["hd2"])
+    assert (
+        s.outcome == "unreachable"
+        and s.why == f"operand ${lab['go'] + 1:04X} never holds ${lab['hd2'] & 0xFF:02X}"
+    )
     assert not any(lab["tlo"] <= loc < lab["thi"] + 3 for r in got.runs for loc, _, _ in r.changed)
     dom = synthdomain.domain(mems, facts, [W.IO], lab["play"], dispatch=[table])
-    assert dom.kind(lab["tlo"]) == "fixed" and not dom.song[lab["tlo"] : lab["thi"] + 3].any()
+    assert (
+        dom.kind(lab["tlo"]) == "dispatch table" and not dom.song[lab["tlo"] : lab["thi"] + 3].any()
+    )
     assert synthdomain.domain(mems, facts, [W.IO], lab["play"]).kind(lab["tlo"]) == "song data"
     marked = synthdomain._pointers([table], [(lab["ld"], [0x2000]), (lab["play"], [0x2001])])
     assert marked[0x2000] and not marked[0x2001]
@@ -996,9 +1003,9 @@ hd2:    STA $C000
 """
 
 
-def test_a_handler_no_table_entry_names_stays_open():
-    """The handler no table entry names stays open: the table is a dispatch's, so no run sets
-    an entry to its low byte."""
+def test_a_handler_no_table_entry_names_is_unreachable():
+    """The handler no table entry names is unreachable: the table is a dispatch's, so the
+    operand never holds its low byte, and no run sets an entry to it."""
     img, lab = W.assemble(PATCHED_JOIN, 0x1000)
     facts = planned.certify([bytes(img)], lab["play"], [W.IO])
     table = {
@@ -1016,7 +1023,11 @@ def test_a_handler_no_table_entry_names_stays_open():
         dispatch=[table],
         quiet=True,
     )
-    assert side(got, lab["go"], lab["hd2"]).outcome == "open"
+    s = side(got, lab["go"], lab["hd2"])
+    assert (
+        s.outcome == "unreachable"
+        and s.why == f"operand ${lab['go'] + 1:04X} never holds ${lab['hd2'] & 0xFF:02X}"
+    )
     assert all(loc not in (lab["tab"], lab["tab"] + 1) for r in got.runs for loc, _, _ in r.changed)
 
 
@@ -1122,7 +1133,7 @@ def test_synth_side_traces_a_saved_song_set(tmp_path, capsys, monkeypatch):
     assert f"${lab['br']:04X}->${lab['arm']:04X} need:" in text
     assert "accepted" in text and f"${lab['br']:04X}->${lab['arm']:04X} closed" in text
     assert synth_side.parse_side("0x10") == (0x10, None)
-    assert synth_side.changes_text(((synth.REG + 1, 1, 1),)) == "x&01=01"
+    assert synthexplain.changes_text(((synth.REG + 1, 1, 1),)) == "x&01=01"
     assert side(pickle.loads(out.read_bytes()), lab["br"], lab["arm"]).outcome == "closed"
 
 
@@ -1324,20 +1335,17 @@ def test_an_indirect_selector_s_data_reads_are_not_its_pointer_s():
 
 def test_a_selector_may_set_a_byte_only_init_varies_to_any_command(monkeypatch):
     """With every stream byte init-only and the table stock, the song call's two commands set to
-    the handler's take the note's arm, its first command alone the note's other side; refused
-    values no state holds there, both stay open."""
+    the handler's take the note's arm, its first command alone the dispatch to the handler and so
+    the note's other side; refused values no state holds there, no run is accepted."""
     got, lab = selector("op+1", varied=True)
     one = ((lab["stream"], 0xFF, 0x81),)
     two = one + ((lab["stream"] + 1, 0xFF, 0x81),)
-    for (branch, target), want in (
-        ((lab["skip"], lab["skip"] + 2), one),
-        ((lab["br"], lab["arm"]), two),
-    ):
+    for (branch, target), want in (((lab["go"], lab["hd1"]), one), ((lab["br"], lab["arm"]), two)):
         assert side(got, branch, target).outcome == "closed"
         (run,) = [r for r in got.runs if r.side == (branch, target)]
         assert run.source == "song0" and run.changed == want
         assert set(run.kinds) == {"init-only"}
-    assert side(got, lab["go"], lab["hd1"]).outcome == "closed"
+    assert side(got, lab["skip"], lab["skip"] + 2).outcome == "closed"
     monkeypatch.setattr(synth._Search, "_admits", lambda self, a, v: self.ctx.dom.holds(a, v))
     got, lab = selector("op+1", varied=True)
     assert side(got, lab["skip"], lab["skip"] + 2).outcome == "open" and not got.runs
@@ -1349,3 +1357,122 @@ def test_an_init_only_byte_no_selector_reads_varies_over_the_states_values():
     got, lab = selector("op+1", varied=True)
     assert side(got, lab["gt"], lab["gt"] + 2).outcome == "open"
     assert got.runs and all(loc != lab["gate"] for r in got.runs for loc, _, _ in r.changed)
+
+
+#: A ``JSR`` dispatched only past a guard: indexes 0 and 1 branch around it, and its operand
+#: starts at ``hd2``.
+GUARDED = """
+play:   LDX cur
+        LDA song,X
+        AND #$03
+        TAY
+        CPY #$02
+gd:     BCC skip
+ld:     LDA tlo,Y
+        STA go+1
+go:     JSR hd2
+skip:   INX
+        CPX #$02
+        BNE keep
+        LDX #$00
+keep:   STX cur
+        RTS
+hd0:    RTS
+hd1:    RTS
+hd2:    RTS
+hd3:    RTS
+cur:    .byte 0
+song:   .byte 2,2
+tlo:    .byte lo(hd0),lo(hd1),lo(hd2),lo(hd3)
+"""
+
+
+def guarded():
+    """``(got, labels)`` of :data:`GUARDED` with its four entries a dispatch table."""
+    img, lab = W.assemble(GUARDED, 0x1000)
+    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
+    table = {
+        "pc": lab["go"],
+        "operands": [lab["go"] + 1],
+        "loads": [(lab["ld"], lab["tlo"], lab["tlo"], lab["tlo"] + 4)],
+        "entries": [0, 1, 2, 3],
+        "targets": [lab[f"hd{k}"] for k in range(4)],
+    }
+    got = synth.synth(
+        [State("song", bytes(img), (), ())],
+        lab["play"],
+        [W.IO],
+        facts,
+        dispatch=[table],
+        quiet=True,
+    )
+    return got, lab
+
+
+def test_a_dispatch_side_a_guard_excludes_is_unreachable():
+    """The guard lets only indexes 2 and 3 reach the table load, so the operand never holds
+    ``hd0``'s or ``hd1``'s low byte: those sides are unreachable with that reason, while
+    ``hd3`` closes by its index."""
+    got, lab = guarded()
+    for k in (0, 1):
+        s = side(got, lab["go"], lab[f"hd{k}"])
+        assert s.outcome == "unreachable"
+        assert s.why == f"operand ${lab['go'] + 1:04X} never holds ${lab[f'hd{k}'] & 0xFF:02X}"
+        e = synth.explain(got, (lab["go"], lab[f"hd{k}"]))
+        assert e.kind == "unreachable" and "dispatch operand" in e.decides
+    assert side(got, lab["go"], lab["hd3"]).outcome == "closed"
+
+
+def test_explain_classifies_each_way_a_side_stays_open():
+    """An explanation per way a side is not closed: every byte deciding it excluded, every
+    candidate refused (grouped by changed location and refusal, summing to the candidates
+    tried), unreachable with its proof, and unread with the bytes it needs."""
+    got, lab = synthesized(COUNTDOWN)
+    (s,) = [s for s in got.sides if s.outcome == "open"]
+    e = synth.explain(got, (s.branch, s.target))
+    assert e.kind == "no candidate" and e.why.startswith("every byte deciding it is excluded")
+    assert e.excluded and not e.varies and "no candidate" in str(e)
+    got, lab = synthesized(STORES)
+    e = synth.explain(got, (lab["br"], lab["arm"]))
+    assert (
+        e.kind == "refused" and e.situations == side(got, lab["br"], lab["arm"]).tried["situations"]
+    )
+    assert (
+        sum(n for _, _, n, _ in e.candidates)
+        == side(got, lab["br"], lab["arm"]).tried["candidates"]
+    )
+    got, lab = synthesized(MASKED)
+    e = synth.explain(got, (lab["br"], lab["arm"]))
+    assert e.kind == "unreachable" and e.why == side(got, lab["br"], lab["arm"]).why
+    got, lab = synthesized(TWO_COMMANDS)
+    e = synth.explain(got, (lab["br"], lab["arm"]))
+    assert e.kind == "no candidate" and e.path and e.decides.startswith("the branch BEQ")
+    e = synth.explain(got, (lab["cmd"], lab["cmd"] + 2))
+    assert e.kind == e.outcome == "closed"
+    with pytest.raises(KeyError):
+        synth.explain(got, (0, 0))
+
+
+RESOLVED = {
+    name: (lambda src=src: synthesized(src))
+    for name, src in (
+        ("song data", SONG_DATA),
+        ("stored", STORED),
+        ("masked", MASKED),
+        ("nested", NESTED),
+        ("relation", RELATION),
+        ("indexed", INDEXED),
+        ("copies", COPIES),
+        ("self count", SELF_COUNT),
+        ("dispatched test", DISPATCHED_TEST),
+    )
+} | {"dispatch": dispatched, "selector": lambda: selector("op+1"), "guarded": guarded}
+
+
+@pytest.mark.parametrize("name", sorted(RESOLVED))
+def test_no_side_is_left_open_or_unread(name):
+    """Every frontier side of each fixture synth resolves ends closed or unreachable; the
+    explanation of each that does not is the failure."""
+    got, _ = RESOLVED[name]()
+    left = [s for s in got.sides if s.outcome in ("open", "unread")]
+    assert not left, "\n".join(str(synth.explain(got, (s.branch, s.target))) for s in left)

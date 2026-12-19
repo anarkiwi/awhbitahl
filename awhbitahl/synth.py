@@ -28,6 +28,7 @@ from awhbitahl import components as C
 from awhbitahl import facts as F
 from awhbitahl import planned as P
 from awhbitahl import runfacts as R
+from awhbitahl import synthexplain
 from awhbitahl.facts import MAX_CYCLES, Facts, Unproven, footprint, kept_scratch, merge
 from awhbitahl.layout import NO_DATA, ROOT_REGS, TAINT_REGS, access_fields, bitsets, flat
 from awhbitahl.native import REG, Learner, Valued, mpu_of
@@ -42,6 +43,7 @@ from awhbitahl.synthdomain import (
     proof_args,
     selected,
 )
+from awhbitahl.synthexplain import GROUPS, explain
 
 __all__ = [
     "ASSUMED",
@@ -116,7 +118,8 @@ class Synthesized(NamedTuple):
     """:func:`synth`'s result: ``facts`` what the accepted states' certified calls give,
     ``sides`` a :class:`Side` per frontier side, ``runs`` the accepted :class:`Run`,
     ``rounds`` the frontiers tried, ``song`` the song set's facts, ``time`` the seconds
-    spent per phase (:data:`PHASES`) and ``volatile`` the ranges synth took as volatile."""
+    spent per phase (:data:`PHASES`), ``volatile`` the ranges synth took as volatile and
+    ``explained`` each side not closed's :class:`~awhbitahl.synthexplain.Explanation`."""
 
     facts: Facts
     sides: tuple
@@ -125,7 +128,7 @@ class Synthesized(NamedTuple):
     song: Facts
     time: dict
     volatile: tuple = ()
-    evidence: tuple = ()
+    explained: dict = None
 
     def provenance(self, kind, element):
         """``"song"`` where the song facts hold ``element`` of ``kind``, ``"synthetic"``
@@ -563,10 +566,25 @@ class _Search:
         self.refused, self.unread, self.keys, self.sources = {}, set(), set(), 0
         self.time, self.carried = {}, set()
         self.seeds, self.site_pcs = set(), {}
+        self.groups, self.proposed, self.overwritten, self.last = {}, {}, set(), None
 
     def refuse(self, why, addrs=()):
         self.refused[why] = self.refused.get(why, 0) + 1
         self.unread.update(addrs)
+        self.last = why
+
+    def _note(self, changes):
+        """Count a refused candidate under its changed locations and refusal, at most
+        :data:`~awhbitahl.synthexplain.GROUPS` groups kept."""
+        key = (tuple(loc for loc, _, _ in changes), self.last)
+        if key in self.groups:
+            self.groups[key][0] += 1
+        elif len(self.groups) < GROUPS:
+            self.groups[key] = [1, tuple(changes)]
+
+    def overwrites(self, log, chain):
+        """Note the bytes of ``chain`` the call of ``log`` stores before it reads them."""
+        self.overwritten.update(a for a in chain if _writer(log, a) is not None)
 
     def situations(self, src):
         """``[cls]``: one class of ``src`` per situation not seen before, keyed on the needed
@@ -604,22 +622,26 @@ class _Search:
         return self._passed_cubes(mem, regs, taint().get(self.side[0], {}))
 
     def _handlers(self, mem):
-        """``[(loads, entries)]``: per resolved dispatch whose handler's straight-line code
-        stores a byte the side's chain reads by name, not song data (:func:`_named_reads`),
-        its loads and the entries giving those handlers where ``mem``'s tables hold them."""
+        """``[(loads, entries)]``: per resolved dispatch, its loads and the entries giving its
+        handlers where ``mem``'s tables hold them: of the side's own dispatch, its target; of
+        another, those whose straight-line code stores a byte the side's chain reads by name,
+        not song data (:func:`_named_reads`)."""
         dom, image = self.ctx.dom, self.ctx.image
         cells = {
             r.at for r in self.need.roots if "value" in r.uses and r.kind in ("cell", "operand")
         } | _named_reads(image, self.need.path)
         cells = {a for a in cells if not dom.song[a]}
         out = []
-        for loads, by in selected(self.ctx.dispatch, mem) if cells else ():
-            values = sorted(
-                i
-                for t, ix in by.items()
-                if cells & _handler_stores(image, dom.written, t)
-                for i in ix
-            )
+        for d, (loads, by) in zip(self.ctx.dispatch, selected(self.ctx.dispatch, mem)):
+            if d["pc"] == self.side[0]:
+                values = sorted(by.get(self.side[1], ()))
+            else:
+                values = sorted(
+                    i
+                    for t, ix in by.items()
+                    if cells & _handler_stores(image, dom.written, t)
+                    for i in ix
+                )
             if values:
                 out.append((loads, values))
         return out
@@ -640,26 +662,22 @@ class _Search:
         """``[(cls, mem, regs, log)]``: for the selector tier, the classes of ``src`` whose call
         reads a selector byte before a dispatch of :meth:`_handlers`, one per selector load and
         byte not seen before; the selector loads are those of the first class dispatching."""
-        out, image = {}, self.ctx.image
-        pos = np.arange(src.log.size)
-        for loads, _ in self._handlers(image):
+        out = {}
+        for loads, _ in self._handlers(self.ctx.image):
             q = loads[0][0]
-            hits = np.flatnonzero((src.pcs == q) & (src.store == 0))
-            hits = hits[hits > 0]
+            hits = np.flatnonzero((src.pcs == q) & ~src.store.astype(bool))
             if not hits.size:
                 continue
+            classes = _owners(src.ends, hits)
             if q not in self.site_pcs:
-                cls = int(src.owner[hits[0]])
-                mem, _ = src.situation(cls)
-                self.site_pcs[q] = {pc for pc, _ in _sites(mem, src.accesses(cls), loads)}
-            reads = np.isin(src.pcs, sorted(self.site_pcs[q])) & (src.store == 0)
-            prev = np.maximum.accumulate(np.where(reads, pos, -1))[hits - 1]
-            prev = prev[(prev >= 0) & (src.owner[np.maximum(prev, 0)] == src.owner[hits])]
-            for j in prev.tolist():
-                key = (int(src.pcs[j]), int(src.addr[j]))
-                if key not in self.seeds:
-                    self.seeds.add(key)
-                    out.setdefault(int(src.owner[j]), None)
+                mem, _ = src.situation(classes[0])
+                log = src.accesses(classes[0])
+                self.site_pcs[q] = sorted({pc for pc, _ in _sites(mem, log, loads)})
+            for cls in classes:
+                for key in _selector_reads(src, cls, q, self.site_pcs[q]):
+                    if key not in self.seeds:
+                        self.seeds.add(key)
+                        out.setdefault(cls, None)
         return [(cls, *src.situation(cls), src.accesses(cls)) for cls in out]
 
     def _selects(self, mem, regs, site, a, s):
@@ -900,6 +918,7 @@ class _Search:
             pcs, log, returned = _run(mem, regs, self.ctx.pc)
             ok = self._checked(pcs, log, returned, changes)
         if not ok:
+            self._note(changes)
             return None
         self.tried["certified"] += 1
         with clock("certification", self.time):
@@ -907,6 +926,7 @@ class _Search:
                 facts = certify_call(mem, self.ctx.pc, self.ctx.volatile, regs)
             except Unproven as e:
                 self.refuse(f"not certified ({str(e).split(':', maxsplit=1)[0]})")
+                self._note(changes)
                 return None
         return mem, regs, facts
 
@@ -1002,6 +1022,25 @@ def _data_reads(image, log, site):
     at, store, _ = access_fields(log)
     mine = np.flatnonzero((at == site) & (store == 0))
     return mine[2::3] if OPCODES[image[site]][1] in ("indx", "indy") else mine
+
+
+def _selector_reads(src, cls, q, sites):
+    """``{(pc, address)}``: per load at ``q`` in class ``cls``'s call of ``src``, the latest load
+    before it by one of ``sites`` and the address it read."""
+    at = slice(src.starts[cls], src.ends[cls])
+    pcs, addr = src.pcs[at], src.addr[at]
+    loads = ~src.store[at].astype(bool)
+    reads = np.flatnonzero(np.isin(pcs, sites) & loads)
+    prev = np.searchsorted(reads, np.flatnonzero((pcs == q) & loads)) - 1
+    picked = reads[prev[prev >= 0]]
+    return set(zip(pcs[picked].tolist(), addr[picked].tolist()))
+
+
+def _chain(image, need):
+    """The bytes the side's chain reads: its cell and operand value roots and the bytes its
+    instructions read by name (:func:`_named_reads`)."""
+    roots = {r.at for r in need.roots if r.kind in ("cell", "operand")}
+    return roots | _named_reads(image, need.path)
 
 
 def _named_reads(image, path):
@@ -1118,9 +1157,11 @@ def _search(search, sources, ctx, taints, clock):
         for loc, v in src.regs.items():
             ctx.entry_regs.setdefault(loc, set()).update(v)
         sits = []
+        chain = _chain(ctx.image, search.need)
         for cls in reps:
             with clock("situations", search.time):
                 sits.append((cls, *src.situation(cls), src.accesses(cls)))
+                search.overwrites(sits[-1][3], chain)
         seen = set()
         for k in range(TIERS):
             tries = []
@@ -1134,6 +1175,7 @@ def _search(search, sources, ctx, taints, clock):
                         k, mem, regs, log, _tainted(search, src, cls, mem, regs, ctx, taints)
                     )
                 tries.append((cls, mem, regs, [c for c in cands if (cls, c) not in seen]))
+                search.proposed[k] = search.proposed.get(k, 0) + len(tries[-1][3])
                 seen.update((cls, c) for c in cands)
             got = _attempts(search, tries, clock)
             if got is not None:
@@ -1426,7 +1468,7 @@ def synth(
     while True:
         with clock("frontier"):
             dom = domain(states, facts, volatile, pc, objects, dispatch, tables, played)
-        done, runs, synthetic, more = _rounds(
+        done, runs, synthetic, more, explained = _rounds(
             _Context(image, pc, tuple(volatile), dom, {}, dom.variable(), bases, tuple(dispatch)),
             facts,
             mems,
@@ -1448,7 +1490,7 @@ def synth(
         facts,
         {k: round(v, 3) for k, v in clock.total.items()},
         tuple((lo, hi) for lo, hi in volatile),
-        (bytes(image), pc, held, dom.init, dom.song.tobytes()),
+        explained,
     )
 
 
@@ -1460,9 +1502,11 @@ def _varied_unstored(dom, a):
 
 def _rounds(ctx, facts, mems, sources, clock, quiet):  # pylint: disable=too-many-locals
     """Synth's rounds over the domain ``ctx.dom`` to a fixpoint: ``(done, runs, synthetic,
-    rounds)``, each side's :class:`Side`, the accepted runs, their facts and the rounds."""
+    rounds, explained)``, each side's :class:`Side`, the accepted runs, their facts, the rounds
+    and each side not closed's :func:`~awhbitahl.synthexplain.record`."""
     image, pc, volatile, dom = mems[0], ctx.pc, ctx.volatile, ctx.dom
     done, runs, synthetic, taints, searches, rounds = {}, [], [], {}, {}, 0
+    explained = {}
     closings = []
     held, held_for = dom.held, 0
     while True:
@@ -1495,6 +1539,11 @@ def _rounds(ctx, facts, mems, sources, clock, quiet):  # pylint: disable=too-man
                 only={f[:2] for f in todo},
                 targets=dom.targets,
             )
+            if any(f.branch in dom.targets for f in todo):
+                bound = FR.stored_bits(
+                    image, executed, edges, [pc], **{**args, "reads": None}, targets=dom.targets
+                )
+                proof.update(_unheld(image, todo, bound, dom.targets))
         added = 0
         sides_bar = tqdm(todo, desc=f"synth round {rounds}", unit="side", disable=quiet)
         for f in sides_bar:
@@ -1502,17 +1551,23 @@ def _rounds(ctx, facts, mems, sources, clock, quiet):  # pylint: disable=too-man
             sides_bar.set_postfix_str(f"${f.branch:04X}->${f.target:04X}")
             if key in edges:
                 continue
-            if key in proof:
-                done[key] = Side(*key, "unreachable", proof[key], {}, {})
-                continue
             search = searches.setdefault(key, _Search(key, None, ctx))
             with clock("need", search.time):
                 search.need = FR.need(image, executed, edges, f, fetches=fetches)
+            if key in proof:
+                done[key] = Side(*key, "unreachable", proof[key], {}, {})
+                explained[key] = synthexplain.record(
+                    search, "unreachable", proof[key], image, _chain(image, search.need)
+                )
+                continue
             run, got, closing = _carry(search, closings, sources, ctx, clock)
             if run is None:
                 run, got = _search(search, sources, ctx, taints, clock)
             if run is None:
                 done[key] = Side(*key, *search.ended(), dict(search.tried), dict(search.time))
+                explained[key] = synthexplain.record(
+                    search, *done[key][2:4], image, _chain(image, search.need)
+                )
                 continue
             kinds = tuple(ctx.dom.kind(loc) for loc, _, _ in run.changed)
             run = run._replace(facts=got, round=rounds, kinds=kinds)
@@ -1524,6 +1579,7 @@ def _rounds(ctx, facts, mems, sources, clock, quiet):  # pylint: disable=too-man
             if closing is not None:
                 why += f", carried from ${closing.side[0]:04X}->${closing.side[1]:04X}"
             done[key] = Side(*key, "closed", why, dict(search.tried), dict(search.time))
+            explained.pop(key, None)
             sources.append(_Call(("synthetic", len(runs) - 1), run.state, run.regs, pc))
             for other in sides:
                 okey = (other.branch, other.target)
@@ -1532,9 +1588,27 @@ def _rounds(ctx, facts, mems, sources, clock, quiet):  # pylint: disable=too-man
                     done[okey] = Side(
                         *okey, "closed", f"by the run closing ${f.branch:04X}", {}, {}
                     )
+                    explained.pop(okey, None)
         if not added:
             break
-    return done, runs, synthetic, rounds, held
+    return done, runs, synthetic, rounds, explained
+
+
+def _unheld(image, sides, held, targets):
+    """``{(branch, target): why}``: the sides of ``sides`` a patched ``JMP`` or ``JSR`` of
+    ``targets`` would take where an operand byte holds the target's, which the stored bits
+    ``held`` never let it hold: :func:`cloudchaymber.frontier.stored_bits` by the code alone,
+    no certified reads or writes taken, so a dominating guard of the table's index bounds it."""
+    out = {}
+    for f in sides:
+        q = f.branch
+        if f.target not in targets.get(q, ()) or OPCODES[image[q]][1] != "abs":
+            continue
+        for a, v in (((q + 1) & 0xFFFF, f.target & 0xFF), ((q + 2) & 0xFFFF, f.target >> 8)):
+            if a in held and not held[a] >> v & 1:
+                out[(q, f.target)] = f"operand ${a:04X} never holds ${v:02X}"
+                break
+    return out
 
 
 def report(got):

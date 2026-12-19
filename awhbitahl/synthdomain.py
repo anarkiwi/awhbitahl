@@ -36,8 +36,8 @@ class Domain(NamedTuple):
     set's footprint, ``storable`` the bytes a synthetic run may store outside the stack
     page and the volatile ranges, ``targets`` ``{pc: targets}`` the patched transfers'
     targets of the dispatch tables, ``constant`` the bytes play never stores that every
-    state holds alike outside the stack page and the volatile ranges, and ``code`` the song
-    set's instruction bytes."""
+    state holds alike outside the stack page and the volatile ranges, ``code`` the song set's
+    instruction bytes and ``pointers`` the dispatch tables' bytes (:func:`_pointers`)."""
 
     stored: frozenset
     held: dict
@@ -52,6 +52,7 @@ class Domain(NamedTuple):
     targets: dict
     constant: np.ndarray
     code: np.ndarray
+    pointers: np.ndarray = None
 
     def variable(self):
         """The addresses a synthetic state may change, as ascending ranges."""
@@ -82,12 +83,14 @@ class Domain(NamedTuple):
         return bool(self.song[a])
 
     def kind(self, a):
-        """``stored``, ``init-only``, ``song data`` or ``fixed``."""
+        """``stored``, ``init-only``, ``song data``, ``dispatch table`` or ``fixed``."""
         if a in self.init:
             return "init-only"
         if a in self.held:
             return "stored"
-        return "song data" if self.song[a] else "fixed"
+        if self.song[a]:
+            return "song data"
+        return "dispatch table" if self.pointers is not None and self.pointers[a] else "fixed"
 
 
 def memory(state):
@@ -234,6 +237,7 @@ def domain(
     ]
     init = {a: tuple(sorted(set(at[:, a].tolist()))) for a in init_only if differ[a]}
     fixed = frozenset(a for a in init_only if not differ[a])
+    fixed |= frozenset(np.flatnonzero(pointers & keep & ~written & ~differ).tolist())
     targets, reads = dispatched(dispatch)
     held = FR.stored_bits(
         mems[0],
@@ -260,5 +264,18 @@ def domain(
     room = _storable(written, keep, objects)
     constant = keep & ~room & ~differ
     return Domain(
-        stored, held, song, init, fixed, loaded, written, reach, vol, room, targets, constant, code
+        stored,
+        held,
+        song,
+        init,
+        fixed,
+        loaded,
+        written,
+        reach,
+        vol,
+        room,
+        targets,
+        constant,
+        code,
+        pointers,
     )

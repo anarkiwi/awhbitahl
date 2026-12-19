@@ -125,7 +125,8 @@ load takes. Besides the situations of the side's chain, the tier takes the song 
 a selector byte before such a dispatch: the selector loads are those the first call dispatching
 there in a start state shows, and each selector load and byte it reads gives one situation, the
 first call reading it. A side whose chain only a handler's store reaches is then tried from the
-songs' own commands, with the stock tables. Each candidate sets that byte to an entry, reruns
+songs' own commands, with the stock tables. A dispatch's own side (its `JMP` or `JSR` to a
+target) is tried the same way, the handlers being the entries giving that target. Each candidate sets that byte to an entry, reruns
 the call, and sets the next byte the same load reads (its data, not an indirect load's pointer)
 to it too, up to `SELECTS` bytes in a row: commands chained in one call, each run's handler
 storing the byte again. Each change is one the domain allows, except that a byte the selector
@@ -222,7 +223,10 @@ reach those copies, never other memory:
   tables' extents. The search sets the index the tables share (`need`'s related value roots of
   the operand bytes) to the entry giving the target. The tables' bytes (each load's entries
   and extent, and the `tables` bytes of a dispatch's load) are code pointers: never song data,
-  init-only or an object's varied bytes, so no run rewrites a handler table.
+  init-only or an object's varied bytes, so no run rewrites a handler table. The proof holds
+  them fixed: where the operand byte's stored bits by the code alone (`stored_bits` with no
+  observed reads) never hold a target's byte, that target's side is `unreachable`, as when a
+  guard bounds the index short of its entries.
 
 Results still shape code only: objects, dispatch tables and tables come from the song facts,
 and no synthetic fact changes them, the extents, song data or header sizes.
@@ -240,7 +244,28 @@ A side is `unreachable` only where code makes it so: a flag a constant sets, a r
 of a byte nothing changes in between, a guard on every path, or a bit every store clears. A
 side that depends on any data value (song data, an init-only byte the states disagree on, a
 stored byte some store may set) is never unreachable: synth closes it, or it stays `unread`
-or `open`.
+or `open`. A dispatch's target its operand never holds is the one exception (*Objects and
+dispatch tables*): its handler tables are code pointers, never varied.
+
+## Explaining a side
+
+`synth.explain(got, side)` gives one `Explanation` per frontier side `(branch, target)` of a
+`Synthesized`; its `str` is readable. A closed side's names its run. One not closed records:
+
+- `kind`: `unreachable` (with `why` the proof), `unread` (with `needs` the bytes its takers
+  read that no state reads there), `no situation` (no certified call executes the branch),
+  `no candidate` (with `why` the tier it lacks: every deciding byte excluded, a cell written
+  before it is read, no selector for a dispatch, or a control-dependent change), or `refused`;
+- `decides`: the branch and the flag it needs, or the dispatch operand and the target's bytes,
+  with `need`'s conditions on the chain; `path` and `roots` the chain back to its roots;
+- `varies` and `excluded`: the chain's bytes (its cell and operand roots and the bytes its
+  instructions read by name), each with its domain kind or the reason it is not varied (code,
+  fixed, dispatch table, or written before it is read);
+- `situations`, `tiers` (the candidates each tier proposed) and `candidates`: the refused
+  candidates grouped by changed locations and refusal, each group's count and one example, at
+  most `GROUPS` groups.
+
+`tools/synth_side.py` prints each side's explanation.
 
 ## Fixpoint
 
@@ -305,7 +330,7 @@ wherever a synthetic call reads the byte unbounded.
 and after, its outcome counts, its phases, and each side's reason and time.
 `tools/synth_side.py` runs it on one saved song set and prints, for the sides named, each
 round's need, every candidate with its refusal and the ways its call took at the branch, and
-the outcome; `--out` pickles the result for `tools/facts_where.py`.
+the outcome as `synth.explain` gives it; `--out` pickles the result for `tools/facts_where.py`.
 
 ## Known open questions
 
@@ -314,7 +339,9 @@ copy-asymmetry and varied-unproven causes in synth were fixed; neither is a synt
 
 - incoherent, copy-asymmetry: the `$0A65->$084B` side is `unread`. The handler indexes a
   table by `A`, which `$0A65`'s caller loads from per-voice state where `$0C49`'s loads a
-  zero-page byte; the two share only the `JSR`, which the question takes as a copy.
+  zero-page byte; the two share only the `JSR`, which the question takes as a copy. The
+  selector tier sets the command but not that per-voice byte, so every taker indexes past the
+  entries any song reads.
 - emomyst, copy-asymmetry: `$1A13->$1A15` is `unreachable`. `CLC` makes the branch always
   taken, and its patched offset comes from a dispatch table with no zero entry, so its
   targets never include `$1A15`; `$1951`'s table holds a zero entry and its side closes.

@@ -2,7 +2,8 @@
 
 python tools/synth_side.py SAVED.pkl [BRANCH[:TARGET]...] [--most N] [--out SYNTH.pkl]: per
 side its need per round, each candidate with its refusal and the ways its call took at the
-branch, its outcome; ``--out`` pickles the ``Synthesized`` for ``tools/facts_where.py``.
+branch, and its outcome as :func:`awhbitahl.synth.explain` gives it; ``--out`` pickles the
+``Synthesized`` for ``tools/facts_where.py``.
 """
 
 import argparse
@@ -13,24 +14,13 @@ import sys
 import numpy as np
 from synth_report import load
 
-from awhbitahl import synth
-from awhbitahl.native import REG
+from awhbitahl import synth, synthexplain
 
 
 def parse_side(text):
     """``(branch, target)`` of ``BRANCH:TARGET``, target None where not given."""
     parts = [int(p.replace("$", "0x"), 0) for p in text.split(":")]
     return parts[0], parts[1] if len(parts) > 1 else None
-
-
-def loc_name(loc):
-    """A change location as ``$XXXX`` or its register."""
-    return f"${loc:04X}" if loc < REG else synth.REGISTERS.get(loc, (str(loc), None))[0]
-
-
-def changes_text(changes):
-    """Changes ``((loc, mask, value), ...)`` for reading."""
-    return " ".join(f"{loc_name(loc)}&{m:02X}={v:02X}" for loc, m, v in changes) or "-"
 
 
 def need_text(need):
@@ -90,7 +80,7 @@ class Tracer:
         hit = np.flatnonzero(pcs[:-1] == search.side[0])
         ways = sorted({f"${int(t):04X}" for t in pcs[hit + 1]})
         print(
-            f"  regs {regs} {changes_text(changes)}: "
+            f"  regs {regs} {synthexplain.changes_text(changes)}: "
             f"{'accepted' if got else 'refused'} (refusals so far {dict(search.refused)});"
             f" ways at branch {' '.join(ways) or 'not executed'}",
             flush=True,
@@ -113,10 +103,11 @@ def main(argv=None):
         args.out.write_bytes(pickle.dumps(got))
     for s in got.sides:
         if tracer.named((s.branch, s.target)):
-            print(f"${s.branch:04X}->${s.target:04X} {s.outcome}: {s.why}")
+            print(synth.explain(got, (s.branch, s.target)))
     for k, run in enumerate(got.runs):
         if tracer.named(run.side):
-            print(f"run {k} {run.side} from {run.source}#{run.call} {changes_text(run.changed)}")
+            changed = synthexplain.changes_text(run.changed)
+            print(f"run {k} {run.side} from {run.source}#{run.call} {changed}")
     return 0
 
 
