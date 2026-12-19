@@ -13,8 +13,12 @@ route, and 0.8.1 removes them with the names below.
 | `inputs=` | `facts.certify` | none: a call that loads a volatile byte is `Unproven` |
 | `memo_limit=` | `facts.certify` | none: the observation runs until its model chooses a proof, up to `limit` calls |
 | `workers=` | `facts.certify` | none: the states are certified one after another |
+| `max_cycles=` | `facts.certify` | none: every call is bounded by the one `MAX_CYCLES` |
 
 ## Removed in 0.8.1
+
+`facts.routed` and `runfacts.routed` hold the earlier routes until then, with the keywords
+above; nothing but their own tests and comparison tools calls them.
 
 | name | where it was | replacement |
 |---|---|---|
