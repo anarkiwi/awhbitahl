@@ -217,3 +217,24 @@ def test_paced_call_limit_counts_returns_and_resumes(roms):
     assert host.played == m.ram[0x1100] == 5
     host.go(m.cycle + 10, plays=6)
     assert host.played == 5
+
+
+def test_stage_bus_streams_once_across_forks(roms):
+    img, labels, segments = _program()
+    batches = []
+
+    def take(machine, writes):
+        batches.append((machine.cycle, writes))
+
+    stages = freerun.stages(img, 0xC000, 4, segments, roms, bus=take)
+    assert len(stages) > 1
+    start, initial = batches[0]
+    assert initial.size == 0
+    assert batches[-1][0] == start + stages[-1].end
+    times = [c for c, _ in batches]
+    assert max(b - a for a, b in zip(times, times[1:])) <= freerun.frame_cycles(False)
+    writes = [w for _, batch in batches for w in batch if w["addr"] == 0xD020]
+    assert writes and all(w["pc"] == labels["irq"] for w in writes)
+    cycles = [int(w["cycle"]) for w in writes]
+    assert cycles == sorted(set(cycles))
+    assert all(b == a + 1 for a, b in zip(cycles[::2], cycles[1::2]))

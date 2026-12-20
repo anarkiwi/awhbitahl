@@ -709,7 +709,7 @@ def _cuts(plan, total, cand, pcs, cycles, progress, wrote=None):
     return [c for c in host.cuts if c[1] < end], host.reached, decodes, end
 
 
-def _replay(plan, marks, forks, progress):
+def _replay(plan, marks, forks, progress, bus=None):
     """``{cycle: (state, fork)}``: the run repeated to each cycle of ``marks`` (ascending),
     its :func:`snapshot` there and, at those in ``forks``, ``(machine, host)`` to continue."""
     m = plan.m.clone()
@@ -718,14 +718,23 @@ def _replay(plan, marks, forks, progress):
     t0, sid = m.cycle, np.zeros(mm.SID_STRIDE, np.uint8)
     window = (mm.SID_BASE, mm.SID_LAST + 1)
 
+    def drain():
+        log, dropped = rec.writes(watch)
+        if dropped:
+            raise RuntimeError("incomplete stage bus trace")
+        bus(m, log)
+
     def listen():
         rec = smc.Recorder(m, bytes(m.ram), banked=True)
         tr = smc.Tracer(rec, smc.trace_table(), NOWHERE, window, facts=False)
         rec.begin()
         tr.phase(smc.Tracer.CALL, m.mpu.sp)
-        return rec, tr
+        if bus is None:
+            return rec, tr, None
+        host.tick, host.step = drain, frame_cycles(m.ntsc)
+        return rec, tr, rec.bus_watch(0, 65535, host.step + 2)
 
-    rec, tr = listen()
+    rec, tr, watch = listen()
     out = {}
     pbar = tqdm(
         total=max(marks, default=0),
@@ -736,6 +745,8 @@ def _replay(plan, marks, forks, progress):
     )
     for c in marks:
         host.go(t0 + c, pbar=pbar)
+        if bus is not None:
+            drain()
         for addr, value, write in tr.snap()[0]:
             if write:
                 sid[(addr - mm.SID_BASE) % mm.SID_STRIDE] = value
@@ -744,7 +755,7 @@ def _replay(plan, marks, forks, progress):
             rec.disarm()
             k = m.clone()
             fork = (k, host.fork(k))
-            rec, tr = listen()
+            rec, tr, watch = listen()
         out[c] = (snapshot(m, t0, sid, plan.drives), fork)
     pbar.close()
     rec.disarm()
@@ -827,11 +838,17 @@ def stages(
     cartridge=None,
     tape=None,
     tape_play=(),
+    bus=None,
 ):
     """The :class:`Stage` list of a run (as :func:`states` runs it): a stage starts at the run's
     start, then at each first execution of a byte the run wrote there since its start, or since
     the stage cut of the run of written bytes it lies in; an address cuts once. ``end=True``:
-    ``(stages, state)`` with the :class:`RunState` ``states(..., at=["end"])`` gives."""
+    ``(stages, state)`` with the :class:`RunState` ``states(..., at=["end"])`` gives.
+
+    Optional ``bus(machine, writes)`` observes the unbroken stage replay. It receives
+    the initial machine and an empty array, then batches of smc.bus_watch transfers
+    with absolute cycle timestamps at most one frame apart through the final cut.
+    The machine is live and must be treated as read-only."""
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     roms = real_roms() if roms is None else roms
     plan = _plan(
@@ -843,7 +860,9 @@ def stages(
     first = plan.regs["pc"] if plan.regs else plan.m.mpu.pc
     pcs = [plan.calls[0].pc if plan.calls else first] + [p for p, _ in found]
     at = [0] + [c for _, c in found]
-    got = _replay(plan, sorted({*at, last} if end else at), set(at), progress)
+    got = _replay(
+        plan, sorted({*at, last} if end or bus is not None else at), set(at), progress, bus
+    )
     out = []
     for k, (pc, c) in enumerate(zip(pcs, at)):
         stop = at[k + 1] if k + 1 < len(at) else last
