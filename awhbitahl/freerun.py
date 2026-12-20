@@ -9,8 +9,8 @@ from collections.abc import Mapping
 from typing import NamedTuple, Optional
 
 import numpy as np
+from cloudchaymber.opcodes import addresses
 from tqdm import tqdm
-from vagrant_moses import cartridge as crt
 from vagrant_moses import kernal
 from vagrant_moses import memmap as mm
 from vagrant_moses import roms as vroms
@@ -269,22 +269,32 @@ def _open(phased, t0, cycles):
 class _Watched:
     """Non-dummy I/O accesses and cartridge reads, observed on the CPU bus."""
 
-    def __init__(self, m, phased=()):
+    def __init__(self, m, phased=(), sentinel=NOWHERE):
         self.m, self.t0, self.hits = m, m.cycle, []
         self.ids = [m.watchpoint(mm.IO_BASE, mm.IO_LAST, "rw", dummy=False)]
         self.phased = phased
         self.reads = defaultdict(set)
         self.mappings = None
+        self.sentinel = sentinel
+        self.previous = None
+        self.bank_edges = set()
+        self.bank_fetches = defaultdict(set)
+        self.bank_accesses = defaultdict(set)
         if m.cart_state() is not None:
             for lo, hi in ((0x8000, 0xBFFF), (0xE000, 0xFFFF)):
                 self.ids.append(m.watchpoint(lo, hi, "r", dummy=False))
-            if not hasattr(crt, "mapping"):
-                self.mappings = defaultdict(set)
-                m.set_decode_hook(self.decode)
+            self.mappings = defaultdict(set)
+            self.table = np.frombuffer(smc.trace_table(), "<u2").tolist()
+            m.set_decode_hook(self.decode)
 
     def decode(self, m):
-        """Record the native cartridge mapping format on vagrant-moses 0.45."""
+        """Pair each instruction with the mapping before its first bus access."""
         if self.mappings is None or not self.phased or not self.phased[-1][1]:
+            return
+        cpu = m.mpu
+        pc = cpu.pc
+        if pc == self.sentinel:
+            self.previous = None
             return
         state = m.cart_state()
         port = (m.port_data | ~m.port_dir) & 7
@@ -296,7 +306,21 @@ class _Watched:
             | 64
             | state["bank"] << 7
         )
-        self.mappings[m.mpu.pc].add(mapping)
+        self.mappings[pc].add(mapping)
+        if self.previous is not None:
+            previous, bank, cycle, phase = self.previous
+            if phase == len(self.phased) and cycle != m.cycle:
+                self.bank_edges.add((previous, bank, pc, mapping))
+        self.previous = pc, mapping, m.cycle, len(self.phased)
+        op = m[pc]
+        self.bank_fetches[pc, mapping].add(op)
+        flags = self.table[op]
+        if flags & 0x30:
+            for addr in addresses(m, pc, cpu.x, cpu.y, cpu.sp, cpu.a)["data"]:
+                if flags & 0x10:
+                    self.bank_accesses[pc, False, mapping].add(addr)
+                if flags & 0x20:
+                    self.bank_accesses[pc, True, mapping].add(addr)
 
     def take(self, stop):
         """Keep data reads from mapped cartridge windows and I/O accesses."""
@@ -345,7 +369,7 @@ def _trace(m, end, proto, desc=None, roms=None):
         t0 = m.cycle
         one.copies = _Copies(m, lambda cycles: _open(one.phased, t0, cycles))
         one.tick, one.step = _ticks(entries.take, one.copies.take), frame_cycles(m.ntsc)
-        one.watch = _Watched(m, one.phased)
+        one.watch = _Watched(m, one.phased, NOWHERE if proto.idle is None else proto.idle)
         one.drives = trace_drives(m)
     one.arm()
     one.go(end, desc)
@@ -384,6 +408,9 @@ def _observe(m, roms, cycles, proto, progress, end=None):
         entry_sp={a: sorted(v) for a, v in one.entry_sp.items()},
         entry_port={a: sorted(map(list, v)) for a, v in one.entry_port.items()},
         io_beams=one.watch.beams(one),
+        bank_edges=sorted(one.watch.bank_edges),
+        bank_fetches={k: sorted(v) for k, v in one.watch.bank_fetches.items()},
+        bank_accesses={k: sorted(v) for k, v in one.watch.bank_accesses.items()},
         cart_reads={key: sorted(addrs) for key, addrs in one.watch.reads.items()},
         drives=one.drives,
         copies=one.copies[0],

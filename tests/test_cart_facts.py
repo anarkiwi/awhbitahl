@@ -44,6 +44,8 @@ idle:
     facts = freerun.observe(m, _RESET, 200, cartridge=cart)
     assert facts.writes[0x400] == [0x30] and facts.writes[0x401] == [0x32]
     assert facts.banks[_ENTRY] == [0x4F, 0x14F]
+    assert facts.for_bank(0x4F).accesses[_ENTRY + 3, True] == [0x400]
+    assert facts.for_bank(0x14F).accesses[_ENTRY + 3, True] == [0x401]
     assert facts.cart_reads == {(_ENTRY, 0): [0x8100], (_ENTRY, 2): [0x8100]}
     assert not m.watchpoints()
     assert Facts.loads(facts.dumps()) == facts
@@ -98,3 +100,20 @@ def test_cartridge_replay_and_resume():
     assert facts.cart_reads == {(0xC000, 0): [0x8100]}
     (state,) = freerun.states(image, regs, 1, **opts)
     assert state.ram[0x400] == 0x4D
+
+
+def test_switch_edge():
+    first = bytes.fromhex("a9 01 8d 00 de")
+    second = bytes(5) + bytes.fromhex("ad 00 81 4c 11 80")
+    chips = (_chip(0, first, 0), _chip(1, second, 42))
+    cart = crt.Cartridge(crt.MAGIC_DESK, 0, 1, "SWITCH", chips)
+    facts = freerun.observe(Machine(roms=_RESET), _RESET, 100, cartridge=cart)
+    a, b = 0x4F, 0xCF
+    edge = (0x800B, a, 0x800E, b)
+    assert edge in facts.bank_edges
+    assert edge in facts.for_bank(a).bank_edges
+    assert (0x800B, 0x800E) not in facts.for_bank(b).edges
+    assert facts.for_bank(a).accesses == {(0x800B, True): [0xDE00]}
+    assert facts.for_bank(b).accesses == {(0x800E, False): [0x8100]}
+    assert facts.for_bank(b).fetches[0x800E] == [0xAD]
+    assert Facts.loads(facts.dumps()).union(facts) == facts
