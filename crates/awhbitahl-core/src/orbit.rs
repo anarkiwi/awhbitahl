@@ -74,11 +74,48 @@ pub struct Orbit {
     pub edges: Vec<u64>,
 }
 
-/// A set of keys `hi << 16 | lo`: one 64 Ki-bit page per distinct `hi`.
+#[derive(Clone)]
+enum Page {
+    Inline { values: [u16; 8], len: u8 },
+    Bitmap(Box<[u64; 1024]>),
+}
+
+impl Page {
+    #[inline]
+    fn insert(&mut self, lo: u16) -> bool {
+        let bits = match self {
+            Self::Inline { values, len } => {
+                let n = *len as usize;
+                if values[..n].contains(&lo) {
+                    return false;
+                }
+                if n < values.len() {
+                    values[n] = lo;
+                    *len += 1;
+                    return true;
+                }
+                let mut bits = Box::new([0; 1024]);
+                for &v in values.iter() {
+                    bits[v as usize >> 6] |= 1 << (v & 63);
+                }
+                bits[lo as usize >> 6] |= 1 << (lo & 63);
+                *self = Self::Bitmap(bits);
+                return true;
+            }
+            Self::Bitmap(bits) => bits,
+        };
+        let (w, bit) = (&mut bits[lo as usize >> 6], 1u64 << (lo & 63));
+        let new = *w & bit == 0;
+        *w |= bit;
+        new
+    }
+}
+
+/// A set of keys `hi << 16 | lo` with sparse successors stored inline.
 #[derive(Clone)]
 pub(crate) struct Keys {
     slot: Vec<u32>,
-    pages: Vec<(u32, Box<[u64; 1024]>)>,
+    pages: Vec<(u32, Page)>,
 }
 
 impl Keys {
@@ -100,23 +137,34 @@ impl Keys {
         let hi = (key >> 16) as usize;
         let s = match self.slot[hi] {
             0 => {
-                self.pages.push((hi as u32, Box::new([0; 1024])));
+                self.pages.push((
+                    hi as u32,
+                    Page::Inline {
+                        values: [0; 8],
+                        len: 0,
+                    },
+                ));
                 self.slot[hi] = self.pages.len() as u32;
                 self.pages.len() - 1
             }
             i => i as usize - 1,
         };
-        let lo = key as usize & 0xFFFF;
-        let (w, bit) = (&mut self.pages[s].1[lo >> 6], 1u64 << (lo & 63));
-        let new = *w & bit == 0;
-        *w |= bit;
-        new
+        self.pages[s].1.insert(key as u16)
     }
 
     pub(crate) fn sorted(mut self) -> Vec<u64> {
         self.pages.sort_unstable_by_key(|p| p.0);
         let mut out = Vec::new();
-        for (hi, bits) in &self.pages {
+        for (hi, page) in &mut self.pages {
+            let bits = match page {
+                Page::Inline { values, len } => {
+                    let used = &mut values[..*len as usize];
+                    used.sort_unstable();
+                    out.extend(used.iter().map(|&v| (*hi as u64) << 16 | v as u64));
+                    continue;
+                }
+                Page::Bitmap(bits) => bits,
+            };
             for (w, &b) in bits.iter().enumerate() {
                 let mut b = b;
                 while b != 0 {
@@ -205,5 +253,34 @@ pub fn orbit<B: Bus>(
         states,
         accesses: eng.accesses.sorted(),
         edges: eng.edges.sorted(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Keys;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn sparse_and_dense_keys() {
+        let mut keys = Keys::new(1 << 17);
+        let mut expected = BTreeSet::new();
+        for hi in [131071u64, 0, 65536] {
+            for lo in [65535, 64, 63, 0, 1, 64] {
+                let key = hi << 16 | lo;
+                assert_eq!(keys.insert_new(key), expected.insert(key));
+            }
+        }
+        let sparse = keys.clone();
+        assert_eq!(
+            sparse.sorted(),
+            expected.iter().copied().collect::<Vec<_>>()
+        );
+        for lo in (0..=65535).rev() {
+            let key = 65536 << 16 | lo;
+            assert_eq!(keys.insert_new(key), expected.insert(key));
+            assert!(!keys.insert_new(key));
+        }
+        assert_eq!(keys.sorted(), expected.into_iter().collect::<Vec<_>>());
     }
 }
