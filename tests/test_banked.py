@@ -100,3 +100,19 @@ def test_split_requires_stable_boundary(code, cut):
     facts = runfacts.certify([state], 0x800, (), machine=machine)
     assert facts.certificates[0]["method"] == "banked"
     assert banked.trace(state, 0x800, machine) == banked.trace(state, 0x800, banked.Map())
+
+
+def test_upper_port_bits_are_observable_only_on_read_or_lifter_entry():
+    state = _state("a9 17 85 01 60")
+    state[0] = 255
+    state[0x1FE] = 1
+    machine = banked.Map()
+    got = runfacts.certify([state], 0x800, (), machine=machine, limit=1)
+    assert got.certificates[0]["repeat"] == 0
+    assert banked.trace(state, 0x800, machine).entry_port[0x800] == [[255, 7], [255, 23]]
+
+    code = bytes.fromhex("a6 01 bd 00 20 a2 00 a9 17 85 01 60")
+    state[0x800 : 0x800 + len(code)] = code
+    got = runfacts.certify([state], 0x800, (), machine=machine, limit=2)
+    assert got.bank_accesses[0x802, False, 7] == {0x2007, 0x2017}
+    assert got.certificates[0]["repeat"] == 1

@@ -20,6 +20,8 @@ struct Memory<'a> {
     map: Vec<Source>,
     volatile: Vec<bool>,
     pull: u8,
+    lift: bool,
+    raw_port: bool,
     split: Option<crate::split::Split>,
     refused: Option<u16>,
     last: Option<u16>,
@@ -49,8 +51,10 @@ impl Bus for Memory<'_> {
                 self.split = None;
             }
         }
-        self.heights
-            .insert((cpu.pc, i16::from(cpu.sp) - i16::from(self.entry_sp)));
+        if self.lift {
+            self.heights
+                .insert((cpu.pc, i16::from(cpu.sp) - i16::from(self.entry_sp)));
+        }
         self.banks.insert((cpu.pc, self.bank()));
         if let Some(prev) = self.last.replace(cpu.pc) {
             self.edges.insert((prev, cpu.pc));
@@ -66,6 +70,7 @@ impl Bus for Memory<'_> {
         if let Some(split) = &mut self.split {
             split.touch(a);
         }
+        self.raw_port |= a < 2;
         if a == 1 {
             (self.ram[1] & self.ram[0]) | (!self.ram[0] & self.pull)
         } else {
@@ -79,7 +84,7 @@ impl Bus for Memory<'_> {
         if let Some(split) = &mut self.split {
             split.touch(a);
         }
-        if self.last.is_some() {
+        if self.lift && self.last.is_some() {
             self.writes.insert((a, v));
         }
         self.ram[a as usize] = v;
@@ -131,6 +136,7 @@ pub fn bank_orbit(
     cycles: u64,
     limit: usize,
     close: bool,
+    lift: bool,
     cut: Option<u16>,
 ) -> PyResult<ResultSets> {
     if pull & 7 != 7 {
@@ -169,6 +175,8 @@ pub fn bank_orbit(
         map,
         volatile: mask,
         pull,
+        lift,
+        raw_port: lift,
         split: cut.filter(|_| close).map(crate::split::Split::new),
         refused: None,
         last: None,
@@ -190,9 +198,18 @@ pub fn bank_orbit(
                 cpu.y,
                 cpu.sp,
                 cpu.p(),
-                bus.delta.iter().map(|(&a, &v)| (a, v)).collect::<Vec<_>>(),
+                bus.delta
+                    .range(2..)
+                    .map(|(&a, &v)| (a, v))
+                    .collect::<Vec<_>>(),
+                if bus.raw_port {
+                    [bus.ram[0], bus.ram[1]]
+                } else {
+                    [bus.ram[0] & 7, bus.ram[1] & 7]
+                },
             );
-            seen.insert(state, n)
+            let port = [bus.ram[0], bus.ram[1]];
+            seen.insert(state, (n, port)).map(|(at, _)| at)
         } else {
             None
         };
@@ -223,9 +240,22 @@ pub fn bank_orbit(
         if n == limit {
             break;
         }
-        bus.ports.insert((bus.ram[0], bus.ram[1]));
+        if lift {
+            bus.ports.insert((bus.ram[0], bus.ram[1]));
+        }
         bus.last = None;
+        let raw = bus.raw_port;
         let stop = run_to_rts(&mut cpu, &mut bus, pc, 0, None, cycles, None, || false);
+        // A first port read makes the full latches observable for every candidate cycle.
+        if !raw && bus.raw_port {
+            seen = seen
+                .into_iter()
+                .map(|(mut key, value)| {
+                    key.5 = value.1;
+                    (key, value)
+                })
+                .collect();
+        }
         if let Some(a) = bus.refused {
             return Err(PyRuntimeError::new_err(format!(
                 "volatile read at ${a:04X}"

@@ -60,3 +60,19 @@ The sum of the two longest segment times must fit the call budget.
 The certificate records both earlier call indices in `repeats`.
 If the split cannot be proved, the joint orbit continues up to the
 same call limit. Finite prefixes always execute the requested calls.
+
+## C64 lifter integration
+
+The C64 host and its `machine_facts` API moved from vagrant-moses to
+levytayshun. Use the host's post-init RAM and registers, including the
+port direction and latch, for a repeated entry called with A zero.
+
+```python
+from awhbitahl import banked, bankmap
+from deity_informant import wholeprog
+from levytayshun import host
+
+config = host.bank_map(roms)
+facts = banked.trace(state, pc, bankmap.from_pages(**config))
+program = wholeprog.lift(bytes(state.memory), [pc], [(0xD000, 0xE000)], facts, bank=config)
+```

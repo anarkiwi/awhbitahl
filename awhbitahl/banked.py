@@ -27,7 +27,7 @@ def _group(rows):
     return {k: frozenset(v) for k, v in out.items()}
 
 
-def _orbit(state, pc, volatile, machine, limit, count):
+def _orbit(state, pc, volatile, machine, limit, count, lift=False):
     m = components.machine(state)
     try:
         return (m.sp - 2) & 255, bank_orbit(
@@ -41,6 +41,7 @@ def _orbit(state, pc, volatile, machine, limit, count):
             facts.MAX_CYCLES,
             limit if count is None else count,
             count is None,
+            lift,
             machine.cut,
         )
     except RuntimeError as exc:
@@ -49,7 +50,7 @@ def _orbit(state, pc, volatile, machine, limit, count):
 
 def trace(state, pc, machine, volatile=(), limit=facts.LIMIT):
     """Certify a repeated entry and return the banked lifter's trace fields."""
-    sp, result = _orbit(state, pc, list(volatile), machine, limit, None)
+    sp, result = _orbit(state, pc, list(volatile), machine, limit, None, lift=True)
     _, _, _, banks, edges, accesses, _, heights, ports, writes = result
     page = _group((q, a) for q, _, _, a in accesses if 0x100 <= a < 0x200)
 
