@@ -11,8 +11,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends git \
 print('\n'.join(p['dependencies'] + p['optional-dependencies']['dev']))" > /requirements.txt \
     && pip install --no-cache-dir -r /requirements.txt
 
-FROM pydeps AS toolchain
-RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
+FROM python:${PYTHON_VERSION}-slim-trixie AS toolchain
+RUN apt-get update && apt-get install -y --no-install-recommends git gcc libc6-dev \
     && rm -rf /var/lib/apt/lists/*
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
 COPY --from=rust /usr/local/rustup /usr/local/rustup
@@ -27,13 +27,14 @@ COPY crates/awhbitahl-py/Cargo.toml crates/awhbitahl-py/
 RUN for c in core py; do mkdir -p crates/awhbitahl-$c/src \
         && touch crates/awhbitahl-$c/src/lib.rs; done \
     && cargo fetch --locked
-COPY pyproject.toml README.md LICENSE ./
 COPY crates crates
-COPY awhbitahl awhbitahl
-RUN cargo fmt --all --check \
+ENV CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+RUN --mount=type=cache,target=/src/target cargo fmt --all --check \
     && cargo clippy --workspace --all-targets --locked -- -D warnings \
-    && cargo test --workspace --locked --release \
-    && maturin build --release --locked -i python -o /wheels
+    && cargo test --workspace --locked --release
+COPY pyproject.toml README.md LICENSE ./
+COPY awhbitahl awhbitahl
+RUN --mount=type=cache,target=/src/target maturin build --release --locked -i python -o /wheels
 
 FROM python:${PYTHON_VERSION}-slim-trixie AS wheelcheck
 COPY --from=build /wheels /wheels

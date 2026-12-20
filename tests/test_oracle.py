@@ -7,6 +7,7 @@ import oracle as O
 import pytest
 
 from awhbitahl import facts as F
+from awhbitahl import planned as P
 from awhbitahl import runfacts as R
 
 #: Per routine its source, ``(a, b)``, and the calls to play where not the certificate's own.
@@ -72,7 +73,10 @@ def test_the_certified_facts_are_those_of_play(name):
     ram, pc = image(src, per)
     facts = R.certify([ram], pc, X.VOLATILE)
     rec = facts.certificates[0]
-    assert rec["exact"]["claim"] == "exact"
+    assert rec["exact"]["claim"] == "exact" and rec["exact"]["by"] in F.EXACT_BY
+    assert facts == P.certify([ram], pc, X.VOLATILE)
+    unneeded = set(rec["open"].get("unneeded bits", ()))
+    assert unneeded.isdisjoint(facts.cells) and unneeded.isdisjoint(facts.fetches)
     same_as_played(facts, ram, pc, calls or max(1 << 13, rec["calls"]))
 
 

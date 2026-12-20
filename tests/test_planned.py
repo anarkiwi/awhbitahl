@@ -7,7 +7,6 @@ import progs as W
 import pytest
 import test_oracle as T
 
-from awhbitahl import facts as F
 from awhbitahl import planned as P
 from awhbitahl import runfacts as R
 
@@ -17,33 +16,6 @@ def certified(name):
     src, per, _ = T.CASES[name]
     ram, pc = T.image(src, per)
     return P.certify([ram], pc, X.VOLATILE), ram, pc
-
-
-@pytest.mark.parametrize("name", sorted(T.CASES))
-def test_the_facts_are_what_playing_the_calls_shows(name):
-    facts, ram, pc = certified(name)
-    rec = facts.certificates[0]
-    assert rec["exact"]["claim"] == "exact" and rec["exact"]["by"] in F.EXACT_BY
-    T.same_as_played(facts, ram, pc, T.CASES[name][2] or max(1 << 13, rec["calls"]))
-
-
-@pytest.mark.parametrize("name", sorted(T.CASES))
-def test_the_facts_are_the_routes_but_cells_whose_values_only_play_makes(name):
-    """Every fact the routes certify but the cells with bits no proof needs, which are open
-    and say so; beside them only cells the routes leave open; every value given one that
-    playing the calls stores or fetches there."""
-    facts, ram, pc = certified(name)
-    rec = facts.certificates[0]
-    unneeded = set(rec["open"].get("unneeded bits", ()))
-    assert not unneeded & (set(facts.cells) | set(facts.fetches))
-    diff = F.diff(R.certify([ram], pc, X.VOLATILE), facts)
-    cells = diff.pop("cell", {"added": [], "removed": []})
-    assert not diff and {a for a, _ in cells["removed"]} <= unneeded
-    played = O.played(ram, pc, T.CASES[name][2] or max(1 << 13, rec["calls"]))
-    for a, values in facts.cells.items():
-        assert set(values) <= played.stored.get(a, set()) | {ram[a]}, f"${a:04X}"
-    for a, values in facts.fetches.items():
-        assert set(values) <= played.fetched.get(a, set()) | {ram[a]}, f"${a:04X}"
 
 
 @pytest.mark.parametrize("name", ["long", "phased"])
@@ -284,8 +256,7 @@ def counter():
 
 
 def test_a_limit_below_the_first_window_bounds_the_calls_observed():
-    """No more calls are observed than ``limit``: within 100 the low byte never repeats, so
-    the entry is refused; within 300 its needed state repeats and is proven from 300 calls."""
+    """The low byte must repeat within the call limit to prove the entry."""
     ram, labels = counter()
     pc = labels["play"]
     with pytest.raises(P.Unproven, match="within 100 calls: no repeat"):

@@ -20,39 +20,32 @@ from awhbitahl.facts import (
 )
 
 
-def scratch(image, pc, calls, cand, *, max_cycles=MAX_CYCLES):
-    """``(dead, live)`` of the bytes of bool [65536] `cand` over `calls` calls of entry `pc`
-    from the flat `image`, call by call: never loaded before a store in a call, and loaded
-    first in some call."""
-    early = np.zeros(0x10000, bool)
-    m = C.machine(_flat(image))
-    for _ in range(calls):
-        _, acc = m.run_to_rts_accesses(pc, 0, max_cycles)
-        acc = np.asarray(acc, np.int64)
-        addr = acc & 0xFFFF
-        keep = cand[addr]
-        a, first = np.unique(addr[keep], return_index=True)
-        early[a[(acc[keep][first] >> 16 & 1) == 0]] = True
-    return np.flatnonzero(cand & ~early).tolist(), np.flatnonzero(cand & early).tolist()
-
-
 def slots(image, pc, calls, stored, *, max_cycles=MAX_CYCLES):
-    """``(slots, pairs, open)`` over `calls` calls of entry `pc` from the flat `image`:
+    """``(slots, pairs, early)`` over `calls` calls of entry `pc` from the flat `image`:
     ``{(pc, store, i): addresses}`` by each access's place in its instruction,
     ``{(pc, store, i): {(base, index)}}`` of the indexed and indirect data accesses, and the
-    instructions whose accesses no fixed count splits (opcode bytes `stored` may write)."""
+    addresses loaded before a store in at least one call."""
     m = C.machine(_flat(image))
     mem = np.frombuffer(_flat(image), np.uint8)
+    seen = set()
+    early = np.zeros(0x10000, bool)
     keys, pairs, bad = [], [], set()
     for _ in tqdm(range(calls), desc="slots", unit="call", leave=False):
         _, log, bases = m.run_to_rts_accesses(pc, 0, max_cycles, None, True)
-        k, b, wrong = split_log(np.asarray(log, np.int64), np.asarray(bases, np.int64), mem)
+        signature = bytes(log), bytes(bases)
+        if signature in seen:
+            continue
+        seen.add(signature)
+        acc = np.asarray(log, np.int64)
+        addr, first = np.unique(acc & 0xFFFF, return_index=True)
+        early[addr[(acc[first] & 0x10000) == 0]] = True
+        k, b, wrong = split_log(acc, np.asarray(bases, np.int64), mem)
         keys.append(k)
         pairs.append(b)
         bad.update(wrong)
     ran = np.unique(np.concatenate(keys)) >> 36 if keys else np.zeros(0, np.int64)
     bad |= {int(q) for q in ran if stored[q]}
-    return _decoded(keys, bad, _address), _decoded(pairs, bad, _pair), sorted(bad)
+    return _decoded(keys, bad, _address), _decoded(pairs, bad, _pair), early
 
 
 def places(pcs, n):
