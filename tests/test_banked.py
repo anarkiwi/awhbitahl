@@ -116,3 +116,20 @@ def test_upper_port_bits_are_observable_only_on_read_or_lifter_entry():
     got = runfacts.certify([state], 0x800, (), machine=machine, limit=2)
     assert got.bank_accesses[0x802, False, 7] == {0x2007, 0x2017}
     assert got.certificates[0]["repeat"] == 1
+
+
+def test_measure_prefix_and_repeat():
+    ram = _state("ad 00 a0 85 fb 60")
+    machine = banked.Map({(7, 0xA000): b"\x05"})
+    prefix = banked.measure(ram, 0x800, machine, 1)
+    assert prefix.calls == 1 and prefix.repeat is None and prefix.logs == []
+    assert prefix.cycles == 4 + 3 + 6
+    assert prefix.accesses[0x800, False, 7] == {0xA000}
+    assert prefix.fetches[0x803, 7] == {0x85}
+    assert prefix.starts == {0x800, 0x803, 0x805}
+    full = banked.measure(ram, 0x800, machine, 8, trace_calls=1)
+    assert (full.calls, full.repeat) == (2, 1)
+    assert full.cycles == 2 * prefix.cycles
+    assert full.logs == [[(0x800 << 17) | 0xA000, (0x803 << 17) | 0x100FB]]
+    with pytest.raises(runfacts.Unproven):
+        banked.measure(ram, 0x800, machine, 1, max_cycles=1)
