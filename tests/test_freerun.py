@@ -118,6 +118,17 @@ tab:
     segments = [(0x1000, labels["tab"] + 3)]
     entries = ((labels["init"], 0x37), (labels["play"], 0x35))
     f = freerun.play(img, segments, entries, [1, 3], 10, roms)
+    lengths = {1: 10, 2: 50}
+    joined, ends = freerun.play(img, segments, entries, list(lengths), lengths, roms, end=True)
+    expected = trace.Facts()
+    for song, frames in lengths.items():
+        single, states = freerun.play(img, segments, entries, [song], frames, roms, end=True)
+        assert ends[song].cycle == states[song].cycle
+        expected = expected.union(single)
+    assert ends[1].cycle < ends[2].cycle
+    assert joined == expected
+    with pytest.raises(KeyError):
+        freerun.play(img, segments, entries, [3], lengths, roms)
     assert f.writes[0x1100] == [0, 2]
     assert f.accesses[(labels["play"] + 3, False)] == [labels["tab"], labels["tab"] + 2]
     assert len(f.writes[0x1101]) == 10

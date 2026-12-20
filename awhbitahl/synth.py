@@ -42,6 +42,7 @@ __all__ = [
     "Side",
     "Synthesized",
     "certify_call",
+    "explain",
     "join",
     "report",
     "synth",
@@ -112,6 +113,7 @@ class Synthesized(NamedTuple):
     song: Facts
     time: dict
     volatile: tuple = ()
+    evidence: tuple = ()
 
     def provenance(self, kind, element):
         """``"song"`` where the song facts hold ``element`` of ``kind``, ``"synthetic"``
@@ -1228,7 +1230,7 @@ def synth(
     while True:
         with clock("frontier"):
             dom = domain(states, facts, volatile, pc, objects, dispatch, tables, played)
-        done, runs, synthetic, more = _rounds(
+        done, runs, synthetic, more, held = _rounds(
             _Context(image, pc, tuple(volatile), dom, {}, dom.variable(), bases),
             facts,
             mems,
@@ -1250,6 +1252,7 @@ def synth(
         facts,
         {k: round(v, 3) for k, v in clock.total.items()},
         tuple((lo, hi) for lo, hi in volatile),
+        (bytes(image), pc, held, dom.init, dom.song.tobytes()),
     )
 
 
@@ -1329,7 +1332,7 @@ def _rounds(ctx, facts, mems, sources, clock, quiet):  # pylint: disable=too-man
                     )
         if not added:
             break
-    return done, runs, synthetic, rounds
+    return done, runs, synthetic, rounds, held
 
 
 def report(got):
@@ -1355,3 +1358,12 @@ def report(got):
             for s in got.sides
         ],
     }
+
+
+def explain(synthesized, pc, side):
+    """The frontier side's condition, operand domains, stores and search scope.
+    pc and side are the branch and target addresses.
+    """
+    from awhbitahl.sideproof import explain_side  # pylint: disable=import-outside-toplevel
+
+    return explain_side(synthesized, pc, side, _all(synthesized.song, synthesized.facts))

@@ -269,3 +269,19 @@ These synth answers are the same as on the routes before planned, and are kept f
   or unread.
 - emomyst, copy-asymmetry: $136D-$136F against $1B49-$1B54, and the $1951 sides against
   $1A13-$1A15, which are unreachable.
+
+## Side evidence
+
+Use `synth.explain(result, branch_pc, target_pc)` for one frontier side. The
+record contains its outcome and reason, flag conditions, search counts, and
+each certificate's call scope. The operand records name loads, their byte
+domains and the stores supplying them, including the song states or synthetic
+origin and the loads feeding each store. Store links are possible sources
+across calls. The branch proof is the guard in `why` for unreachable sides.
+An open search reports the situations examined and refusals. A finite
+certificate scope bounds those situations even when a synthetic change can
+close a side beyond that scope.
+
+For a model with external inputs, certification of a fixed input image and
+synthesis with volatile addresses are separate assumptions. Certification
+itself refuses reads from addresses marked volatile during certification.

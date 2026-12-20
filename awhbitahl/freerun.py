@@ -5,6 +5,7 @@ value search over states and the last writers of a range."""
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Mapping
 from typing import NamedTuple, Optional
 
 import numpy as np
@@ -598,18 +599,20 @@ def play(
     init with A the song less one, then play once a frame, for ``frames`` frames. ``entries``
     is ``((init, port), (play, port))`` (play None: none) with each one's ``$01``; ``quiet``
     masks the interrupts first (:func:`mask`, a PSID), else not (an RSID). ``inputs`` per song.
+    Frames may be an integer or a mapping keyed by every requested song (else KeyError).
     ``end`` gives ``(facts, {song: RunState where the song's run ended})``."""
     roms, drives = real_roms() if roms is None else roms, tuple(drives)
     (init, init_port), (play_pc, play_port) = entries
     frame, ended = frame_cycles(ntsc), drives if end else None
     out, ends = Facts(), {}
     for song in songs:
+        count = frames[song] if isinstance(frames, Mapping) else frames
         m = prepare(_placed(image, segments, roms, ntsc), inputs, drives)
         if quiet:
             mask(m)
         rep = Call(play_pc, 0, play_port, True) if play_pc else None
         first = [Call(init, song - 1, init_port, True)]
-        f = observe(m, roms, frames * frame, first, rep, frame, segments, None, progress, ended)
+        f = observe(m, roms, count * frame, first, rep, frame, segments, None, progress, ended)
         if end:
             f, ends[song] = f
         out = out.union(f)
