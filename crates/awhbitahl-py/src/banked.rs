@@ -24,17 +24,27 @@ struct Operands {
     first: u16,
     slot: u8,
     rows: HashSet<Operand>,
+    indirect: Option<u16>,
+    jumps: HashSet<(u16, u8, u16, u16)>,
 }
 
 impl Operands {
     fn fetch(&mut self, offset: u16, v: u8) {
+        if self.indirect.is_some() {
+            return;
+        }
         match offset {
             0 => {
                 self.op = v;
                 self.slot = 0;
                 self.bytes = [0; 2];
             }
-            1 | 2 => self.bytes[offset as usize - 1] = v,
+            1 | 2 => {
+                self.bytes[offset as usize - 1] = v;
+                if self.op == 0x6C && offset == 2 {
+                    self.indirect = Some(u16::from_le_bytes(self.bytes));
+                }
+            }
             _ => {}
         }
     }
@@ -107,7 +117,11 @@ impl Memory<'_> {
 
 impl Bus for Memory<'_> {
     fn sync(&mut self, cpu: &Cpu) {
+        let bank = self.bank();
         if let Some(ops) = &mut self.operands {
+            if let (Some(pc), Some(pointer)) = (self.last, ops.indirect.take()) {
+                ops.jumps.insert((pc, bank, pointer, cpu.pc));
+            }
             ops.fetch(0, cpu.op);
         }
         if let Some(split) = &mut self.split {
@@ -119,7 +133,7 @@ impl Bus for Memory<'_> {
             self.heights
                 .insert((cpu.pc, i16::from(cpu.sp) - i16::from(self.entry_sp)));
         }
-        self.banks.insert((cpu.pc, self.bank()));
+        self.banks.insert((cpu.pc, bank));
         if let Some(prev) = self.last.replace(cpu.pc) {
             self.edges.insert((prev, cpu.pc));
         }
@@ -189,7 +203,11 @@ type ResultSets = (
     HashSet<(u8, u8)>,
     HashSet<(u16, u8)>,
     u64,
-    (Vec<Vec<u64>>, HashSet<Operand>),
+    (
+        Vec<Vec<u64>>,
+        HashSet<Operand>,
+        HashSet<(u16, u8, u16, u16)>,
+    ),
 );
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
@@ -297,6 +315,7 @@ pub fn bank_orbit(
         };
         if parts.is_some() || repeat.is_some() || ((!close || trace_calls.is_some()) && n == limit)
         {
+            let ops = bus.operands.unwrap_or_default();
             return Ok((
                 n,
                 repeat,
@@ -309,10 +328,7 @@ pub fn bank_orbit(
                 bus.ports,
                 bus.writes,
                 cpu.cycles,
-                (
-                    bus.log,
-                    bus.operands.map_or_else(HashSet::new, |ops| ops.rows),
-                ),
+                (bus.log, ops.rows, ops.jumps),
             ));
         }
         if n == limit {

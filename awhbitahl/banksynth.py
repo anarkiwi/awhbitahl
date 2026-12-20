@@ -7,9 +7,11 @@ from a certified entry decides whether a proposal reaches the requested side.
 
 from collections import defaultdict
 from dataclasses import replace
+from functools import cache
 
 import numpy as np
 from cloudchaymber import frontier
+from cloudchaymber.isa import OPCODES
 from tqdm import tqdm
 
 from awhbitahl import banked, bankpredicate, facts, synth
@@ -32,7 +34,13 @@ def _inputs(states, song, machine):
     for state in states[1:]:
         diff = np.frombuffer(first, np.uint8) != np.frombuffer(memory(state), np.uint8)
         blocked.update(np.flatnonzero(diff).tolist())
-    return {pc: at - blocked for pc, at in reads.items()}
+    variable = set().union(*reads.values()) - blocked
+    # A pointer load reads the vector before it reads its indexed data byte.
+    indexed = defaultdict(set)
+    for pc, store, bank, _, addr in song.bank_bases or ():
+        if not store and not banked.window(machine.roms, bank, addr):
+            indexed[pc].add(addr)
+    return {pc: indexed.get(pc, at) & variable for pc, at in reads.items()}, variable
 
 
 def _edits(need, roots, reads, variable, image):
@@ -56,7 +64,7 @@ def _edits(need, roots, reads, variable, image):
                 yield ((a, int(mask), int(new)),)
 
 
-def _proposals(need, reads, variable, image):
+def _proposals(need, reads, variable, image, guards):
     roots = [r for r in need.roots if "value" in r.uses]
     if not roots:
         yield (), "condition has no value roots"
@@ -65,22 +73,13 @@ def _proposals(need, reads, variable, image):
     for edits in _edits(need, roots, reads, variable, image):
         seen.add(edits)
         yield edits, ""
-    addresses = []
-    for r in roots:
-        if r.kind == "cell":
-            addresses.append(r.at)
-        elif r.kind == "load" and len(reads.get(r.pc, ())) == 1:
-            addresses.extend(reads[r.pc])
-        else:
-            if not seen:
-                yield (), f"unresolved {r.kind} input at ${r.pc:04X}"
-            return
-    if not variable.intersection(addresses):
-        yield (), "inputs fixed by code, mapping, init or play stores"
-    elif len(set(addresses)) != len(addresses):
-        yield (), "aliased predicate inputs"
-    elif need.relation is not None:
-        edits, reason = bankpredicate.joint(need.relation, addresses, variable, image)
+    if need.relation is not None:
+        edits, reason = bankpredicate.joint(need, (), reads, variable, image)
+        if edits not in seen and (edits or not guards):
+            seen.add(edits)
+            yield edits, reason
+    if guards:
+        edits, reason = bankpredicate.joint(need, guards, reads, variable, image)
         if edits not in seen and (edits or not seen):
             yield edits, reason
     elif not seen:
@@ -103,11 +102,11 @@ def _check(got, edits, machine):
     return ""
 
 
-def _find(sources, need, reads, variable, machine, volatile, pc, verify, round_):
+def _find(sources, need, guards, reads, variable, machine, volatile, pc, verify, round_):
     attempts = 0
     last = "no mutable RAM root with a satisfying value"
     for label, image in sources:
-        for edits, reason in _proposals(need, reads, variable, image):
+        for edits, reason in _proposals(need, reads, variable, image, guards):
             if not edits:
                 if not attempts:
                     last = reason
@@ -149,9 +148,31 @@ def _find(sources, need, reads, variable, machine, volatile, pc, verify, round_)
 def _all(runs):
     if not runs:
         return facts.Facts(
-            banks={}, bank_accesses={}, bank_fetches={}, fetches={}, bank_values={}, bank_bases={}
+            banks={},
+            bank_accesses={},
+            bank_fetches={},
+            fetches={},
+            bank_values={},
+            bank_bases={},
+            bank_jumps={},
         )
     return facts.joined(r.facts for r in runs)
+
+
+def _guards(image, both, dynamic):
+    @cache
+    def earlier(q, t):
+        return frontier.need(image, both.executed, both.edges, (q, t), fetches=dynamic, rows=True)
+
+    def guards(need):
+        covered = {k[0] for k in need.conditions}
+        return [
+            earlier(q, t)
+            for q, t in zip(need.path, need.path[1:])
+            if q not in covered and OPCODES[image[q]][1] == "rel"
+        ]
+
+    return guards
 
 
 def solve(states, pc, volatile, song, machine, verify, quiet):
@@ -162,8 +183,7 @@ def solve(states, pc, volatile, song, machine, verify, quiet):
     for (_, image), rec in zip(sources, song.certificates, strict=True):
         if banked.identity(image, pc, machine, volatile) != rec.get("start"):
             raise ValueError("start state or memory map differs from the certificate")
-    reads = _inputs(states, song, machine)
-    variable = set().union(*reads.values())
+    reads, variable = _inputs(states, song, machine)
     editable = np.zeros(65536, bool)
     editable[sorted(variable)] = True
     runs, done, records = [], {}, {}
@@ -179,13 +199,15 @@ def solve(states, pc, volatile, song, machine, verify, quiet):
             else:
                 dynamic[a] = vs
         sides = frontier.frontier(image, both.executed, both.edges, dynamic)
+        guards_for = _guards(image, both, dynamic)
         more = []
         rounds += 1
         for side in tqdm(sides, desc="banked sides", unit="side", disable=quiet):
             key = side[:2]
             need = frontier.need(image, both.executed, both.edges, side, fetches=dynamic, rows=True)
+            guards = guards_for(need)
             found, attempts, why = _find(
-                sources, need, reads, variable, machine, volatile, pc, verify, rounds
+                sources, need, guards, reads, variable, machine, volatile, pc, verify, rounds
             )
             outcome = "closed" if found else "open"
             if found:
@@ -193,18 +215,49 @@ def solve(states, pc, volatile, song, machine, verify, quiet):
             tried = {"mapped": attempts}
             done[key] = synth.Side(*key, outcome, why, tried, {})
             records[key] = Explanation(
-                key, outcome, outcome, why, path=need.path, conditions=need.conditions, tried=tried
+                key,
+                outcome,
+                outcome,
+                why,
+                path=need.path,
+                roots=tuple(
+                    dict.fromkeys(
+                        (r.kind, r.at, r.pc, tuple(sorted(r.uses)))
+                        for n in (*guards, need)
+                        for r in n.roots
+                    )
+                ),
+                conditions=tuple(dict.fromkeys(c for n in (*guards, need) for c in n.conditions)),
+                tried=tried,
             )
         if not more:
             break
         for run in more:
             sources.append((("synthetic", len(runs)), run.state))
             runs.append(run)
+    proof, blocker = (
+        bankpredicate.unreachable(image, pc, both, sources, variable, machine)
+        if any(s.outcome == "open" for s in done.values())
+        else ({}, "")
+    )
     for key, side in done.items():
         if side.outcome != "closed" and key in total.edges:
             why = "taken by another mapped witness"
             done[key] = side._replace(outcome="closed", why=why)
             records[key] = records[key]._replace(outcome="closed", kind="closed", why=why)
+        elif side.outcome == "open" and key in proof:
+            why = proof[key]
+            done[key] = side._replace(outcome="unreachable", why=why)
+            records[key] = records[key]._replace(
+                outcome="unreachable",
+                kind="unreachable",
+                why=why,
+                decides="flag ranges over immutable code from the play entry",
+            )
+        elif side.outcome == "open":
+            why = f"{side.why} (unresolved range proof, {blocker})"
+            done[key] = side._replace(why=why)
+            records[key] = records[key]._replace(why=why)
     evidence = Evidence(bytes(image), pc, {}, {}, editable.tobytes(), records)
     return synth.Synthesized(
         replace(total, states=()),

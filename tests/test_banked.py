@@ -156,3 +156,12 @@ def test_indexed_wrap_and_pointer_x():
     assert got.bank_bases[0x802, False, 7, 0, 2] == {(0xFF, 3)}
     assert got.bank_bases[0x804, False, 7, 0, 1] == {(0xFFFE, 3)}
     assert got.bank_bases[0x807, False, 7, 2, 0x3412] == {(0xFB, 0x3412)}
+
+
+def test_mapped_indirect():
+    ram = _state("a5 01 49 02 85 01 6c ff a0")
+    ram[0xA0FF], ram[0xA000] = 0x10, 0x08
+    ram[0x810] = ram[0x812] = 0x60
+    machine = banked.Map({(7, 0xA0FF): b"\x12", (7, 0xA000): b"\x08"})
+    got = runfacts.certify([ram], 0x800, (), machine=machine)
+    assert got.bank_jumps == {(0x806, 5, 0xA0FF): {0x810}, (0x806, 7, 0xA0FF): {0x812}}

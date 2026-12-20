@@ -121,3 +121,7 @@ above, its origins from the side that holds it where that side keeps them, else 
 otherwise one line per change, `+` added or `-` removed, under its pc (its address where it has
 none), with its origins, or `same`. The exit code is 0, 1 with `--check` where anything
 differs, and 2 with a one-line reason where the input is not read.
+
+`bank_jump` records keep the instruction PC, active mapping, indirect JMP
+pointer and target in one element. The pointer is its low-byte address.
+Use `--pc` to inspect its song or synthetic origins.
