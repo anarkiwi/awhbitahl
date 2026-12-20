@@ -355,6 +355,10 @@ and after, its outcome counts, its phases, and each side's reason and time.
 `tools/synth_side.py` runs it on one saved song set and prints, for the sides named, each
 round's need, every candidate with its refusal and the ways its call took at the branch, and
 the outcome as `synth.explain` gives it; `--out` pickles the result for `tools/facts_where.py`.
+`tools/synth_profile.py` runs it once on a saved song set with the domain, frontier, proof,
+`stored_bits`, need, situations, taint, each tier, runs and certification timed and counted
+per fixpoint pass and round, the sides each pass searches that the one before had decided,
+and cProfile's top functions (`--dump` saves the stats).
 
 ## Known open questions
 

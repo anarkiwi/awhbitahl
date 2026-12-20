@@ -1137,6 +1137,38 @@ def test_synth_side_traces_a_saved_song_set(tmp_path, capsys, monkeypatch):
     assert side(pickle.loads(out.read_bytes()), lab["br"], lab["arm"]).outcome == "closed"
 
 
+def test_synth_profile_times_each_pass_and_round(tmp_path, capsys, monkeypatch):
+    """``tools/synth_profile.py`` times a saved song set's synth per pass and round, names the
+    sides it searched, prints cProfile's top functions and saves its stats."""
+    monkeypatch.syspath_prepend(str(pathlib.Path(__file__).parent.parent / "tools"))
+    synth_profile = importlib.import_module("synth_profile")
+    for owner, name, _ in synth_profile.TIMED:
+        monkeypatch.setattr(owner, name, getattr(owner, name))
+    for name in ("tier",):
+        monkeypatch.setattr(synth._Search, name, getattr(synth._Search, name))
+    monkeypatch.setattr(synth, "_search", synth._search)
+    monkeypatch.setattr(synth, "_rounds", synth._rounds)
+    img, lab = W.assemble(SONG_DATA, 0x1000)
+    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
+    saved = tmp_path / "song.pkl"
+    saved.write_bytes(
+        pickle.dumps(
+            {
+                "play": lab["play"],
+                "volatile": [W.IO],
+                "states": [("song", bytes(img), ())],
+                "facts": tuple(getattr(facts, f.name) for f in dataclasses.fields(facts)),
+            }
+        )
+    )
+    dump = tmp_path / "synth.prof"
+    assert synth_profile.main([str(saved), "--top", "5", "--dump", str(dump)]) == 0
+    text = capsys.readouterr().out
+    assert "pass round" in text and "tier0" in text and "frontier" in text
+    assert "pass 1: 1 sides searched, 0 decided in pass 0" in text
+    assert "function calls" in text and dump.stat().st_size
+
+
 #: A command stream: each command byte steps an operand down, then the note's ``INC`` of it
 #: counts back; only two commands in one call leave it other than 0 after the ``INC``.
 TWO_COMMANDS = """
