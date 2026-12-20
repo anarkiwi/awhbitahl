@@ -22,6 +22,10 @@ struct Memory<'a> {
     pull: u8,
     refused: Option<u16>,
     last: Option<u16>,
+    entry_sp: u8,
+    heights: HashSet<(u16, i16)>,
+    ports: HashSet<(u8, u8)>,
+    writes: HashSet<(u16, u8)>,
     banks: HashSet<(u16, u8)>,
     edges: HashSet<(u16, u16)>,
     accesses: HashSet<(u16, bool, u8, u16)>,
@@ -39,6 +43,8 @@ impl Memory<'_> {
 
 impl Bus for Memory<'_> {
     fn sync(&mut self, cpu: &Cpu) {
+        self.heights
+            .insert((cpu.pc, i16::from(cpu.sp) - i16::from(self.entry_sp)));
         self.banks.insert((cpu.pc, self.bank()));
         if let Some(prev) = self.last.replace(cpu.pc) {
             self.edges.insert((prev, cpu.pc));
@@ -60,6 +66,9 @@ impl Bus for Memory<'_> {
     fn write(&mut self, a: u16, v: u8) {
         if matches!(self.source(a), Source::Output) {
             return;
+        }
+        if self.last.is_some() {
+            self.writes.insert((a, v));
         }
         self.ram[a as usize] = v;
         if v == self.initial[a as usize] {
@@ -92,6 +101,9 @@ type ResultSets = (
     HashSet<(u16, u16)>,
     HashSet<(u16, bool, u8, u16)>,
     HashSet<(u16, u8, u8)>,
+    HashSet<(u16, i16)>,
+    HashSet<(u8, u8)>,
+    HashSet<(u16, u8)>,
 );
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
@@ -145,6 +157,10 @@ pub fn bank_orbit(
         pull,
         refused: None,
         last: None,
+        entry_sp: regs.3.wrapping_sub(2),
+        heights: HashSet::new(),
+        ports: HashSet::new(),
+        writes: HashSet::new(),
         banks: HashSet::new(),
         edges: HashSet::new(),
         accesses: HashSet::new(),
@@ -166,11 +182,22 @@ pub fn bank_orbit(
             None
         };
         if repeat.is_some() || (!close && n == limit) {
-            return Ok((n, repeat, bus.banks, bus.edges, bus.accesses, bus.fetches));
+            return Ok((
+                n,
+                repeat,
+                bus.banks,
+                bus.edges,
+                bus.accesses,
+                bus.fetches,
+                bus.heights,
+                bus.ports,
+                bus.writes,
+            ));
         }
         if n == limit {
             break;
         }
+        bus.ports.insert((bus.ram[0], bus.ram[1]));
         bus.last = None;
         let stop = run_to_rts(&mut cpu, &mut bus, pc, 0, None, cycles, None, || false);
         if let Some(a) = bus.refused {

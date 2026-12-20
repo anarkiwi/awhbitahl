@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from tqdm import tqdm
 
 from awhbitahl import components, facts
+from awhbitahl import trace as traces
 from awhbitahl._native import bank_orbit  # pylint: disable=no-name-in-module
 
 
@@ -25,10 +26,10 @@ def _group(rows):
     return {k: frozenset(v) for k, v in out.items()}
 
 
-def _part(state, pc, volatile, machine, limit, count):
+def _orbit(state, pc, volatile, machine, limit, count):
     m = components.machine(state)
     try:
-        n, repeat, banks, edges, at, fetches = bank_orbit(
+        return (m.sp - 2) & 255, bank_orbit(
             bytes(m.memory),
             (m.a, m.x, m.y, m.sp, m.p),
             machine.pull,
@@ -42,6 +43,32 @@ def _part(state, pc, volatile, machine, limit, count):
         )
     except RuntimeError as exc:
         raise facts.Unproven(f"entry ${pc:04X}: {exc}") from exc
+
+
+def trace(state, pc, machine, volatile=(), limit=facts.LIMIT):
+    """Certify a repeated entry and return the banked lifter's trace fields."""
+    sp, result = _orbit(state, pc, list(volatile), machine, limit, None)
+    _, _, banks, edges, accesses, _, heights, ports, writes = result
+    page = _group((q, a) for q, _, _, a in accesses if 0x100 <= a < 0x200)
+
+    def values(rows):
+        return {key: sorted(v) for key, v in _group(rows).items()}
+
+    return traces.Facts(
+        starts=sorted(_group(banks)),
+        edges=sorted(edges),
+        heights=values(heights),
+        banks=values(banks),
+        writes=values(writes),
+        entry_port={pc: sorted(map(list, ports))},
+        entry_sp={pc: [sp]},
+        page1={q: [min(v), max(v)] for q, v in page.items()},
+    )
+
+
+def _part(state, pc, volatile, machine, limit, count):
+    _, result = _orbit(state, pc, volatile, machine, limit, count)
+    n, repeat, banks, edges, at, fetches, *_ = result
     acc = _group((q, w, a) for q, w, _, a in at)
     return facts.Facts(
         accesses=acc,

@@ -11,11 +11,12 @@ windows cannot be certified. The port page must remain RAM.
 Use the host's existing ROM image, page tables and pull mask.
 
 ```python
-from awhbitahl import bankmap, runfacts
+from awhbitahl import banked, bankmap, runfacts
 from deity_informant.smc.machines import banked_map
 
 machine = bankmap.from_pages(**banked_map())
 facts = runfacts.certify(states, pc, [], machine=machine)
+lift_facts = banked.trace(states[0], pc, machine)
 ```
 
 ## vagrant-moses
@@ -26,10 +27,12 @@ host's BASIC, character and KERNAL ROM bytes at their mapped addresses.
 ```python
 from awhbitahl import bankmap, runfacts
 from vagrant_moses import memmap as mm
+import numpy as np
 
-pages = bytes([0, 1, 1, 1, 2])
+pages = np.array([0, 1, 1, 1, 2], dtype=np.uint8)
+addresses = np.arange(0, 65536, 256)
 configs = [
-    bytes(pages[mm.region(addr, bits)] for addr in range(0, 65536, 256))
+    pages[mm.region(addresses, bits)]
     for bits in range(8)
 ]
 machine = bankmap.from_pages(configs=configs, rom=rom)

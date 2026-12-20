@@ -2,7 +2,7 @@
 
 import pytest
 
-from awhbitahl import bankmap, runfacts
+from awhbitahl import banked, bankmap, runfacts
 
 
 def test_banked_host():
@@ -39,3 +39,22 @@ def test_bad_map(change):
     config = dict(configs=[bytes(256)], rom=bytes(65536), lut=[0] * 8)
     with pytest.raises(ValueError):
         bankmap.from_pages(**(config | change))
+
+
+def test_lifter_trace():
+    ram = bytearray(65536)
+    ram[:2] = (7, 1)
+    ram[0x1000:0x1004] = bytes.fromhex("20 00 80 60")
+    rom = bytearray(65536)
+    rom[0x8000:0x8006] = bytes.fromhex("a9 42 8d 05 01 60")
+    row = bytearray(256)
+    row[128] = 1
+    machine = bankmap.from_pages(configs=[row], lut=[0] * 8, rom=rom)
+    got = banked.trace(ram, 0x1000, machine)
+    assert got.starts == [0x1000, 0x1003, 0x8000, 0x8002, 0x8005]
+    assert got.heights[0x8000] == [-2]
+    assert got.heights[0x1003] == [0]
+    assert got.page1 == {0x8002: [0x105, 0x105]}
+    assert got.writes[0x105] == [0x42]
+    assert got.banks[0x8000] == [1]
+    assert got.entry_port == {0x1000: [[7, 1]]}
