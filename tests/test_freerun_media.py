@@ -26,6 +26,8 @@ def _autostart():
   .byte $09,$80,$09,$80,$C3,$C2,$CD,$38,$30
   LDA #$41
   STA $0400
+  LDA $0400
+  STA $0401
 idle:
   JMP idle
 """)
@@ -43,6 +45,8 @@ def test_autostart_from_reset_in_observe_and_play(roms):
     for facts, end in ((observed, state), (played, ends[1])):
         assert 0x8009 in facts.starts
         assert facts.accesses[0x800B, True] == [0x0400]
+        (bank,) = facts.banks[0x8011]
+        assert facts.for_bank(bank).copy_pcs[0x8011, bank] == [[0x401, 0x400, 1, False]]
         assert facts.writes[0x0400] == [0x41] and end.ram[0x0400] == 0x41
         assert end.cart_state["mode"] == "8k" and end.cart_state["bank"] == 0
         assert end.tape_position is None
@@ -108,6 +112,8 @@ def test_tape_load_and_run(roms):
     assert 0x080D in facts.starts and facts.accesses[store, True] == [0xD020]
     assert 5 in facts.writes[0xD020] and end.vic[0x20] & 0x0F == 5
     assert [0xC000, 0x0900, 16, False] in facts.copies
+    assert facts.copy_pcs[0x0817, 7] == [[0xC000, 0x0900, 16, False]]
+    assert all(pc == 0x0817 or 0xA000 <= pc < 0xC000 or pc >= 0xE000 for pc, _ in facts.copy_pcs)
     assert all(src != 0xBD for _, src, _, _ in facts.copies)
     assert end.tape_position == position > 0
     assert end.cart_state is None

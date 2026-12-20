@@ -98,6 +98,7 @@ def test_block_copies_are_runs(tricks):
 def test_a_copy_to_ram_under_io_is_flagged(tricks):
     f, labels = tricks
     assert _to(f, 0xD000, 0xDFFF) == [[0xD000, labels["blk2"], 6, True]]
+    assert f.for_bank(4).copies == [[0xD000, labels["blk2"], 6, True]]
 
 
 def test_transformed_bytes_are_not_copies(tricks):
@@ -147,6 +148,7 @@ def test_runs_split_where_under_io_or_the_step_changes():
 
 
 class _Copy:
+    dst_mapping = 0
     pc = 0
 
     def __init__(self, cycle, dst, src, chip="ram", src_chip="ram"):
@@ -214,3 +216,15 @@ done:
 """)
     facts = freerun.run(image, 0xC000, 1, [(0xC000, labels["end"]), (pc, labels["done"] + 3)])
     assert [0x0400, source, 1, False] in facts.copies
+
+
+def test_union_keeps_distinct_sites_and_projects_copies():
+    first = [[0x400, 0x1000, 2, False]]
+    second = [[0x402, 0x1002, 2, False]]
+    left = Facts(copies=first, copy_pcs={(0x8000, 7): first})
+    right = Facts(copies=second, copy_pcs={(0x8000, 7): second, (0x8000, 4): second})
+    merged = left.union(right)
+    assert merged.copy_pcs[0x8000, 7] == [[0x400, 0x1000, 4, False]]
+    assert merged.for_bank(4).copies == second
+    assert not merged.for_bank(6).copies
+    assert merged == Facts.loads(merged.dumps())

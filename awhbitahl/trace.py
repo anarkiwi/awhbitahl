@@ -73,8 +73,11 @@ class Facts:
     bank_entry_beams: dict = field(default_factory=dict)
     bank_io_beams: dict = field(default_factory=dict)
 
+    copy_pcs: dict = field(default_factory=dict)
+
     def for_bank(self, mapping):
         """Code facts for one packed mapping, including its outgoing transfers."""
+        sites = {k: v for k, v in self.copy_pcs.items() if k[1] == mapping}
         starts = sorted(pc for pc, banks in self.banks.items() if mapping in banks)
         edges = [e for e in self.bank_edges if e[1] == mapping]
         fetches = {k: v for k, v in self.bank_fetches.items() if k[1] == mapping}
@@ -82,6 +85,8 @@ class Facts:
         io = {k: v for k, v in self.bank_io_beams.items() if k[-1] == mapping}
         entry = {k: v for k, v in self.bank_entry_beams.items() if k[-1] == mapping}
         return Facts(
+            copy_pcs=sites,
+            copies=_copies.aggregate(sites),
             starts=starts,
             io_beams={k[:-1]: v for k, v in io.items()},
             entry_beams={p: v for (p, _), v in entry.items()},
@@ -136,6 +141,10 @@ class Facts:
         out.drives = dict(self.drives)
         for u, f in other.drives.items():
             out.drives[u] = out.drives[u].union(f) if u in out.drives else f
+        out.copy_pcs = {
+            k: _copies.union(self.copy_pcs.get(k, []), other.copy_pcs.get(k, []))
+            for k in self.copy_pcs | other.copy_pcs
+        }
         out.copies = _copies.union(self.copies, other.copies)
         out.copies_dropped = self.copies_dropped + other.copies_dropped
         return out
@@ -179,6 +188,8 @@ class Facts:
             ]
         if self.drives:
             d["drives"] = {int(u): f.to_dict() for u, f in self.drives.items()}
+        if self.copy_pcs:
+            d["copy_pcs"] = [[pc, bank, rows] for (pc, bank), rows in sorted(self.copy_pcs.items())]
         if self.copies:
             d["copies"] = [[int(a), int(s), int(n), bool(u)] for a, s, n, u in self.copies]
         if self.copies_dropped:
@@ -226,6 +237,7 @@ class Facts:
             },
             drives={int(u): cls.from_dict(f) for u, f in d.get("drives", {}).items()},
             copies=[[int(a), int(s), int(n), bool(u)] for a, s, n, u in d.get("copies", [])],
+            copy_pcs={(pc, bank): rows for pc, bank, rows in d.get("copy_pcs", [])},
             copies_dropped=int(d.get("copies_dropped", 0)),
         )
 

@@ -205,6 +205,7 @@ class _Entries:
         self.base[0], self.base[1] = m.port_dir, m.port_data
         self.watches = [rec.watch(lo, hi, _LOG) for lo, hi in _PLACES]
         self.logs = []
+        self.cursor = 0, 0, self.base[:2]
 
     def take(self):
         """Keep the watched writes so far."""
@@ -213,20 +214,28 @@ class _Entries:
             if log.size:
                 self.logs.append(log.copy())
 
-    def _held(self, cycles, hosted):
+    def copy_ports(self, cycles, hosted):
+        """Replay port writes since the previous batch of copy instructions."""
+        pos, host, base = self.cursor
+        self.cursor = len(self.logs), len(hosted), (self.m.port_dir, self.m.port_data)
+        held = self._held(cycles, hosted[host:], (self.logs[pos:], base))
+        return (held[1] | ~held[0]) & 7
+
+    def _held(self, cycles, hosted, window=None):
         """``{address: values}``: what each watched address held at each of ``cycles``, given
         the host's own writes ``hosted``."""
-        log = np.concatenate(self.logs) if self.logs else np.zeros(0, smc.WRITE_FIELDS)
+        logs, base = (self.logs, self.base) if window is None else window
+        log = np.concatenate(logs) if logs else np.zeros(0, smc.WRITE_FIELDS)
         host = np.array(hosted, np.int64).reshape(-1, 3)
         at = np.concatenate([log["cycle"].astype(np.int64), host[:, 0]])
         addr = np.concatenate([log["addr"].astype(np.int64), host[:, 1]])
         value = np.concatenate([log["value"].astype(np.int64), host[:, 2]])
         out = {}
-        for lo, hi in _PLACES:
+        for lo, hi in (_PLACES if window is None else _PLACES[:1]):
             for a in range(lo, hi + 1):
                 sel = np.flatnonzero(addr == a)
                 sel = sel[np.argsort(at[sel], kind="stable")]
-                out[a] = np.full(len(cycles), self.base[a], np.int64)
+                out[a] = np.full(len(cycles), base[a], np.int64)
                 k = np.searchsorted(at[sel], cycles, "left") - 1
                 out[a][k >= 0] = value[sel[k[k >= 0]]]
         return out
@@ -306,7 +315,10 @@ def _trace(m, end, proto, desc=None, roms=None):
         entries = _Entries(m, rec, roms)
         t0 = m.cycle
         one.copies = _Copies(
-            m, lambda cycles: phase_open(one.phased, t0, cycles), loaders=_loaders(roms)
+            m,
+            lambda cycles: phase_open(one.phased, t0, cycles),
+            loaders=_loaders(roms),
+            ports=lambda cycles: entries.copy_ports(cycles, one.hosted),
         )
         one.tick, one.step = _ticks(entries.take, one.copies.take), frame_cycles(m.ntsc)
         one.watch = _Watched(m, one.phased, NOWHERE if proto.idle is None else proto.idle)
@@ -316,7 +328,8 @@ def _trace(m, end, proto, desc=None, roms=None):
     if one.watch is not None:
         one.watch.close()
         entries.take()
-        one.copies = one.copies.close(lambda cycles: entries.in_kernal(cycles, one.hosted))
+        closed = one.copies.close(lambda cycles: entries.in_kernal(cycles, one.hosted))
+        one.copies = (*closed, one.copies.by_site())
     rec.finish()
     facts = tr.facts()
     if one.watch is not None and one.watch.mappings is not None:
@@ -354,6 +367,7 @@ def _observe(m, roms, cycles, proto, progress, end=None):
         cart_reads={key: sorted(addrs) for key, addrs in one.watch.reads.items()},
         drives=one.drives,
         copies=one.copies[0],
+        copy_pcs=one.copies[2],
         copies_dropped=one.copies[1],
     )
     out.io_beams, out.bank_io_beams = one.watch.beams(one)

@@ -53,6 +53,7 @@ native core over a copy of an image.
 | `entries` | from `freerun`, `{pc: kind}` the interrupt handlers entered (`irq`, `nmi`) |
 | `drives` | from `freerun` with drives, `{unit: Facts}` of each drive's CPU ([Drive facts](#drive-facts)) |
 | `copies` | from `freerun`, `[[dst, src, length, under_io], ...]` the copied runs ([Copies](#copies)) |
+| `copy_pcs` | copy runs keyed by the storing instruction’s `(pc, mapping)` |
 | `copies_dropped` | from `freerun`, the copies vagrant-moses' log dropped (`0` when none) |
 
 `collect` fills every field but `banks`, `entry_port`, `fetches`, `accesses` and `entries`.
@@ -298,6 +299,13 @@ f.copies            # [[0x0400, 0x0866, 9, False], [0xD000, 0x086F, 6, True], ..
 `observe` and each stage of `stages`), while the trace's phase is open (as for `io_beams`). Each
 entry `[dst, src, length, under_io]` is a run of bytes stored at `dst..dst+length-1`, each the
 value, unchanged, most recently loaded from the matching byte of `src..src+length-1`.
+The same runs grouped by store instruction are available as `Facts.copy_pcs[pc, mapping]`.
+Each group merges adjacent bytes independently. A byte copied by multiple instructions
+appears in every applicable group. The mapping is the cartridge mapping at the store or
+the effective CPU port bits on a machine without a cartridge. `for_bank(mapping)` selects
+the matching groups and rebuilds `copies` from them. Earlier traces without store sites
+retain their aggregate copies and have an empty `copy_pcs`.
+
 The KERNAL tape and serial LOAD stores from the device buffers at `$BD` and `$A4` are
 excluded while the KERNAL is mapped. Program copies from those addresses remain visible. They come
 from vagrant-moses' copy provenance recorder (vagrant-moses `docs/native.md`, *Copy

@@ -4,9 +4,11 @@ byte loaded unchanged from memory, from vagrant-moses' copy recorder, kept as th
 
 from __future__ import annotations
 
+from collections import defaultdict
+
 import numpy as np
 
-__all__ = ["LIMIT", "MEMORY", "Recorder", "pairs", "runs", "union"]
+__all__ = ["LIMIT", "MEMORY", "Recorder", "aggregate", "pairs", "runs", "union"]
 
 #: The copies vagrant-moses keeps between two takes.
 LIMIT = 1 << 16
@@ -50,30 +52,42 @@ def union(a, b):
     return runs(np.concatenate([pairs(a), pairs(b)]))
 
 
+def aggregate(sites):
+    """Runs across all store sites."""
+    return runs(pairs([row for rows in sites.values() for row in rows]))
+
+
 class Recorder:
     """The copies the C64 CPU of the native machine ``m`` makes from now, at cycles ``live``
     (a mask of a cycle array) accepts; :meth:`take` keeps the log so far, often enough that
     fewer than ``limit`` copies wait."""
 
-    def __init__(self, m, live=None, limit=LIMIT, *, loaders=()):
+    def __init__(self, m, live=None, limit=LIMIT, *, loaders=(), ports=None):
         self.loaders, self.pending = loaders, []
         m.copies_arm(limit)
-        self.m, self.live, self.keys = m, live, np.zeros(0, np.int64)
+        self.m, self.live, self.ports = m, live, ports
+        self.sites = defaultdict(set)
 
     def take(self):
         """Keep the distinct pairs of the copies logged since the last take."""
-        rows = [
-            (c.cycle, c.dst, c.src, c.under_io, (c.pc, c.src) in self.loaders)
-            for c in self.m.copies(take=True)
-            if c.chip == "ram" and c.src_chip in MEMORY
-        ]
-        cycle, dst, src, under, loader = np.array(rows, np.int64).reshape(-1, 5).T
-        keep = np.ones(len(cycle), bool) if self.live is None else self.live(cycle)
-        keys = _keys(dst, src, under)
-        candidate = keep & (loader != 0)
-        if candidate.any():
-            self.pending.append((cycle[candidate], keys[candidate]))
-        self.keys = np.union1d(self.keys, keys[keep & ~candidate])
+        rows = [c for c in self.m.copies(take=True) if c.chip == "ram" and c.src_chip in MEMORY]
+        if not rows:
+            return
+        cycles = np.fromiter((c.cycle for c in rows), np.int64)
+        keep = np.ones(len(rows), bool) if self.live is None else self.live(cycles)
+        ports = np.zeros(len(rows), np.int64) if self.ports is None else self.ports(cycles)
+        for i in np.flatnonzero(keep):
+            c = rows[i]
+            site = c.pc, c.dst_mapping or int(ports[i])
+            key = c.dst << 17 | c.src << 1 | int(c.under_io)
+            if (c.pc, c.src) in self.loaders:
+                self.pending.append((c.cycle, site, key))
+            else:
+                self.sites[site].add(key)
+
+    def by_site(self):
+        """Copy runs by (store PC, mapping) after closing the recorder."""
+        return {site: runs(list(keys)) for site, keys in self.sites.items()}
 
     def close(self, in_rom=None):
         """``(runs, dropped)``: the runs of every pair kept and the copies the log dropped;
@@ -83,6 +97,9 @@ class Recorder:
         dropped = int(self.m.copies_dropped())
         self.m.copies_disarm()
         if self.pending:
-            cycles, keys = map(np.concatenate, zip(*self.pending))
-            self.keys = np.union1d(self.keys, keys if in_rom is None else keys[~in_rom(cycles)])
-        return runs(self.keys), dropped
+            cycles = np.fromiter((c for c, _, _ in self.pending), np.int64)
+            keep = np.ones(len(cycles), bool) if in_rom is None else ~in_rom(cycles)
+            for i in np.flatnonzero(keep):
+                _, site, key = self.pending[i]
+                self.sites[site].add(key)
+        return runs(list(set().union(*self.sites.values()))), dropped
