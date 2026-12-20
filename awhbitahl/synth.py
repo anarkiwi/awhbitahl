@@ -538,6 +538,7 @@ class _Context(NamedTuple):
     bases: dict
     dispatch: tuple = ()
     runs: object = None
+    handlers: dict = None
 
 
 def _apply(mem, regs, changes):
@@ -682,6 +683,7 @@ class _Search:
         cells = {
             r.at for r in self.need.roots if "value" in r.uses and r.kind in ("cell", "operand")
         } | _named_reads(image, self.need.path)
+        stores = self.ctx.handlers if self.ctx.handlers is not None else {}
         cells = {a for a in cells if not dom.song[a]}
         out = []
         for d, (loads, by) in zip(self.ctx.dispatch, selected(self.ctx.dispatch, mem)):
@@ -691,7 +693,7 @@ class _Search:
                 values = sorted(
                     i
                     for t, ix in by.items()
-                    if cells & _handler_stores(image, dom.written, t)
+                    if cells & _stores_of(stores, image, dom.written, t)
                     for i in ix
                 )
             if values:
@@ -1168,6 +1170,13 @@ def _handler_stores(image, written, pc):
             out.add(image[at[1]] | (image[at[2]] << 8 if len(at) > 2 else 0))
         q = (q + len(at)) & 0xFFFF
     return out
+
+
+def _stores_of(kept, image, written, pc):
+    """:func:`_handler_stores` of ``pc``, kept in ``kept`` (per image and ``written``)."""
+    if pc not in kept:
+        kept[pc] = frozenset(_handler_stores(image, written, pc))
+    return kept[pc]
 
 
 def _data_reads(image, log, site):
@@ -1687,6 +1696,7 @@ def synth(
                 bases,
                 tuple(dispatch),
                 memo.runs,
+                memo.handlers,
             ),
             facts,
             mems,

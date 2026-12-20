@@ -175,10 +175,11 @@ class Runs:
 
 
 class Memo:
-    """Steps, needs, taints and runs of one synth, kept from each pass for the next."""
+    """Steps, needs, taints, runs and handlers' stores (:func:`awhbitahl.synth._stores_of`)
+    of one synth, kept from each pass for the next."""
 
     def __init__(self):
-        self.runs = Runs()
+        self.runs, self.handlers = Runs(), {}
         self.steps, self.next, self.needs, self.taints = {}, {}, {}, {}
         self.dom, self.diff, self.at, self.chained, self.copies = None, None, {}, {}, {}
         self.variable, self.varied = None, None
@@ -189,7 +190,7 @@ class Memo:
         diff = None if self.dom is None else changed(self.dom, dom)
         mask = variable(dom)
         if diff is None:
-            self.steps, self.taints = {}, {}
+            self.steps, self.taints, self.handlers = {}, {}, {}
         else:
             self.steps, self.varied = self.next, mask != self.variable
         self.variable = mask

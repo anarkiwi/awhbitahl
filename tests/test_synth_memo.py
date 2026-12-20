@@ -239,3 +239,15 @@ def test_a_search_runs_a_situation_s_changes_once():
     search.ran(bytearray(mem), regs, change)
     assert (runs.hits, runs.misses) == (1, 1)
     assert search.ran(mem, regs, ()) is not first and runs.misses == 2
+
+
+def test_a_handler_s_stores_are_kept_per_pc_and_dropped_with_the_domain():
+    img, lab = W.assemble(TWO, 0x1000)
+    written = np.zeros(0x10000, bool)
+    kept = {}
+    got = synth._stores_of(kept, bytes(img), written, lab["br2"] + 2)
+    assert got == {0xC001} and synth._stores_of(kept, bytes(img), written, lab["br2"] + 2) is got
+    memo, _, _ = passes(TWO, ())
+    memo.handlers[1] = got
+    memo.begin(memo.dom._replace(written=~memo.dom.written))
+    assert memo.handlers == {}

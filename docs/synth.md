@@ -320,6 +320,8 @@ kept state. Any other domain field differing drops every step.
 Runs are kept too (`synthmemo.Runs`): a search's run of changes on a situation by the
 situation (its source's signature and class), its registers, the changes, the entry and the
 cycle budget, the least recently used dropped past `RUN_BYTES` of results.
+The stores of each handler the selector tier looks into (`_handler_stores`) are kept per
+handler, dropped with the image or `written`.
 
 ## The facts
 
