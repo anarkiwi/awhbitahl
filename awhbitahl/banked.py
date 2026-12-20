@@ -124,7 +124,7 @@ def _pairs(bases):
 def part(state, pc, volatile, machine, limit, count):
     """One banked start state's certificate including its exact mapped provenance."""
     _, result = _orbit(state, pc, volatile, machine, limit, count)
-    n, repeat, parts, banks, edges, _, fetches, *_, (_, rows) = result
+    n, repeat, parts, banks, edges, _, fetches, *_, (_, rows, jumps) = result
     values, bases = _operands(rows)
     at = {(q, w, b, a) for q, w, b, _, a, _ in values}
     proof = {"entry": pc, "method": "banked", "calls": n, "repeat": repeat}
@@ -145,6 +145,7 @@ def part(state, pc, volatile, machine, limit, count):
         "bank_fetch": sorted(fetches),
         "bank_value": sorted(values),
         "bank_base": sorted(bases),
+        "bank_jump": sorted(jumps),
     }
     return facts.Facts(
         fetches={a: tuple(sorted(v)) for a, v in fetched.items()},
@@ -160,6 +161,7 @@ def part(state, pc, volatile, machine, limit, count):
         bank_fetches=_group(fetches),
         bank_values=_group(values),
         bank_bases=_pairs(bases),
+        bank_jumps=_group(jumps),
     )
 
 
@@ -198,7 +200,7 @@ def measure(state, pc, machine, limit, max_cycles=facts.MAX_CYCLES, trace_calls=
     _, result = _orbit(
         state, pc, (), machine, limit, None, max_cycles=max_cycles, trace_calls=trace_calls
     )
-    n, repeat, _, banks, _, accesses, fetches, _, _, _, cycles, (logs, _) = result
+    n, repeat, _, banks, _, accesses, fetches, _, _, _, cycles, (logs, _, _) = result
     return Measurement(
         n, repeat, cycles, _group(accesses), _group(fetches), frozenset(q for q, _ in banks), logs
     )
@@ -244,6 +246,7 @@ def join(song, syn):
         edges=song.edges | syn.edges,
         banks=facts.merge(song.banks, syn.banks),
         bank_fetches=fetched,
+        bank_jumps=facts.merge(song.bank_jumps or {}, syn.bank_jumps or {}),
         bank_values=retained(song.bank_values, syn.bank_values),
         bank_bases=retained(song.bank_bases, syn.bank_bases),
         bank_accesses=_group(accesses),

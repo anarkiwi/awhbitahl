@@ -123,6 +123,56 @@ def test_joint_chain():
     assert run.state[0xFB:0xFE] == bytes(3)
 
 
-def test_fixed_carry_reason():
-    got = solve(state("18 b001 ea 60"))
-    assert "no value roots" in got.sides[0].why
+@pytest.mark.parametrize("setup", ["", "a905 8501"])
+def test_fixed_carry_reason(setup):
+    got = solve(state(setup + " 18 b001 ea 60"))
+    (side,) = got.sides
+    assert side.outcome == "unreachable"
+    assert "C is 0" in side.why
+    assert "flag ranges" in synth.explain(got, *side[:2]).decides
+
+
+@pytest.mark.parametrize(
+    "code", ["a200 a5fb 35fb 25fc d001 ea 60", "a000 a5fb 31f9 25fc d001 ea 60"]
+)
+def test_alias_with_second_input(code):
+    data = bytearray(state(code))
+    data[0xF9] = 0xFB
+    image = bytes(data)
+    got = solve(image)
+    (run,) = got.runs
+    assert run.side == (0x808, 0x80B)
+    assert [a for a, _, _ in run.changed] == [0xFB, 0xFC]
+    assert run.state[0xFB] & run.state[0xFC]
+
+
+def test_guarded_edit():
+    image = state("a5fb c5fc d005 a5fb d001 ea 60")
+    got = solve(image)
+    by = {r.side: r for r in got.runs}
+    witness = by[0x808, 0x80B]
+    assert witness.state[0xFB] == witness.state[0xFC] != 0
+    assert (0x804, 0x806) in witness.facts.edges
+    assert {p for p, _, _ in synth.explain(got, *witness.side).conditions} == {0x804, 0x808}
+
+
+@pytest.mark.parametrize(
+    "code,reason",
+    [
+        ("200c08 18 b001 ea 60 60", "unmodelled control"),
+        ("8d0001 18 b001 ea 60", "stack or code store"),
+        ("91fb 18 b001 ea 60", "indirect write"),
+    ],
+)
+def test_unsupported_proof_is_open(code, reason):
+    got = solve(state("a905 8501 " + code))
+    (side,) = got.sides
+    assert side.outcome == "open" and "no value roots" in side.why
+    assert reason in side.why
+
+
+def test_alias_conflict_never_supplies_two_values():
+    got = solve(state("a200 a5fb 55fb d001 ea 60"))
+    assert not got.runs
+    assert got.sides[0].outcome == "open"
+    assert "unresolved range proof" in got.sides[0].why

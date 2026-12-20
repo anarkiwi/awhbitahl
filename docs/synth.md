@@ -471,3 +471,20 @@ occurs naturally in the song.
 `bank_access` (PC, store, mapping, address). The join retains mapped device
 writes. A synthetic RAM store requires a certified store in the same mapping
 at that address. This check precedes projecting away the mapping.
+
+### Shared inputs and predecessor conditions
+
+The mapped solver binds direct and uniquely located indexed reads of one
+RAM byte to a shared axis. It unions the demanded bits before restricting
+any axis and emits one edit per address. Earlier branch conditions on
+the incoming chain join the constraint set when they share a value input
+with the side or another connected condition. A one-input condition
+restricts its axis with a cube cover. Multi-input conditions contribute
+opcode tables and output restrictions. Traversal stops at calls and joins.
+
+Only a separate flag-range analysis of a closed, immutable entry graph
+can mark a mapped side unreachable. It treats data as unknown, excludes
+indirect control, stores of unknown address, stack edits, writable code
+and bank windows, and records
+the forced flag at the branch. Unresolved addresses, domain conflicts
+and proposals refused by mapped execution remain open.

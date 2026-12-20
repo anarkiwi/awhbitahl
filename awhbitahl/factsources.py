@@ -24,6 +24,7 @@ _NAMES = {
     "cell": ("addr", "value"),
     "fetch": ("addr", "value"),
     "scratch": ("addr",),
+    "bank_jump": ("pc", "bank", "addr", "to"),
     "bank_pc": ("pc", "bank"),
     "bank_access": ("pc", "store", "bank", "addr"),
     "bank_fetch": ("addr", "bank", "value"),

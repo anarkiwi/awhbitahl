@@ -289,3 +289,10 @@ do not imply a flat memory cell domain, especially for RAM under ROM.
 `factsources` reports the originating state or synthetic run of each
 `bank_value` and `bank_base`. The join omits both facts of a synthetic
 store lacking a certified destination or a mapped output.
+
+`bank_jumps[(pc, bank, pointer)]` contains the destinations reached by
+an indirect JMP under that mapping using that pointer. The pointer is
+the instruction's fetched operand word, including modifications made at
+runtime. The banked proof takes the destination at the next instruction
+boundary. Pairing both bytes at execution keeps vector updates and ROM
+windows distinct. The processor reads the high byte within the same page.
