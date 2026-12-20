@@ -17,6 +17,7 @@ class Map:
     roms: dict = field(default_factory=dict)
     io: dict = field(default_factory=dict)
     pull: int = 0x1F
+    cut: int | None = None
 
 
 def _group(rows):
@@ -40,6 +41,7 @@ def _orbit(state, pc, volatile, machine, limit, count):
             facts.MAX_CYCLES,
             limit if count is None else count,
             count is None,
+            machine.cut,
         )
     except RuntimeError as exc:
         raise facts.Unproven(f"entry ${pc:04X}: {exc}") from exc
@@ -48,7 +50,7 @@ def _orbit(state, pc, volatile, machine, limit, count):
 def trace(state, pc, machine, volatile=(), limit=facts.LIMIT):
     """Certify a repeated entry and return the banked lifter's trace fields."""
     sp, result = _orbit(state, pc, list(volatile), machine, limit, None)
-    _, _, banks, edges, accesses, _, heights, ports, writes = result
+    _, _, _, banks, edges, accesses, _, heights, ports, writes = result
     page = _group((q, a) for q, _, _, a in accesses if 0x100 <= a < 0x200)
 
     def values(rows):
@@ -68,7 +70,10 @@ def trace(state, pc, machine, volatile=(), limit=facts.LIMIT):
 
 def _part(state, pc, volatile, machine, limit, count):
     _, result = _orbit(state, pc, volatile, machine, limit, count)
-    n, repeat, banks, edges, at, fetches, *_ = result
+    n, repeat, parts, banks, edges, at, fetches, *_ = result
+    proof = {"entry": pc, "method": "banked", "calls": n, "repeat": repeat}
+    if parts is not None:
+        proof.update(method="banked-composed", cut=machine.cut, repeats=list(parts))
     acc = _group((q, w, a) for q, w, _, a in at)
     return facts.Facts(
         accesses=acc,
@@ -76,7 +81,7 @@ def _part(state, pc, volatile, machine, limit, count):
         edges=frozenset(edges),
         executed=frozenset(q for q, _ in banks),
         proven={pc: "certificate"},
-        certificates=({"entry": pc, "method": "banked", "calls": n, "repeat": repeat},),
+        certificates=(proof,),
         banks=_group(banks),
         bank_accesses=_group(at),
         bank_fetches=_group(fetches),

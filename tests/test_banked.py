@@ -58,3 +58,45 @@ def test_ddr_fetch():
 def test_invalid(machine):
     with pytest.raises(ValueError):
         runfacts.certify([_state("60")], 0x800, (), machine=machine)
+
+
+def test_independent_banked_segments():
+    # Each part indexes a table and returns the registers to a fixed boundary state.
+    left = "a9 00 85 01 e6 10 a6 10 e0 03 90 04 a2 00 86 10 bd 00 a0 a2 00 a9 07 85 01 c9 07"
+    right = "e6 11 a6 11 e0 05 90 04 a2 00 86 11 bd 00 a0 a2 00 a9 07 c9 07 60"
+    ram = _state(left + " " + right)
+    cut = 0x800 + len(bytes.fromhex(left))
+    roms = {(7, 0xA000): b"table"}
+    machine = banked.Map(roms, cut=cut)
+    with pytest.raises(runfacts.Unproven):
+        runfacts.certify([ram], 0x800, (), machine=banked.Map(roms), limit=6)
+    joint = runfacts.certify([ram], 0x800, (), machine=banked.Map(roms))
+    parts = runfacts.certify([ram], 0x800, (), machine=machine, limit=6)
+    assert parts.certificates[0]["repeats"] == [3, 1]
+    assert parts.bank_accesses == joint.bank_accesses
+    assert parts.bank_fetches == joint.bank_fetches
+    assert parts.edges == joint.edges
+    assert banked.trace(ram, 0x800, machine, limit=6) == banked.trace(ram, 0x800, banked.Map(roms))
+    # A read across the cut couples the two counters.
+    ram[cut : cut + 2] = bytes.fromhex("a5 10")
+    ram[cut + 2 : cut + 2 + len(bytes.fromhex(right))] = bytes.fromhex(right)
+    with pytest.raises(runfacts.Unproven):
+        runfacts.certify([ram], 0x800, (), machine=machine, limit=6)
+    assert runfacts.certify([ram], 0x800, (), machine=machine).certificates[0]["repeat"] == 1
+
+
+@pytest.mark.parametrize(
+    "code, cut",
+    [
+        ("60", 0x900),
+        ("a2 02 ca d0 fd 60", 0x802),
+        ("a5 20 49 01 85 20 a9 00 60", 0x806),
+        ("a5 20 49 01 85 20 60", 0x800),
+    ],
+)
+def test_split_requires_stable_boundary(code, cut):
+    state = _state(code)
+    machine = banked.Map(cut=cut)
+    facts = runfacts.certify([state], 0x800, (), machine=machine)
+    assert facts.certificates[0]["method"] == "banked"
+    assert banked.trace(state, 0x800, machine) == banked.trace(state, 0x800, banked.Map())

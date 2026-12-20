@@ -20,6 +20,7 @@ struct Memory<'a> {
     map: Vec<Source>,
     volatile: Vec<bool>,
     pull: u8,
+    split: Option<crate::split::Split>,
     refused: Option<u16>,
     last: Option<u16>,
     entry_sp: u8,
@@ -43,6 +44,11 @@ impl Memory<'_> {
 
 impl Bus for Memory<'_> {
     fn sync(&mut self, cpu: &Cpu) {
+        if let Some(split) = &mut self.split {
+            if !split.sync(cpu, &self.delta) {
+                self.split = None;
+            }
+        }
         self.heights
             .insert((cpu.pc, i16::from(cpu.sp) - i16::from(self.entry_sp)));
         self.banks.insert((cpu.pc, self.bank()));
@@ -57,6 +63,9 @@ impl Bus for Memory<'_> {
             Source::Ram if self.volatile[a as usize] => self.refused = Some(a),
             Source::Ram => {}
         }
+        if let Some(split) = &mut self.split {
+            split.touch(a);
+        }
         if a == 1 {
             (self.ram[1] & self.ram[0]) | (!self.ram[0] & self.pull)
         } else {
@@ -66,6 +75,9 @@ impl Bus for Memory<'_> {
     fn write(&mut self, a: u16, v: u8) {
         if matches!(self.source(a), Source::Output) {
             return;
+        }
+        if let Some(split) = &mut self.split {
+            split.touch(a);
         }
         if self.last.is_some() {
             self.writes.insert((a, v));
@@ -97,6 +109,7 @@ impl Bus for Memory<'_> {
 type ResultSets = (
     usize,
     Option<usize>,
+    Option<[usize; 2]>,
     HashSet<(u16, u8)>,
     HashSet<(u16, u16)>,
     HashSet<(u16, bool, u8, u16)>,
@@ -118,6 +131,7 @@ pub fn bank_orbit(
     cycles: u64,
     limit: usize,
     close: bool,
+    cut: Option<u16>,
 ) -> PyResult<ResultSets> {
     if pull & 7 != 7 {
         return Err(PyValueError::new_err("low port inputs must pull high"));
@@ -155,6 +169,7 @@ pub fn bank_orbit(
         map,
         volatile: mask,
         pull,
+        split: cut.filter(|_| close).map(crate::split::Split::new),
         refused: None,
         last: None,
         entry_sp: regs.3.wrapping_sub(2),
@@ -181,10 +196,21 @@ pub fn bank_orbit(
         } else {
             None
         };
-        if repeat.is_some() || (!close && n == limit) {
+        let parts = match &mut bus.split {
+            Some(split) if n > 0 => match split.finish(&cpu, &bus.delta, n, cycles) {
+                Ok(result) => result,
+                Err(()) => {
+                    bus.split = None;
+                    None
+                }
+            },
+            _ => None,
+        };
+        if parts.is_some() || repeat.is_some() || (!close && n == limit) {
             return Ok((
                 n,
                 repeat,
+                parts,
                 bus.banks,
                 bus.edges,
                 bus.accesses,

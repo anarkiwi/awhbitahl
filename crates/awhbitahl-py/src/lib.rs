@@ -7,6 +7,7 @@
 
 mod banked;
 mod pages;
+mod split;
 
 use std::cell::RefCell;
 use std::collections::HashMap;

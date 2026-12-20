@@ -41,3 +41,22 @@ facts = runfacts.certify(states, pc, [], machine=machine)
 
 Use `facts.bank_fetches[address, bank]` to resolve code bytes in each view
 and `facts.bank_accesses[pc, store, bank]` for data addresses.
+
+## Composing two independent segments
+
+Set `Map(..., cut=pc)` to try a split at an instruction reached once
+per call. For example, with a page-table map, use
+`dataclasses.replace(machine, cut=second_voice)`. The first call runs
+as a prefix. After that, each part must hand off constant registers
+and every RAM byte touched by both parts must be constant at each
+boundary. The two port registers are always shared. A shared byte may
+have different values at the cut and at return.
+
+Under these conditions the varying bytes at call boundaries belong
+to just one part each. Each part repeats from its own previous state
+independently. Every future transition is then one already executed,
+including its instruction fetches, bank selections and memory effects.
+The sum of the two longest segment times must fit the call budget.
+The certificate records both earlier call indices in `repeats`.
+If the split cannot be proved, the joint orbit continues up to the
+same call limit. Finite prefixes always execute the requested calls.
