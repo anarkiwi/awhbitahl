@@ -60,6 +60,8 @@ class Facts:
     bank_accesses: dict = None
     bank_fetches: dict = None
     outputs: frozenset = frozenset()
+    bank_values: dict = None
+    bank_bases: dict = None
 
     def __or__(self, other):
         return union(self, other)
@@ -205,7 +207,7 @@ def exactness(by, prefix_calls, **checked):
 
 
 #: The kinds of element a :class:`Facts` holds (docs/factsources.md).
-MAPPED = ("bank_pc", "bank_access", "bank_fetch")
+MAPPED = ("bank_pc", "bank_access", "bank_fetch", "bank_value", "bank_base")
 KINDS = ("executed", "edge", "access", "slot", "base", "cell", "fetch", "scratch") + MAPPED
 
 
@@ -228,6 +230,8 @@ def elements(facts):
         "bank_pc": {(pc, b) for pc, banks in (facts.banks or {}).items() for b in banks},
         "bank_access": _keyed(facts.bank_accesses, False),
         "bank_fetch": _keyed(facts.bank_fetches, False),
+        "bank_value": _keyed(facts.bank_values, False),
+        "bank_base": _keyed(facts.bank_bases, True),
     }
 
 
@@ -315,7 +319,7 @@ def joined(parts, images=None, apart=False):
                 if parts and all(getattr(p, name) is not None for p in parts)
                 else None
             )
-            for name in ("banks", "bank_accesses", "bank_fetches")
+            for name in ("banks", "bank_accesses", "bank_fetches", "bank_values", "bank_bases")
         },
     )
 

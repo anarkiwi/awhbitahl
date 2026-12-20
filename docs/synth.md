@@ -445,11 +445,17 @@ Each state supplies its certified image and optionally the bytes written by
 init. Each certificate identifies the starting registers, RAM and map.
 The mapped search starts from the initialized entry of each song and from
 accepted synthetic entries. It uses the branch condition's satisfying bit
-masks for direct and indexed RAM reads. Each proposal changes one byte.
+masks for direct and indexed RAM reads. A proposal can change multiple RAM inputs.
 For a condition with several value roots, `frontier.need(..., rows=True)`
 evaluates the first root with the remaining cell inputs fixed to the
 entry image. This avoids allocating the product of the roots' domains.
-A second input that cannot be bound to a cell leaves the proposal open.
+For joint proposals the solver propagates supported values in both
+directions over each opcode output table, intersecting the domains of
+shared inputs. It binds one input at a time with preference for the
+original value and propagates again after binding. The cost of a table
+depends on one instruction's inputs. Unresolved roots, unsupported
+tables and conflicting bindings leave a reason on the open side.
+The search is incomplete. Only mapped execution can close a side.
 
 The search keeps the port, stack, ROM,
 executed bytes, init and play stores, and bytes differing between songs fixed.

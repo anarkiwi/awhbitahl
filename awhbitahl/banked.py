@@ -102,10 +102,31 @@ def window(windows, bank, addr):
     )
 
 
+def _operands(rows):
+    """The bus byte and indexed pair at each mapped operand and effective address."""
+    values, bases = set(), set()
+    for pc, store, bank, slot, addr, v, op, base in rows:
+        key = (pc, store, bank, slot, addr)
+        values.add((*key, v))
+        if facts.INDEXES[op] and (facts.N_ACC[op] < 3 or slot >= 2):
+            index = addr if facts.POINTS_X[op] else (addr - base) & int(facts.WRAP[op])
+            bases.add((*key, base, index))
+    return values, bases
+
+
+def _pairs(bases):
+    out = defaultdict(set)
+    for *key, base, index in bases:
+        out[tuple(key)].add((base, index))
+    return {k: frozenset(v) for k, v in out.items()}
+
+
 def part(state, pc, volatile, machine, limit, count):
     """One banked start state's certificate including its exact mapped provenance."""
     _, result = _orbit(state, pc, volatile, machine, limit, count)
-    n, repeat, parts, banks, edges, at, fetches, *_ = result
+    n, repeat, parts, banks, edges, _, fetches, *_, (_, rows) = result
+    values, bases = _operands(rows)
+    at = {(q, w, b, a) for q, w, b, _, a, _ in values}
     proof = {"entry": pc, "method": "banked", "calls": n, "repeat": repeat}
     if parts is not None:
         proof.update(method="banked-composed", cut=machine.cut, repeats=list(parts))
@@ -122,6 +143,8 @@ def part(state, pc, volatile, machine, limit, count):
         "bank_pc": sorted(banks),
         "bank_access": sorted(at),
         "bank_fetch": sorted(fetches),
+        "bank_value": sorted(values),
+        "bank_base": sorted(bases),
     }
     return facts.Facts(
         fetches={a: tuple(sorted(v)) for a, v in fetched.items()},
@@ -135,6 +158,8 @@ def part(state, pc, volatile, machine, limit, count):
         banks=_group(banks),
         bank_accesses=_group(at),
         bank_fetches=_group(fetches),
+        bank_values=_group(values),
+        bank_bases=_pairs(bases),
     )
 
 
@@ -173,7 +198,7 @@ def measure(state, pc, machine, limit, max_cycles=facts.MAX_CYCLES, trace_calls=
     _, result = _orbit(
         state, pc, (), machine, limit, None, max_cycles=max_cycles, trace_calls=trace_calls
     )
-    n, repeat, _, banks, _, accesses, fetches, _, _, _, cycles, logs = result
+    n, repeat, _, banks, _, accesses, fetches, _, _, _, cycles, (logs, _) = result
     return Measurement(
         n, repeat, cycles, _group(accesses), _group(fetches), frozenset(q for q, _ in banks), logs
     )
@@ -202,6 +227,16 @@ def join(song, syn):
         for a in at
         if not w or (q, b, a) not in skip
     ]
+
+    def retained(left, right):
+        if left is None or right is None:
+            return None
+        return {
+            k: vs
+            for k, vs in facts.merge(left, right).items()
+            if not k[1] or (k[0], k[2], k[4]) not in skip
+        }
+
     fetched = facts.merge(song.bank_fetches, syn.bank_fetches)
     return replace(
         song,
@@ -209,6 +244,8 @@ def join(song, syn):
         edges=song.edges | syn.edges,
         banks=facts.merge(song.banks, syn.banks),
         bank_fetches=fetched,
+        bank_values=retained(song.bank_values, syn.bank_values),
+        bank_bases=retained(song.bank_bases, syn.bank_bases),
         bank_accesses=_group(accesses),
         fetches=_group((a, v) for (a, _), vs in fetched.items() for v in vs),
         accesses=_group((q, w, a) for q, w, _, a in accesses),

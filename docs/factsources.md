@@ -28,6 +28,11 @@ An element is one item of a `Facts` field, keyed by kind:
 | `cell` | `(addr, value)` | `cells` |
 | `fetch` | `(addr, value)` | `fetches` |
 | `scratch` | `(addr,)` | `scratch` |
+| `bank_pc` | `(pc, bank)` | `banks` |
+| `bank_fetch` | `(addr, bank, value)` | `bank_fetches` |
+| `bank_access` | `(pc, store, bank, addr)` | `bank_accesses` |
+| `bank_value` | `(pc, store, bank, i, addr, value)` | `bank_values` |
+| `bank_base` | `(pc, store, bank, i, addr, base, y)` | `bank_bases` |
 
 An origin is `sN`, start state `N` of the song facts (an index of `Facts.states`), or `rN`,
 run `N` of `Synthesized.runs`. A state's elements come from its record's `own` and the
@@ -89,8 +94,8 @@ tools/facts_where.py IN.pkl QUERY [--json]
 | `--pc PC` | `executed` at `PC`, edges from or to it, its accesses, slots and bases |
 | `--access PC:ADDR[:load\|store]` | the access (both kinds where not given) |
 | `--edge A:B` | the edge |
-| `--cell ADDR[:VALUE]` | the byte's cell and fetch values (all where `VALUE` is not given); where it has none, each state that leaves it open and why |
-| `--base PC:BASE:Y` | the base |
+| `--cell ADDR[:VALUE]` | the byte's cell, mapped operand and fetch values (all where `VALUE` is not given); where it has none, each state that leaves it open and why |
+| `--base PC:BASE:Y` | flat and mapped indexed bases |
 | `--side BRANCH:TARGET` | the side |
 | `--varied ADDR` | the stores and runs that make `ADDR` variable |
 | `--origin ID [--sole]` | what origin `ID` gives; with `--sole`, what no other origin gives |

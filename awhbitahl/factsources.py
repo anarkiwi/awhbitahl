@@ -27,6 +27,8 @@ _NAMES = {
     "bank_pc": ("pc", "bank"),
     "bank_access": ("pc", "store", "bank", "addr"),
     "bank_fetch": ("addr", "bank", "value"),
+    "bank_value": ("pc", "store", "bank", "i", "addr", "value"),
+    "bank_base": ("pc", "store", "bank", "i", "addr", "base", "y"),
 }
 _FIELDS = ("pc", "store", "addr", "value", "to", "i", "base", "y")
 _CLAIMS = ("exact", "sampled", "upper-bound")
@@ -164,9 +166,9 @@ class Sources:
         ids = sorted(self.by[kind].get(key, ()), key=_order)
         left = None
         if (
-            kind in ("access", "bank_access")
+            kind in ("access", "bank_access", "bank_value", "bank_base")
             and key[1]
-            and key[-1] in self.left_out.get(key[0], ())
+            and key[_NAMES[kind].index("addr")] in self.left_out.get(key[0], ())
             and key not in self.have[kind]
         ):
             left = "unproven store"
@@ -283,8 +285,12 @@ def _ask(src, args):
         stores = stores or {False, True}
         return [
             row
-            for kind in ("access", "bank_access")
-            for row in src.where(kind, lambda k: (k[0], k[-1]) == (pc, addr) and k[1] in stores)
+            for kind in ("access", "bank_access", "bank_value", "bank_base")
+            for row in src.where(
+                kind,
+                lambda k, i=_NAMES[kind].index("addr"): (k[0], k[i]) == (pc, addr)
+                and k[1] in stores,
+            )
         ]
     if args.edge is not None:
         a, b = (_num(x) for x in _parts(args.edge, 2))
@@ -295,10 +301,17 @@ def _ask(src, args):
         def match(k):
             return k[0] == got[0] and (len(got) == 1 or k[1] == got[1])
 
-        return src.where("cell", match) + src.where("fetch", match) or src.opened(got[0])
+        return (
+            src.where("cell", match)
+            + src.where("fetch", match)
+            + src.where("bank_fetch", lambda k: match((k[0], k[2])))
+            + src.where("bank_value", lambda k: match(k[4:]))
+        ) or src.opened(got[0])
     if args.base is not None:
         pc, base, y = (_num(x) for x in _parts(args.base, 3))
-        return src.where("base", lambda k: (k[0], k[3], k[4]) == (pc, base, y))
+        return src.where("base", lambda k: (k[0], k[3], k[4]) == (pc, base, y)) + src.where(
+            "bank_base", lambda k: (k[0], k[5], k[6]) == (pc, base, y)
+        )
     if args.side is not None:
         return [src.side(*(_num(x) for x in _parts(args.side, 2)))]
     if args.varied is not None:

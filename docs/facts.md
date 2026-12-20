@@ -271,3 +271,21 @@ raises `Unproven`.
 `bank_fetches[address, bank]` gives instruction bytes. The ordinary
 `accesses` field projects across configurations. Flat-address value bounds,
 slots and scratch are unavailable on this route.
+
+### Mapped operand values
+
+A mapped certificate's `bank_values` maps
+`(pc, store, bank, slot, address)` to the bytes the CPU read or wrote.
+The slot is the data access number within one execution. A zero-page
+pointer uses slots 0 and 1, followed by the data access. Read-modify-write
+uses separate read and write slots. The bank is the effective CPU mapping
+before the access, including stores to the port itself.
+
+`bank_bases` uses the same key and holds `(base, index)` pairs for indexed
+operands, with the pointer address and effective address for `(zp,X)`.
+The instruction and address both stay in the key so a changed base or
+mapping cannot attribute one address's values to another. These bus facts
+do not imply a flat memory cell domain, especially for RAM under ROM.
+`factsources` reports the originating state or synthetic run of each
+`bank_value` and `bank_base`. The join omits both facts of a synthetic
+store lacking a certified destination or a mapped output.

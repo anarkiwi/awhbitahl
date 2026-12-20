@@ -1,5 +1,5 @@
 //! Exact joint orbits over a fixed set of ROM overlays and output windows.
-use jennings_core::{run_to_rts, Bus, Cpu, Stop};
+use jennings_core::{base_of, run_to_rts, Base, Bus, Cpu, Stop};
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
@@ -11,6 +11,51 @@ enum Source {
     Ram,
     Rom(u8),
     Output,
+}
+
+// PC, store, bank, slot, address, value, opcode, unindexed operand or pointer.
+type Operand = (u16, bool, u8, u8, u16, u8, u8, u16);
+
+#[derive(Default)]
+struct Operands {
+    op: u8,
+    bytes: [u8; 2],
+    pointer: [u8; 2],
+    first: u16,
+    slot: u8,
+    rows: HashSet<Operand>,
+}
+
+impl Operands {
+    fn fetch(&mut self, offset: u16, v: u8) {
+        match offset {
+            0 => {
+                self.op = v;
+                self.slot = 0;
+                self.bytes = [0; 2];
+            }
+            1 | 2 => self.bytes[offset as usize - 1] = v,
+            _ => {}
+        }
+    }
+
+    fn record(&mut self, pc: u16, store: bool, bank: u8, addr: u16, value: u8) {
+        let i = self.slot;
+        if i == 0 {
+            self.first = addr;
+        }
+        let base = if i < 2 {
+            self.pointer[i as usize] = value;
+            u16::from_le_bytes(self.bytes)
+        } else if base_of(self.op) == Base::IndY {
+            u16::from_le_bytes(self.pointer)
+        } else {
+            self.first
+        };
+        self.rows
+            .insert((pc, store, bank, i, addr, value, self.op, base));
+        self.slot += 1;
+    }
 }
 
 struct Memory<'a> {
@@ -26,6 +71,7 @@ struct Memory<'a> {
     refused: Option<u16>,
     log: Vec<Vec<u64>>,
     tracing: bool,
+    operands: Option<Operands>,
     last: Option<u16>,
     entry_sp: u8,
     heights: HashSet<(u16, i16)>,
@@ -41,9 +87,14 @@ impl Memory<'_> {
     fn bank(&self) -> u8 {
         (self.ram[1] | !self.ram[0]) & 7
     }
-    fn access(&mut self, a: u16, store: bool) {
+    fn access(&mut self, a: u16, store: bool, value: u8) {
         let pc = self.last.unwrap();
-        self.accesses.insert((pc, store, self.bank(), a));
+        let bank = self.bank();
+        if let Some(ops) = &mut self.operands {
+            ops.record(pc, store, bank, a, value);
+        } else {
+            self.accesses.insert((pc, store, bank, a));
+        }
         if self.tracing {
             let key = (u64::from(pc) << 17) | (u64::from(store) << 16) | u64::from(a);
             self.log.last_mut().unwrap().push(key);
@@ -56,6 +107,9 @@ impl Memory<'_> {
 
 impl Bus for Memory<'_> {
     fn sync(&mut self, cpu: &Cpu) {
+        if let Some(ops) = &mut self.operands {
+            ops.fetch(0, cpu.op);
+        }
         if let Some(split) = &mut self.split {
             if !split.sync(cpu, &self.delta) {
                 self.split = None;
@@ -106,15 +160,19 @@ impl Bus for Memory<'_> {
     }
     fn fetch(&mut self, a: u16) -> u8 {
         let v = self.read(a);
+        if let (Some(ops), Some(pc)) = (&mut self.operands, self.last) {
+            ops.fetch(a.wrapping_sub(pc), v);
+        }
         self.fetches.insert((a, self.bank(), v));
         v
     }
     fn load(&mut self, a: u16) -> u8 {
-        self.access(a, false);
-        self.read(a)
+        let v = self.read(a);
+        self.access(a, false, v);
+        v
     }
     fn store(&mut self, a: u16, v: u8) {
-        self.access(a, true);
+        self.access(a, true, v);
         self.write(a, v)
     }
 }
@@ -131,7 +189,7 @@ type ResultSets = (
     HashSet<(u8, u8)>,
     HashSet<(u16, u8)>,
     u64,
-    Vec<Vec<u64>>,
+    (Vec<Vec<u64>>, HashSet<Operand>),
 );
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
@@ -193,6 +251,7 @@ pub fn bank_orbit(
         last: None,
         log: Vec::new(),
         tracing: false,
+        operands: (!lift && trace_calls.is_none()).then(Operands::default),
         entry_sp: regs.3.wrapping_sub(2),
         heights: HashSet::new(),
         ports: HashSet::new(),
@@ -250,7 +309,10 @@ pub fn bank_orbit(
                 bus.ports,
                 bus.writes,
                 cpu.cycles,
-                bus.log,
+                (
+                    bus.log,
+                    bus.operands.map_or_else(HashSet::new, |ops| ops.rows),
+                ),
             ));
         }
         if n == limit {

@@ -12,7 +12,7 @@ import numpy as np
 from cloudchaymber import frontier
 from tqdm import tqdm
 
-from awhbitahl import banked, facts, synth
+from awhbitahl import banked, bankpredicate, facts, synth
 from awhbitahl.native import mpu_of
 from awhbitahl.synthdomain import memory
 from awhbitahl.synthexplain import Evidence, Explanation
@@ -35,10 +35,7 @@ def _inputs(states, song, machine):
     return {pc: at - blocked for pc, at in reads.items()}
 
 
-def _edits(need, reads, variable, image):
-    roots = [r for r in need.roots if "value" in r.uses]
-    if not roots:
-        return
+def _edits(need, roots, reads, variable, image):
     root = roots[0]
     if root.kind == "cell":
         at = {root.at} & variable
@@ -56,16 +53,69 @@ def _edits(need, reads, variable, image):
         for mask, value in cubes or ():
             new = (image[a] & ~mask) | value
             if new != image[a]:
-                yield a, int(mask), int(new)
+                yield ((a, int(mask), int(new)),)
+
+
+def _proposals(need, reads, variable, image):
+    roots = [r for r in need.roots if "value" in r.uses]
+    if not roots:
+        yield (), "condition has no value roots"
+        return
+    seen = set()
+    for edits in _edits(need, roots, reads, variable, image):
+        seen.add(edits)
+        yield edits, ""
+    addresses = []
+    for r in roots:
+        if r.kind == "cell":
+            addresses.append(r.at)
+        elif r.kind == "load" and len(reads.get(r.pc, ())) == 1:
+            addresses.extend(reads[r.pc])
+        else:
+            if not seen:
+                yield (), f"unresolved {r.kind} input at ${r.pc:04X}"
+            return
+    if not variable.intersection(addresses):
+        yield (), "inputs fixed by code, mapping, init or play stores"
+    elif len(set(addresses)) != len(addresses):
+        yield (), "aliased predicate inputs"
+    elif need.relation is not None:
+        edits, reason = bankpredicate.joint(need.relation, addresses, variable, image)
+        if edits not in seen and (edits or not seen):
+            yield edits, reason
+    elif not seen:
+        yield (), "no satisfying edit of the mapped RAM input"
+
+
+def _check(got, edits, machine):
+    changed = {a for a, _, _ in edits}
+    consumed = set()
+    if changed.intersection(got.fetches):
+        return "changed RAM used as code"
+    for (q, store, bank), at in got.bank_accesses.items():
+        for a in changed.intersection(at):
+            if store and (bank, a) not in got.outputs:
+                return f"changed RAM written by ${q:04X} in bank {bank}"
+            if not store and not banked.window(machine.roms, bank, a):
+                consumed.add(a)
+    if consumed != changed:
+        return "changed RAM not read in this mapping"
+    return ""
 
 
 def _find(sources, need, reads, variable, machine, volatile, pc, verify, round_):
     attempts = 0
     last = "no mutable RAM root with a satisfying value"
     for label, image in sources:
-        for a, mask, new in _edits(need, reads, variable, image):
+        for edits, reason in _proposals(need, reads, variable, image):
+            if not edits:
+                if not attempts:
+                    last = reason
+                continue
             attempts += 1
-            changed = image[:a] + bytes([new]) + image[a + 1 :]
+            changed = bytearray(image)
+            for a, _, value in edits:
+                changed[a] = value
             try:
                 got = banked.part(changed, pc, list(volatile), machine, 1, 1)
             except facts.Unproven as exc:
@@ -75,8 +125,8 @@ def _find(sources, need, reads, variable, machine, volatile, pc, verify, round_)
             if side not in got.edges:
                 last = "mapped call did not take the side"
                 continue
-            if a in got.fetches or any(a in at for (_, store), at in got.accesses.items() if store):
-                last = "changed RAM also used as code or written by the call"
+            last = _check(got, edits, machine)
+            if last:
                 continue
             cpu = mpu_of()
             run = synth.Run(
@@ -84,11 +134,11 @@ def _find(sources, need, reads, variable, machine, volatile, pc, verify, round_)
                 label,
                 0,
                 (cpu.x, cpu.y, cpu.p),
-                ((a, mask, new),),
-                changed,
+                edits,
+                bytes(changed),
                 got,
                 round_,
-                ("song data",),
+                ("song data",) * len(edits),
             )
             if verify is not None:
                 verify(run)
@@ -98,7 +148,9 @@ def _find(sources, need, reads, variable, machine, volatile, pc, verify, round_)
 
 def _all(runs):
     if not runs:
-        return facts.Facts(banks={}, bank_accesses={}, bank_fetches={}, fetches={})
+        return facts.Facts(
+            banks={}, bank_accesses={}, bank_fetches={}, fetches={}, bank_values={}, bank_bases={}
+        )
     return facts.joined(r.facts for r in runs)
 
 
