@@ -296,8 +296,7 @@ class _Watched:
         """Pair each instruction with the mapping before its first bus access."""
         if self.mappings is None or not self.phased or not self.phased[-1][1]:
             return
-        cpu = m.mpu
-        pc = cpu.pc
+        cpu, pc = m.mpu, m.mpu.pc
         if pc == self.sentinel:
             self.previous = None
             return
