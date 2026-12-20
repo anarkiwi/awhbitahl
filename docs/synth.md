@@ -445,7 +445,13 @@ Each state supplies its certified image and optionally the bytes written by
 init. Each certificate identifies the starting registers, RAM and map.
 The mapped search starts from the initialized entry of each song and from
 accepted synthetic entries. It uses the branch condition's satisfying bit
-masks for direct and indexed RAM reads. It keeps the port, stack, ROM,
+masks for direct and indexed RAM reads. Each proposal changes one byte.
+For a condition with several value roots, `frontier.need(..., rows=True)`
+evaluates the first root with the remaining cell inputs fixed to the
+entry image. This avoids allocating the product of the roots' domains.
+A second input that cannot be bound to a cell leaves the proposal open.
+
+The search keeps the port, stack, ROM,
 executed bytes, init and play stores, and bytes differing between songs fixed.
 A mapped call must return, take the requested edge and avoid reads of output
 devices. The optional `verify(run)` callback receives the witness before
