@@ -244,3 +244,11 @@ Synthetic facts join the song facts by `synth.join`, not `union` ([synth.md](syn
 
 The routes before the planned pipeline, unused by any certify or synth route in 0.8.0, are
 removed in 0.8.1 ([removed-0.8.md](removed-0.8.md)).
+
+## Parallel states
+
+Pass `workers=N` to `runfacts.certify`, `runfacts.played` or `planned.certify` to run
+up to N distinct jobs concurrently in threads. The default is one. Each worker
+holds its own observation and proof state, so choose N to fit available memory.
+Results retain input order and duplicate states share work for equal call counts.
+Inside `cost.recording()` execution stays serial to preserve accounting.

@@ -2,10 +2,12 @@
 planned pipeline (docs/planned.md), or of a count of calls played (docs/facts.md)."""
 
 import dataclasses
+from concurrent.futures import ThreadPoolExecutor
 
 from tqdm import tqdm
 
 from awhbitahl import components as C
+from awhbitahl import cost
 from awhbitahl import facts as F
 from awhbitahl import observe
 from awhbitahl.facts import LIMIT
@@ -35,19 +37,30 @@ def _exclude(volatile):
     return (C.STACK, *(range(lo, min(hi, 0x10000)) for lo, hi in volatile))
 
 
-def certify(states, pc, volatile, limit=LIMIT, *, calls=None):
+def _mapped(task, keys, workers):
+    """Yield in key order, keeping cost hooks on the recording thread."""
+    if workers < 1:
+        raise ValueError("workers must be positive")
+    if workers == 1 or len(keys) < 2 or cost._NOW.get() is not None:
+        yield from map(task, keys)
+    else:
+        with ThreadPoolExecutor(max_workers=min(workers, len(keys))) as pool:
+            yield from pool.map(task, keys)
+
+
+def certify(states, pc, volatile, limit=LIMIT, *, calls=None, workers=1):
     """The :class:`~awhbitahl.facts.Facts` of entry ``pc`` called with ``A = 0`` from each of
     ``states`` (images of the whole address space): of every call (docs/planned.md), or with
     ``calls``, one count or one per state (None: every call), of that many (:func:`played`)."""
-    if calls is not None:
-        return played(states, pc, volatile, calls, limit)
-    # pylint: disable-next=import-outside-toplevel,cyclic-import
-    from awhbitahl import planned
+    if calls is None:
+        # pylint: disable-next=import-outside-toplevel,cyclic-import
+        from awhbitahl import planned
 
-    return planned.certify(states, pc, volatile, limit)
+        return planned.certify(states, pc, volatile, limit, workers=workers)
+    return played(states, pc, volatile, calls, limit, workers=workers)
 
 
-def played(states, pc, volatile, calls, limit=LIMIT):
+def played(states, pc, volatile, calls, limit=LIMIT, *, workers=1):
     """The :class:`~awhbitahl.facts.Facts` of ``calls`` calls of ``pc`` from each of
     ``states``, one count or one per state, what those calls do (docs/facts.md#length-mode);
     a state whose count is None certified for every call, and all of them joined."""
@@ -57,12 +70,28 @@ def played(states, pc, volatile, calls, limit=LIMIT):
         raise ValueError(f"{len(counts)} call counts for {len(states)} states")
     got = {}
     keys = sorted(set(zip(states, counts)), key=lambda k: (k[0], -1 if k[1] is None else k[1]))
-    for state, n in tqdm(keys, desc="play", unit="state"):
+    # pylint: disable-next=import-outside-toplevel,cyclic-import
+    from awhbitahl import planned
+
+    volatile = tuple(volatile)
+
+    def task(key):
+        state, n = key
         if n is None:
-            part = certify([state], pc, volatile, limit)
-            got[(state, n)] = (part, part.certificates[0]["own"]["live"])
-        else:
-            got[(state, n)] = observe.played(state, pc, volatile, n)
+            part, held, spent = planned._part(state, pc, volatile, limit)
+            joined = planned._join([state], pc, {state: part}, {state: held})
+            return (joined, held.live), spent
+        return observe.played(state, pc, volatile, n), None
+
+    if None in counts:
+        planned.TIMINGS.clear()
+    results = _mapped(task, keys, workers)
+    for key, (result, spent) in tqdm(
+        zip(keys, results), total=len(keys), desc="play", unit="state"
+    ):
+        got[key] = result
+        if spent is not None:
+            planned.TIMINGS.append(spent)
     keys = list(zip(states, counts))
     facts = F.joined([got[k][0] for k in keys], states)
     joined = {"cells": facts.cells, "fetches": facts.fetches}
