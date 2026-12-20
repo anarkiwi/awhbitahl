@@ -174,7 +174,11 @@ def test_a_projection_s_first_repeat_and_the_break_of_its_period():
     rows[:, 0] = np.arange(12) % 3
     rows[:, 1] = [9, 1, 2, 9, 1, 2, 9, 1, 5, 9, 1, 2]
     rows[:, 2] = np.arange(12)
-    got = periods_of(rows, [[0, 1], [0], [2], [1, 0]])
+    subsets = [[0, 1], [0], [2], [1, 0]]
+    got = periods_of(rows, subsets)
+    assert periods_of(np.asfortranarray(rows), subsets, workers=3) == got
+    with pytest.raises(ValueError, match="workers"):
+        periods_of(rows, subsets, workers=0)
     assert got[0] == ((0, 3), 4), "rows 4, 7 agree; 5, 8 do not"
     assert got[1:] == [((0, 3), None), (None, None), got[0]]
     with pytest.raises(ValueError):

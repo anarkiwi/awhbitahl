@@ -40,10 +40,12 @@ call loads an address of `volatile` (`"volatile"`), jams (`"jam"`), does not ret
 call included. It
 returns `(end, states, accesses, edges)`: the distinct states, the distinct access keys and
 the distinct `pc << 16 | next` of consecutive instructions within a call, both ascending
-uint64 memoryviews. Each set is a 64 Ki-bit page per instruction (and direction), so a call
-costs its instructions and accesses whatever the orbit's length; a call whose sequence of
-instructions and named accesses repeats an earlier call's (interned exactly) adds nothing to
-them and is not added. `cells`, locations
+uint64 memoryviews. The driver inserts edges and accesses directly into sets
+with inline storage for sparse successors and bitmaps for dense ones. On plain RAM with
+the whole address space selected, it combines address-dependent page digests by XOR,
+refreshing only pages whose bytes changed. This includes stack and remapped writes
+that reach RAM. Partial spans, hooks and devices use the original span digest.
+`cells`, locations
 (addresses, `REG` + a register index), are hashed in place of the RAM at `keep`.
 
 `trajectory(pc, acc, max_cycles, calls, cells, remap=None)` returns `(stop, rows)`: uint8
@@ -116,3 +118,10 @@ A driver claims its core and memory for the running thread; independent MPUs run
 threads. The drivers run on a memory with nothing mapped or watched (`FlatMemory::plain`)
 through `RamBus`, its RAM without page checks, and on any other through its hooks. See
 [coverage.md](coverage.md#the-learners-taint).
+
+
+### Parallel projections
+
+`periods_of(rows, subsets, workers=1)` accepts a positive keyword-only worker count.
+Independent batches share read-only columns and return results in input order. Use
+multiple workers for large batches. Each worker needs its own repeat lookup table.

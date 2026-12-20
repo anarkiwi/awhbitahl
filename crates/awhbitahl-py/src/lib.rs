@@ -1361,18 +1361,23 @@ fn least_period(py: Python<'_>, col: &Bound<'_, PyAny>) -> PyResult<Option<usize
     }))
 }
 
-/// ``periods(rows, subsets)``: per column list of ``subsets``, of the uint8 C- or
+/// ``periods_of(rows, subsets, *, workers=1)``: per column list of ``subsets``, of the uint8 C- or
 /// Fortran-contiguous 2-D buffer ``rows`` on those columns, ``((preperiod, period), t)``: the
 /// first row equal there to an earlier one (None if none), and the first ``t`` from the
 /// preperiod with rows ``t`` and ``t + period`` equal there and rows ``t + 1`` and
 /// ``t + 1 + period`` not (None if none).
 #[pyfunction]
+#[pyo3(signature = (rows, subsets, *, workers=1))]
 #[allow(clippy::type_complexity)]
 fn periods_of(
     py: Python<'_>,
     rows: &Bound<'_, PyAny>,
     subsets: Vec<Vec<usize>>,
+    workers: usize,
 ) -> PyResult<Vec<(Option<(usize, usize)>, Option<usize>)>> {
+    if workers == 0 {
+        return Err(PyValueError::new_err("workers must be positive"));
+    }
     let buf = PyBuffer::<u8>::get(rows)?;
     let shape = buf.shape();
     let by_row = shape.len() == 2 && shape[1] > 1 && !buf.is_fortran_contiguous();
@@ -1406,7 +1411,23 @@ fn periods_of(
                 false => &data[c * n..(c + 1) * n],
             })
             .collect();
-        periods(&cols, &subsets)
+        if workers == 1 || subsets.len() < 2 {
+            return periods(&cols, &subsets);
+        }
+        let count = workers.min(std::thread::available_parallelism().map_or(1, usize::from));
+        std::thread::scope(|scope| {
+            let cols = &cols;
+            let mut chunks = subsets.chunks(subsets.len().div_ceil(count));
+            let first = chunks.next().unwrap();
+            let tasks: Vec<_> = chunks
+                .map(|part| scope.spawn(move || periods(cols, part)))
+                .collect();
+            let mut out = periods(cols, first);
+            for task in tasks {
+                out.extend(task.join().unwrap());
+            }
+            out
+        })
     });
     Ok(got.into_iter().map(|p| (p.first, p.conflict)).collect())
 }
