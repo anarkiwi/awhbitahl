@@ -6,6 +6,12 @@ updates:
     schedule:
       interval: weekly
   - package-ecosystem: cargo
+    groups:
+      jennings:
+        patterns: ["jennings-core", "jennings-machine"]
+    ignore:
+      - dependency-name: "jennings-*"
+        versions: ["<0.51.1"]
     directory: /
     schedule:
       interval: weekly
