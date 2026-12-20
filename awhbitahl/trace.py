@@ -67,13 +67,45 @@ class Facts:
     copies_dropped: int = 0
     cart_reads: dict = field(default_factory=dict)
 
+    bank_edges: list = field(default_factory=list)
+    bank_fetches: dict = field(default_factory=dict)
+    bank_accesses: dict = field(default_factory=dict)
+
+    def for_bank(self, mapping):
+        """Code facts for one packed mapping, including its outgoing transfers."""
+        starts = sorted(pc for pc, banks in self.banks.items() if mapping in banks)
+        edges = [e for e in self.bank_edges if e[1] == mapping]
+        fetches = {k: v for k, v in self.bank_fetches.items() if k[1] == mapping}
+        accesses = {k: v for k, v in self.bank_accesses.items() if k[2] == mapping}
+        return Facts(
+            starts=starts,
+            banks={pc: [mapping] for pc in starts},
+            edges=sorted({(p, q) for p, _, q, _ in edges}),
+            fetches={p: v for (p, _), v in fetches.items()},
+            accesses={(p, w): v for (p, w, _), v in accesses.items()},
+            bank_edges=edges,
+            bank_fetches=fetches,
+            bank_accesses=accesses,
+        )
+
     def union(self, other):
         """The facts of both runs: every set field merged, ``page1`` ranges widened, ``drives``
         joined per unit, ``copies`` merged per pair and ``copies_dropped`` summed. ``ea`` is not
         merged: it is kept only where one side has none."""
         out = Facts(starts=sorted(set(self.starts) | set(other.starts)))
         out.edges = sorted(set(map(tuple, self.edges)) | set(map(tuple, other.edges)))
-        for name in ("writes", "heights", "entry_sp", "banks", "fetches", "accesses", "cart_reads"):
+        out.bank_edges = sorted(set(self.bank_edges) | set(other.bank_edges))
+        for name in (
+            "bank_fetches",
+            "bank_accesses",
+            "writes",
+            "heights",
+            "entry_sp",
+            "banks",
+            "fetches",
+            "accesses",
+            "cart_reads",
+        ):
             a, b = getattr(self, name), getattr(other, name)
             setattr(out, name, {k: sorted(set(a.get(k, ())) | set(b.get(k, ()))) for k in a | b})
         ports = defaultdict(set)
@@ -119,6 +151,12 @@ class Facts:
             d["fetches"] = {int(a): sorted(v) for a, v in self.fetches.items()}
         if self.accesses:
             d["accesses"] = [[int(p), bool(st), sorted(v)] for (p, st), v in self.accesses.items()]
+        if self.bank_edges:
+            d["bank_edges"] = list(map(list, self.bank_edges))
+        for name in ("bank_fetches", "bank_accesses"):
+            rows = getattr(self, name)
+            if rows:
+                d[name] = [[*key, sorted(v)] for key, v in sorted(rows.items())]
         if self.cart_reads:
             d["cart_reads"] = [
                 [int(p), int(bank), sorted(v)] for (p, bank), v in sorted(self.cart_reads.items())
@@ -161,6 +199,9 @@ class Facts:
             accesses={
                 (int(p), bool(st)): sorted(int(x) for x in v) for p, st, v in d.get("accesses", [])
             },
+            bank_edges=[tuple(e) for e in d.get("bank_edges", [])],
+            bank_fetches={(p, b): v for p, b, v in d.get("bank_fetches", [])},
+            bank_accesses={(p, w, b): v for p, w, b, v in d.get("bank_accesses", [])},
             cart_reads={
                 (int(p), int(bank)): sorted(map(int, v)) for p, bank, v in d.get("cart_reads", [])
             },

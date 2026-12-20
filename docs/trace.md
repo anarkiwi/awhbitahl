@@ -384,3 +384,15 @@ a store of the value already held included. `kind` is one of `smc.WRITERS` (`cpu
 `irq_push`, `nmi_push`, `brk_push`, `reu_dma`, `cpu_port`, ...); `op` is the opcode for
 `cpu` and `cpu_port`, else None; `cycle` counts from the run's start (a push: its handler's
 first decode). The host's own writes (the call frame, the CPU port) are not kept.
+
+### Cartridge mappings
+
+For a cartridge run, `facts.for_bank(mapping)` returns code facts for a
+packed mapping from `facts.banks[pc]`. It includes the starts, opcodes,
+effective data accesses and outgoing edges of that mapping. A transfer
+that changes the mapping belongs to the source view. The complete
+`bank_edges` rows are `(pc, mapping, next_pc, next_mapping)`.
+`bank_fetches[pc, mapping]` and `bank_accesses[pc, store, mapping]`
+preserve distinct observations at a shared PC. These fields survive JSON
+round trips and unions. Older traces without mapping detail cannot
+recover it from address-only observations.
