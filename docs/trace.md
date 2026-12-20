@@ -401,6 +401,11 @@ effective data accesses and outgoing edges of that mapping. A transfer
 that changes the mapping belongs to the source view. The complete
 `bank_edges` rows are `(pc, mapping, next_pc, next_mapping)`.
 `bank_fetches[pc, mapping]` and `bank_accesses[pc, store, mapping]`
-preserve distinct observations at a shared PC. These fields survive JSON
+preserve distinct observations at a shared PC. The view's `io_beams` and
+`entry_beams` use the mapping at instruction decode. A store that switches
+banks belongs to the writing instruction's bank. A freeze interrupt belongs
+to the handler's mapping after vector selection. The full trace retains
+`bank_io_beams[pc, address, kind, mapping]` and
+`bank_entry_beams[pc, mapping]`. These fields survive JSON
 round trips and unions. Older traces without mapping detail cannot
 recover it from address-only observations.

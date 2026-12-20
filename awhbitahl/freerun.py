@@ -21,7 +21,7 @@ from ._run_host import Host as _Host
 from ._run_host import frame_cycles
 from ._run_watch import NOWHERE
 from ._run_watch import Watched as _Watched
-from ._run_watch import phase_open
+from ._run_watch import beam_sets, phase_open
 from .copies import Recorder as _Copies
 from .cuts import Cut, cut
 from .peripherals import (
@@ -254,23 +254,32 @@ class _Entries:
         entries made while the trace's phase was open (as the :class:`_Host` ``host`` ran)."""
         events = [(c, n) for c, n in self.m.events if c >= self.t0 and n.endswith("_entry")]
         if not events or not entries:
-            return {}
+            return {}, {}
         cycles = np.array([c for c, _ in events], np.int64)
         live = phase_open(host.phased, self.t0, cycles)
-        held = self._held(cycles, host.hosted)
-        bits = (held[1] | ~held[0]) & 7
-        nmi = np.array([n.startswith("nmi") for _, n in events], bool)
-        handler = np.where(
-            nmi,
-            self._target(held, mm.CPU_NMI_VECTOR, bits),
-            self._target(held, mm.CPU_IRQ_VECTOR, bits),
-        )
+        if host.watch.mappings is not None:
+            handler, banks = host.watch.handlers(cycles)
+        else:
+            banks = np.full(len(cycles), -1)
+            held = self._held(cycles, host.hosted)
+            bits = (held[1] | ~held[0]) & 7
+            nmi = np.array([n.startswith("nmi") for _, n in events], bool)
+            handler = np.where(
+                nmi,
+                self._target(held, mm.CPU_NMI_VECTOR, bits),
+                self._target(held, mm.CPU_IRQ_VECTOR, bits),
+            )
         _, line, cyc = self.m.beam(cycles)
-        out = defaultdict(set)
-        for h, ln, cy in zip(handler[live], np.asarray(line)[live], np.asarray(cyc)[live]):
+        out, banked = defaultdict(set), defaultdict(set)
+        for h, bank, ln, cy in zip(
+            handler[live], banks[live], np.asarray(line)[live], np.asarray(cyc)[live]
+        ):
             if int(h) in entries:
-                out[int(h)].add((int(ln), int(cy)))
-        return {h: sorted(map(list, v)) for h, v in sorted(out.items())}
+                point = int(ln), int(cy)
+                out[int(h)].add(point)
+                if bank >= 0:
+                    banked[int(h), int(bank)].add(point)
+        return beam_sets(out, banked)
 
 
 def _loaders(roms):
@@ -339,7 +348,6 @@ def _observe(m, roms, cycles, proto, progress, end=None):
         f,
         entry_sp={a: sorted(v) for a, v in one.entry_sp.items()},
         entry_port={a: sorted(map(list, v)) for a, v in one.entry_port.items()},
-        io_beams=one.watch.beams(one),
         bank_edges=sorted(one.watch.bank_edges),
         bank_fetches={k: sorted(v) for k, v in one.watch.bank_fetches.items()},
         bank_accesses={k: sorted(v) for k, v in one.watch.bank_accesses.items()},
@@ -348,7 +356,8 @@ def _observe(m, roms, cycles, proto, progress, end=None):
         copies=one.copies[0],
         copies_dropped=one.copies[1],
     )
-    out.entry_beams = seen.beams(one, out.entries)
+    out.io_beams, out.bank_io_beams = one.watch.beams(one)
+    out.entry_beams, out.bank_entry_beams = seen.beams(one, out.entries)
     if end is None:
         return out
     return out, snapshot(

@@ -187,6 +187,10 @@ idle:
     assert 0xE100 not in run(4).starts
     facts = run(6)
     assert 0xE100 in facts.starts
+    handler = facts.banks[0xE100][0]
+    assert facts.for_bank(handler).entry_beams[0xE100] == facts.entry_beams[0xE100]
+    assert 0xE100 not in facts.for_bank(facts.banks[0x8009][0]).entry_beams
+    assert type(facts).loads(facts.dumps()).union(facts) == facts
     assert {bank & 0x58 for bank in facts.banks[0xE100]} == {0x50}
     assert facts.accesses[0xE102, True] == [0xD020]
     assert 7 in facts.writes[0xD020]
