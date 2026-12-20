@@ -7,7 +7,7 @@ name = "awhbitahl-core"
 version = "0.7.0"
 dependencies = [
  "cloudchaymber-sem",
- "jennings-core",
+ "jennings-core 0.39.0",
 ]
 
 [[package]]
@@ -15,7 +15,7 @@ name = "awhbitahl-py"
 version = "0.7.0"
 dependencies = [
  "awhbitahl-core",
- "jennings-core",
+ "jennings-core 0.39.0",
  "jennings-machine",
  "pyo3",
 ]
@@ -41,6 +41,11 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "jennings-core"
+version = "0.39.0"
+source = "git+https://github.com/anarkiwi/jennings?tag=v0.39.0#59bba10cb7f6961a9d7045cf981aef14917009b0"
+
+[[package]]
+name = "jennings-core"
 version = "0.42.0"
 source = "git+https://github.com/anarkiwi/jennings?tag=v0.42.0#3c9ff97ed2a42bc2178bb5ef7b694ef3616f892f"
 
@@ -49,7 +54,7 @@ name = "jennings-machine"
 version = "0.42.0"
 source = "git+https://github.com/anarkiwi/jennings?tag=v0.42.0#3c9ff97ed2a42bc2178bb5ef7b694ef3616f892f"
 dependencies = [
- "jennings-core",
+ "jennings-core 0.42.0",
  "pyo3",
 ]
 
