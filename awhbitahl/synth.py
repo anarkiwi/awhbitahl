@@ -111,7 +111,8 @@ class Run(NamedTuple):
     ``facts`` the :class:`~awhbitahl.facts.Facts` of its certified call, ``round`` the round
     of synth's rounds that accepted it, ``kinds`` the domain's kind
     (:meth:`~awhbitahl.synthdomain.Domain.kind`) of each ``changed`` location then, and
-    ``admitted`` its stores ``(pc, address)`` at code no certified call runs (:func:`_free`)."""
+    ``admitted`` its stores ``(pc, address)`` at code no certified call runs (:func:`_free`),
+    ``overreads`` its loads ``(pc, base, address)`` past the song set's reads at their bases."""
 
     side: tuple
     source: object
@@ -123,6 +124,7 @@ class Run(NamedTuple):
     round: int = 0
     kinds: tuple = ()
     admitted: tuple = ()
+    overreads: tuple = ()
 
 
 class Synthesized(NamedTuple):
@@ -598,6 +600,7 @@ class _Search:
         self.seeds, self.site_pcs = set(), {}
         self.groups, self.proposed, self.overwritten, self.last = {}, {}, set(), None
         self.misread, self.misreads, self.searches, self.admitted = (), {}, 0, ()
+        self.overreads = ()
         self.where = {}
 
     def situated(self, src, cls, mem):
@@ -974,7 +977,7 @@ class _Search:
         with clock("runs", self.time):
             pcs, log, returned = self.ran(mem, regs, changes)
             mem, regs = _apply(mem, regs, changes)
-            ok = self._checked(pcs, log, returned, changes)
+            ok = self._checked(pcs, log, returned, changes, (mem, regs))
         if not ok:
             self._note(changes)
             if self.last == _READS and self.misread:
@@ -1077,12 +1080,14 @@ class _Search:
                     out.append(cand)
         return out
 
-    def _checked(self, pcs, log, returned, changes):
-        """Whether the call takes the side, returns, loads no volatile byte, loads only where
-        the song set does at the same base, a byte it stored before, a byte of an object play
-        stores into, or, by a load whose operand names it, a constant byte the changes leave
-        alone, and stores only where play may (:meth:`_named`); else the first refusal
-        noted."""
+    def _checked(
+        self, pcs, log, returned, changes, state=None
+    ):  # pylint: disable=too-many-arguments,too-many-positional-arguments
+        """Whether the call (from ``state``, memory and registers) takes the side, returns,
+        loads no volatile byte, loads only where the song set does at the same base, a byte it
+        stored before, a byte of an object play stores into, by a load whose operand names it
+        a constant byte the changes leave alone, or past its reads (:meth:`_overreads`), and
+        stores only where play may (:meth:`_named`); else the first refusal noted."""
         if not _takes(pcs, *self.side):
             self.refuse(_MISSES)
             return False
@@ -1106,7 +1111,8 @@ class _Search:
             reach = dom.reach.get(base_key(image, q))
             if a not in reach if reach is not None else not (dom.loaded[a] or dom.written[a]):
                 bad.add(a)
-        if bad:
+        self.overreads = self._overreads(bad, (at, ea, loads), changes, state) if bad else ()
+        if bad and not self.overreads:
             first = {}
             for k in np.flatnonzero(loads).tolist():
                 if int(ea[k]) in bad:
@@ -1126,6 +1132,28 @@ class _Search:
             return False
         self.admitted = tuple(free)
         return True
+
+    def _overreads(self, bad, log, changes, state):
+        """``((pc, base, address), ...)``: the loads of ``bad`` bytes, read past the song set's
+        reads where every one goes through a base (:func:`_based`) the song set reads through
+        at that load and reads a byte the domain leaves alone at its image value: fixed, no
+        code, volatile, stack, table or object byte, none a song loads or play stores, none the
+        changes set; else ``()``."""
+        dom, image = self.ctx.dom, self.ctx.image
+        mine = {loc for loc, _, _ in changes}
+        if state is None or any(a in mine or not _left_alone(dom, image, state[0], a) for a in bad):
+            return ()
+        at, ea, loads = log
+        based = _based(*state, self.ctx.pc)
+        if not (np.array_equal(based[0], at) and np.array_equal(based[2], ea)):
+            return ()
+        out = set()
+        for k in np.flatnonzero(loads & np.isin(ea, sorted(bad))).tolist():
+            q, base = int(at[k]), int(based[3][k])
+            if base not in {b for b, _ in self.ctx.bases.get(q, ())}:
+                return ()
+            out.add((q, base, int(ea[k])))
+        return tuple(sorted(out))
 
     def _named(self, q, a):
         """Whether the store at ``q`` to ``a`` is play's own store of a byte its code names:
@@ -1195,6 +1223,21 @@ def _instruction_bytes(image, pcs):
     for k in range(3):
         out[(starts + k)[k < sizes] & 0xFFFF] = True
     return out
+
+
+def _left_alone(dom, image, mem, a):
+    """Whether byte ``a`` is one the domain leaves alone and ``mem`` holds at its image value:
+    fixed, no code, volatile, stack, table or object byte, none a song loads or play stores."""
+    return not (
+        dom.kind(a) != "fixed"
+        or dom.volatile[a]
+        or dom.code[a]
+        or dom.loaded[a]
+        or dom.written[a]
+        or C.STACK.start <= a < C.STACK.stop
+        or (dom.owned is not None and dom.owned[a])
+        or mem[a] != image[a]
+    )
 
 
 def _free(dom, q, a):
@@ -1652,7 +1695,12 @@ def _closed(run):
         for loc, m, v in run.changed
     )
     admitted = ", ".join(f"${q:04X} to ${a:04X}" for q, a in run.admitted)
-    return f"{run.source}#{run.call}: {changed}" + (f"; admits {admitted}" if admitted else "")
+    over = ", ".join(f"${a:04X} at ${q:04X} through ${b:04X}" for q, b, a in run.overreads)
+    return (
+        f"{run.source}#{run.call}: {changed}"
+        + (f"; admits {admitted}" if admitted else "")
+        + (f"; reads past the song set {over}" if over else "")
+    )
 
 
 def synth(
@@ -1823,7 +1871,13 @@ def _rounds(
                 )
                 continue
             kinds = tuple(ctx.dom.kind(loc) for loc, _, _ in run.changed)
-            run = run._replace(facts=got, round=rounds, kinds=kinds, admitted=search.admitted)
+            run = run._replace(
+                facts=got,
+                round=rounds,
+                kinds=kinds,
+                admitted=search.admitted,
+                overreads=search.overreads,
+            )
             runs.append(run)
             synthetic.append(got)
             closings.append(Closing(key, search.need.path, run.changed))

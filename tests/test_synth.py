@@ -1137,6 +1137,54 @@ def test_synth_side_traces_a_saved_song_set(tmp_path, capsys, monkeypatch):
     assert side(pickle.loads(out.read_bytes()), lab["br"], lab["arm"]).outcome == "closed"
 
 
+#: A pattern read through ``($02),Y`` until a byte other than the $7E marker, which skips the
+#: byte after it: a marker as the last entry reads on past the pattern, into gap bytes.
+OVERRUN = """
+play:   LDY idx
+rd:     LDA ($02),Y
+        INY
+        CMP #$7E
+br:     BNE got
+        INY
+        BNE rd
+got:    CMP #$7F
+        BNE keep
+        LDY #$00
+keep:   STY idx
+        RTS
+idx:    .byte 0
+pat:    .byte 1,$7F
+gap:    .byte 5,5
+        .org $0002
+        .byte lo(pat), hi(pat)
+"""
+#: The marker's next byte read through a table no song reads at that load.
+ELSEWHERE = OVERRUN.replace("        INY\n        BNE rd", "        LDA alt,Y").replace(
+    "gap:    .byte 5,5", "gap:    .byte 5,5\nalt:    .byte 5,5,5,5"
+)
+
+
+def test_a_marker_reading_on_past_the_pattern_through_its_pointer_is_accepted():
+    """The marker set as the pattern's first entry reads the gap byte past it through the
+    pattern's own pointer, at its image value: accepted and certified, the read recorded."""
+    got, lab = synthesized(OVERRUN)
+    s = side(got, lab["br"], lab["br"] + 2)
+    assert s.outcome == "closed"
+    (run,) = [r for r in got.runs if r.side == (lab["br"], lab["br"] + 2)]
+    assert run.overreads == ((lab["rd"], lab["pat"], lab["gap"]),) and run.facts is not None
+    want = (
+        f"reads past the song set ${lab['gap']:04X} at ${lab['rd']:04X} through ${lab['pat']:04X}"
+    )
+    assert want in s.why and want in str(synth.explain(got, (lab["br"], lab["br"] + 2)))
+
+
+def test_a_read_past_the_song_set_through_a_table_no_song_reads_is_refused():
+    got, lab = synthesized(ELSEWHERE)
+    s = side(got, lab["br"], lab["br"] + 2)
+    assert s.outcome == "unread" and f"${lab['alt'] + 1:04X}" in s.why
+    assert not got.runs
+
+
 def test_synth_profile_times_each_pass_and_round(tmp_path, capsys, monkeypatch):
     """``tools/synth_profile.py`` times a saved song set's synth per pass and round, names the
     sides it searched, prints cProfile's top functions and saves its stats."""

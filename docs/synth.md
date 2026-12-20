@@ -184,7 +184,14 @@ The candidate's call is run once and checked in this order:
    dispatch table's load against its entries too, and a table's load against the song data
    of its table's extent too; any other load at an instruction the songs execute against
    that instruction's song loads, and a load at new code against the song set's whole
-   footprint.
+   footprint. A load past those reads is accepted where every such load goes through a base
+   (jennings' `bases`: an indexed load's operand, `(zp),Y`'s pointer word) the song set reads
+   through at that load and reads a byte the domain leaves alone (`fixed`, no code, volatile,
+   stack, dispatch table or object byte, none a song loads or play stores), which the
+   candidate does not set and the state holds at its image value, no store of the call
+   writing it first: a pattern read on past its end by an order the songs never give reads
+   the gap bytes the original player reads. These are named (`Run.overreads` as `(pc, base,
+   address)`, and the closing's `why`). A read through a base no song uses stays refused.
 5. It stores only to bytes of an object play stores into, the stack page, the volatile
    ranges, or the byte a direct (`zp` or `abs`) store names by its operand, where play never
    patches that instruction's bytes: play's own store of a byte its code names. Or it
