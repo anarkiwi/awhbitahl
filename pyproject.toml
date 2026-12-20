@@ -23,7 +23,7 @@ classifiers = [
 dependencies = [
     "jennings>=0.42.0",
     "cloudchaymber>=0.14.0",
-    "vagrant-moses>=0.45.0",
+    "vagrant-moses>=0.46.1",
     "numpy>=1.23",
     "tqdm>=4.60",
     "networkx>=3.0",
@@ -32,7 +32,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["vagrant-moses[images]>=0.45.0", "pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "black", "isort", "pylint", "maturin", "py65", "pysayme>=0.6.0"]
+dev = ["vagrant-moses[images]>=0.46.1", "pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "black", "isort", "pylint", "maturin", "py65", "pysayme>=0.6.0"]
 
 [project.entry-points.pytest11]
 awhbitahl_cov6502 = "awhbitahl.coverage.pytest_plugin"

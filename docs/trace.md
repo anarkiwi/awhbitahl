@@ -119,8 +119,14 @@ states = freerun.states(b"", None, frames, tape=tap, tape_play=(1,), inputs=keys
   Explicit calls and resumed registers take precedence. A VSF keeps its chip state.
 - `tape` takes TAP bytes or pulse lengths in cycles. `tape_play` schedules PLAY at
   zero-based frame numbers, or accepts pairs like `((1, True), (50, False))` to
-  press PLAY and then STOP. Button changes apply at the first instruction boundary
-  at or after each frame. Keyboard events in `inputs` still count cycles from the start.
+  press PLAY and then STOP. The native machine applies the key at the start of
+  the specified frame and preserves pending events when cloned.
+- `inputs=[(5, "freeze")]` presses the cartridge freeze button at the start of
+  frame 5. Other input events count cycles from the run's start.
+- `freerun.start(m, roms, cartridge=crt, tape=tap, tape_play=(1,), inputs=keys)`
+  boots and returns a caller-built machine configured with the same ROMs.
+  Run it directly with `m.run(m.cycle + frames * freerun.frame_cycles(m.ntsc))`
+  or pass it to `freerun.observe`.
 - `Facts.cart_reads[(pc, bank)]` lists data addresses read from ROML or ROMH.
   For each start, `Facts.banks[pc]` lists packed mappings. Bits 0–2 hold the CPU
   port, bits 3 and 4 indicate asserted EXROM and GAME, bit 5 selects cartridge
@@ -182,8 +188,8 @@ f = freerun.run(image, entry, frames, segments, inputs=press)
 f = freerun.run(image, entry, frames, segments, inputs=[(20_000, "joy", 2, inputs.JOY_FIRE)])
 ```
 
-`run`, `resume`, `play`, `states`, `stages` and `who_writes` take `inputs`, vagrant-moses
-input events `(cycle, kind, *args)`: `("key", row, col, down)`, `("joy", port, bits)` and
+`run`, `resume`, `play`, `states`, `stages` and `who_writes` take `inputs`
+including `(frame, "freeze")` and cycle-based events `(cycle, kind, *args)` such as `("key", row, col, down)`, `("joy", port, bits)` and
 `("restore", down)` (vagrant-moses `docs/c64.md`, *Joysticks, RESTORE and the input
 schedule*). `cycle` counts from the run's start: the machine's cycle when the traced run (or
 the run `states` cut) begins, the cycle `RunState.cycle` and `Stage.cycle` count from; for

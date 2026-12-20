@@ -141,3 +141,52 @@ end:
 def test_negative_button_frame_is_invalid(roms):
     with pytest.raises(ValueError, match="negative"):
         freerun.run(b"", None, 1, (), roms, tape=[100], tape_play=(-1,))
+
+
+@pytest.mark.parametrize("cart", [False, True])
+def test_start_digest(roms, cart):
+    options = (
+        {"cartridge": _autostart()}
+        if cart
+        else {
+            "tape": tape.write_tap(
+                tape.kernal_tape(_border_prg()[0], b"BORDER", leader=4000, data_leader=1500)
+            ),
+            "tape_play": (1, (3, False)),
+            "inputs": [(50, "joy", 1, inputs.JOY_FIRE)],
+        }
+    )
+    caller = Machine(roms=roms)
+    assert freerun.start(caller, roms, **options) is caller
+    cycles = 4 * freerun.frame_cycles()
+    caller.run(caller.cycle + cycles)
+    reference = Machine(roms=roms) if cart else freerun.boot(roms)
+    freerun.observe(reference, roms, cycles, **options)
+    assert caller.digest() == reference.digest()
+
+
+def test_freeze(roms):
+    image, _ = assemble("""
+.org $8000
+  .byte $09,$80,$09,$80,$C3,$C2,$CD,$38,$30
+idle:
+  JMP idle
+.org $8100
+  LDA #$07
+  STA $D020
+  JMP $E105
+.org $9FFA
+  .byte 0,$E1,0,$E1,0,$E1
+""")
+    chip = cartridge.Chip(cartridge.ROM, 0, 0x8000, bytes(image[0x8000:]))
+    cart = cartridge.Cartridge(cartridge.ACTION_REPLAY, 0, 1, "FREEZE", (chip,))
+
+    def run(frames):
+        return freerun.run(b"", None, frames, (), roms, cartridge=cart, inputs=[(5, "freeze")])
+
+    assert 0xE100 not in run(4).starts
+    facts = run(6)
+    assert 0xE100 in facts.starts
+    assert {bank & 0x58 for bank in facts.banks[0xE100]} == {0x50}
+    assert facts.accesses[0xE102, True] == [0xD020]
+    assert 7 in facts.writes[0xD020]

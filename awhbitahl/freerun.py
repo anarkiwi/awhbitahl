@@ -18,7 +18,6 @@ from vagrant_moses.machine import Machine
 from vagrant_moses.program import Program
 
 from ._run_host import Host as _Host
-from ._run_host import buttons as _buttons
 from ._run_host import frame_cycles
 from ._run_watch import NOWHERE
 from ._run_watch import Watched as _Watched
@@ -30,6 +29,7 @@ from .peripherals import (
     drive_facts,
     last_writes,
     lift,
+    media,
     prepare,
     snapshot,
     trace_drives,
@@ -55,6 +55,7 @@ __all__ = [
     "run",
     "snapshot",
     "stages",
+    "start",
     "states",
     "where",
     "who_writes",
@@ -107,16 +108,29 @@ def boot(roms, ntsc=False, cartridge=None):
     Raises:
       RuntimeError: the KERNAL does not reach ``READY`` within :data:`BOOT_CYCLES`.
     """
-    m = Machine(ntsc=ntsc, roms=roms)
+    return start(Machine(ntsc=ntsc, roms=roms), roms, cartridge=cartridge)
+
+
+def start(m, roms, *, cartridge=None, tape=None, tape_play=(), inputs=()):
+    """Boot a caller-built machine configured with ``roms`` and return it with media scheduled.
+
+    With a cartridge the run begins at reset, otherwise at BASIC READY. Tape key
+    times and freeze events count frames. Other input events count cycles.
+    """
     if cartridge is not None:
-        return _cartridge_reset(m, cartridge)
+        _cartridge_reset(m, cartridge)
+    else:
+        _ready(m, roms)
+    return media(m, tape, tape_play, inputs)
+
+
+def _ready(m, roms):
     m.reset(
         _byte(m, roms, mm.CPU_RESET_VECTOR, 7) | _byte(m, roms, mm.CPU_RESET_VECTOR + 1, 7) << 8
     )
     out = m.run_program(Program(BOOT_CYCLES).run_to([kernal.READY]))
     if out.status != "halt":
         raise RuntimeError("the KERNAL did not reach READY: %s" % (out,))
-    return m
 
 
 def _byte(m, roms, addr, bits):
@@ -172,14 +186,12 @@ def observe(
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     if cartridge is not None:
         _cartridge_reset(m, cartridge)
-    if inputs:
-        prepare(m, inputs)
+    media(m, tape, tape_play, inputs)
     idle = _idle(m, segments) if calls or repeat else None
     if idle is not None:
         _loop(m, idle)
         regs = {"pc": idle}
     host = _Host(m, regs, idle, calls, repeat, every)
-    host.buttons = _buttons(m, tape, tape_play)
     return _observe(m, roms, cycles, host, progress, end)
 
 
@@ -372,7 +384,8 @@ def run(
     """Facts of ``frames`` frames of a booted C64 with ``image``'s ``segments`` (``[lo, hi)``)
     placed, entered at ``entry`` from BASIC's idle state as ``SYS`` enters it; ``inputs`` are
     vagrant-moses input events ``(cycle, kind, *args)``, ``cycle`` counted from the run's start,
-    and ``drives`` ``(unit, model, disk)`` drives on the serial bus (``peripherals.attach``);
+    except ``(frame, "freeze")`` which counts frames.
+    ``drives`` specifies ``(unit, model, disk)`` drives on the serial bus (``peripherals.attach``);
     ``end`` gives ``(facts, state)``, with the :class:`RunState` where the run ended."""
     roms = real_roms() if roms is None else roms
     m = _placed(image, segments, roms, ntsc, cartridge)
@@ -433,7 +446,7 @@ def resume(
     ``port_data`` (else the booted machine's); ``chips``, an x64sc snapshot (VSF) the RAM
     came from, gives the chips' state and PAL or NTSC. ``inputs`` count from the resume."""
     roms = real_roms() if roms is None else roms
-    m, start = _resumed(image, regs, roms, ntsc, chips, cartridge)
+    m, registers = _resumed(image, regs, roms, ntsc, chips, cartridge)
     return _observed(
         m,
         roms,
@@ -441,7 +454,7 @@ def resume(
         inputs,
         drives,
         end,
-        regs=start,
+        regs=registers,
         progress=progress,
         tape=tape,
         tape_play=tape_play,
@@ -535,8 +548,8 @@ class _Cutter(_Host):
     each candidate in ``cand`` while it holds a byte the run wrote (a stage) and the decode a
     :meth:`probe` waits for."""
 
-    def __init__(self, m, start, idle, calls, cand=(), pcs=(), wrote=None):
-        super().__init__(m, start, idle, calls, None, 0)
+    def __init__(self, m, registers, idle, calls, cand=(), pcs=(), wrote=None):
+        super().__init__(m, registers, idle, calls, None, 0)
         self.t0 = m.cycle
         self.ref = u8(m.ram)
         self.wrote = np.zeros(0x10000, bool) if wrote is None else wrote
@@ -598,13 +611,10 @@ class _Plan(NamedTuple):
     idle: Optional[int]
     calls: list
     drives: tuple = ()
-    buttons: tuple = ()
 
     def host(self, m, cls=_Host, **kw):
         """A ``cls`` host of the run on ``m``, a clone of :attr:`m`."""
-        host = cls(m, self.regs, self.idle, self.calls, **kw)
-        host.buttons = self.buttons
-        return host
+        return cls(m, self.regs, self.idle, self.calls, **kw)
 
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
@@ -617,9 +627,9 @@ def _plan(image, entry, segments, roms, ntsc, chips, inputs, drives, cartridge, 
       ValueError: ``chips`` with an ``entry`` that is not a dict of registers.
     """
     drives = tuple(drives)
-    idle, calls, start = None, [], None
+    idle, calls, registers = None, [], None
     if isinstance(entry, dict):
-        m, start = _resumed(image, entry, roms, ntsc, chips, cartridge)
+        m, registers = _resumed(image, entry, roms, ntsc, chips, cartridge)
     else:
         if chips is not None:
             raise ValueError("chips resume a snapshot: entry must be a dict of registers")
@@ -627,9 +637,10 @@ def _plan(image, entry, segments, roms, ntsc, chips, inputs, drives, cartridge, 
         if entry is not None:
             idle = _idle(m, segments)
             _loop(m, idle)
-            start, calls = {"pc": idle}, [Call(entry)]
+            registers, calls = {"pc": idle}, [Call(entry)]
     prepare(m, inputs, drives)
-    return _Plan(m, start, idle, calls, drives, _buttons(m, tape, tape_play))
+    media(m, tape, tape_play, ())
+    return _Plan(m, registers, idle, calls, drives)
 
 
 def _candidates(plan, total, progress):
