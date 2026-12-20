@@ -147,6 +147,8 @@ def test_runs_split_where_under_io_or_the_step_changes():
 
 
 class _Copy:
+    pc = 0
+
     def __init__(self, cycle, dst, src, chip="ram", src_chip="ram"):
         self.cycle, self.dst, self.src, self.chip, self.src_chip = cycle, dst, src, chip, src_chip
         self.under_io = chip == "ram" and 0xD000 <= dst <= 0xDFFF
@@ -192,3 +194,23 @@ def test_recorder_keeps_memory_copies_at_live_cycles_and_counts_drops():
     m.log = [_Copy(15, 0x400, 0x1000)]
     assert rec.close() == ([[0x400, 0x1000, 2, False], [0x403, 0xE000, 1, False]], 5)
     assert m.armed is None
+
+
+@pytest.mark.parametrize("pc, source", [(0xFB41, 0xBD), (0xF51C, 0xA4)])
+def test_copy_under_kernal_loader(pc, source):
+    """The same store from RAM beneath the KERNAL is a program copy."""
+    image, labels = assemble(f"""
+.org $C000
+  SEI
+  LDA #$34
+  STA $01
+  LDA ${source:02X}
+  JMP ${pc:04X}
+end:
+.org ${pc:04X}
+  STA $0400
+done:
+  JMP done
+""")
+    facts = freerun.run(image, 0xC000, 1, [(0xC000, labels["end"]), (pc, labels["done"] + 3)])
+    assert [0x0400, source, 1, False] in facts.copies

@@ -55,25 +55,34 @@ class Recorder:
     (a mask of a cycle array) accepts; :meth:`take` keeps the log so far, often enough that
     fewer than ``limit`` copies wait."""
 
-    def __init__(self, m, live=None, limit=LIMIT):
+    def __init__(self, m, live=None, limit=LIMIT, *, loaders=()):
+        self.loaders, self.pending = loaders, []
         m.copies_arm(limit)
         self.m, self.live, self.keys = m, live, np.zeros(0, np.int64)
 
     def take(self):
         """Keep the distinct pairs of the copies logged since the last take."""
         rows = [
-            (c.cycle, c.dst, c.src, c.under_io)
+            (c.cycle, c.dst, c.src, c.under_io, (c.pc, c.src) in self.loaders)
             for c in self.m.copies(take=True)
             if c.chip == "ram" and c.src_chip in MEMORY
         ]
-        cycle, dst, src, under = np.array(rows, np.int64).reshape(-1, 4).T
+        cycle, dst, src, under, loader = np.array(rows, np.int64).reshape(-1, 5).T
         keep = np.ones(len(cycle), bool) if self.live is None else self.live(cycle)
-        self.keys = np.union1d(self.keys, _keys(dst[keep], src[keep], under[keep]))
+        keys = _keys(dst, src, under)
+        candidate = keep & (loader != 0)
+        if candidate.any():
+            self.pending.append((cycle[candidate], keys[candidate]))
+        self.keys = np.union1d(self.keys, keys[keep & ~candidate])
 
-    def close(self):
+    def close(self, in_rom=None):
         """``(runs, dropped)``: the runs of every pair kept and the copies the log dropped;
-        the recorder is disarmed."""
+        ``in_rom(cycles)`` identifies mapped ROM stores at loader sites. The recorder is disarmed.
+        """
         self.take()
         dropped = int(self.m.copies_dropped())
         self.m.copies_disarm()
+        if self.pending:
+            cycles, keys = map(np.concatenate, zip(*self.pending))
+            self.keys = np.union1d(self.keys, keys if in_rom is None else keys[~in_rom(cycles)])
         return runs(self.keys), dropped
