@@ -1,7 +1,8 @@
 """Exact repeated-call certificates over port-selected memory windows."""
 
+import hashlib
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from tqdm import tqdm
 
@@ -81,14 +82,50 @@ def trace(state, pc, machine, volatile=(), limit=facts.LIMIT):
     )
 
 
-def _part(state, pc, volatile, machine, limit, count):
+def identity(state, pc, machine, volatile):
+    """Identity of the entry, registers, RAM, mapping and independent volatile spans."""
+    m = components.machine(state)
+    image = hashlib.sha256(bytes(m.memory))
+    image.update(bytes((m.x, m.y, m.sp, m.p, machine.pull)))
+    image.update(repr((pc, sorted(map(tuple, volatile)), sorted(machine.io.items()))).encode())
+    for key, rom in sorted(machine.roms.items()):
+        image.update(repr((key, len(rom))).encode())
+        image.update(bytes(rom))
+    return image.hexdigest()
+
+
+def window(windows, bank, addr):
+    """Whether a banked address is in one of the map's overlay or output ranges."""
+    return any(
+        b == bank and lo <= addr < lo + (n if isinstance(n, int) else len(n))
+        for (b, lo), n in windows.items()
+    )
+
+
+def part(state, pc, volatile, machine, limit, count):
+    """One banked start state's certificate including its exact mapped provenance."""
     _, result = _orbit(state, pc, volatile, machine, limit, count)
     n, repeat, parts, banks, edges, at, fetches, *_ = result
     proof = {"entry": pc, "method": "banked", "calls": n, "repeat": repeat}
     if parts is not None:
         proof.update(method="banked-composed", cut=machine.cut, repeats=list(parts))
     acc = _group((q, w, a) for q, w, _, a in at)
+    fetched = _group((addr, value) for addr, _, value in fetches)
+    proof["form"] = "banked"
+    proof["start"] = identity(state, pc, machine, volatile)
+    proof["own"] = {
+        "edges": sorted(edges),
+        "fetches": {a: sorted(v) for a, v in fetched.items()},
+        "cells": {},
+        "live": [],
+        "dead": [],
+        "bank_pc": sorted(banks),
+        "bank_access": sorted(at),
+        "bank_fetch": sorted(fetches),
+    }
     return facts.Facts(
+        fetches={a: tuple(sorted(v)) for a, v in fetched.items()},
+        outputs=frozenset((b, a) for _, w, b, a in at if w and window(machine.io, b, a)),
         accesses=acc,
         states=(acc,),
         edges=frozenset(edges),
@@ -109,7 +146,7 @@ def certify(states, pc, volatile, machine, limit, calls):
         raise ValueError("expected one count per start and at least one start")
     volatile = list(volatile)
     return facts.joined(
-        _part(state, pc, volatile, machine, limit, count)
+        part(state, pc, volatile, machine, limit, count)
         for state, count in tqdm(
             zip(states, counts), total=len(states), desc="banked", unit="state"
         )
@@ -139,4 +176,41 @@ def measure(state, pc, machine, limit, max_cycles=facts.MAX_CYCLES, trace_calls=
     n, repeat, _, banks, _, accesses, fetches, _, _, _, cycles, logs = result
     return Measurement(
         n, repeat, cycles, _group(accesses), _group(fetches), frozenset(q for q, _ in banks), logs
+    )
+
+
+def omitted(song, syn):
+    """Synthetic stores without a certified store in that mapping or an output device."""
+    held = {(b, a) for (_, w, b), at in song.bank_accesses.items() if w for a in at}
+    held.update(syn.outputs)
+    return {
+        (q, b, a)
+        for (q, w, b), at in syn.bank_accesses.items()
+        if w
+        for a in at
+        if (b, a) not in held
+    }
+
+
+def join(song, syn):
+    """Join bank-qualified witnesses, projecting only the retained accesses."""
+    skip = omitted(song, syn)
+    mapped = facts.merge(song.bank_accesses, syn.bank_accesses)
+    accesses = [
+        (q, w, b, a)
+        for (q, w, b), at in mapped.items()
+        for a in at
+        if not w or (q, b, a) not in skip
+    ]
+    fetched = facts.merge(song.bank_fetches, syn.bank_fetches)
+    return replace(
+        song,
+        executed=song.executed | syn.executed,
+        edges=song.edges | syn.edges,
+        banks=facts.merge(song.banks, syn.banks),
+        bank_fetches=fetched,
+        bank_accesses=_group(accesses),
+        fetches=_group((a, v) for (a, _), vs in fetched.items() for v in vs),
+        accesses=_group((q, w, a) for q, w, _, a in accesses),
+        outputs=song.outputs | syn.outputs,
     )

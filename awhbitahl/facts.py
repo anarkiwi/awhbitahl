@@ -59,6 +59,7 @@ class Facts:
     banks: dict = None
     bank_accesses: dict = None
     bank_fetches: dict = None
+    outputs: frozenset = frozenset()
 
     def __or__(self, other):
         return union(self, other)
@@ -136,6 +137,12 @@ def _values(parts, images, name):
     part bounds, with the values of every part that bounds it. A part that does not drops
     the byte where it may change it; else, with ``images``, it adds the value its own holds
     there, and without them drops the byte where it reads it."""
+    if name == "fetches" and parts and all(p.bank_fetches is not None for p in parts):
+        out = {}
+        for part in parts:
+            for (addr, _), values in part.bank_fetches.items():
+                out.setdefault(addr, set()).update(values)
+        return {a: tuple(sorted(v)) for a, v in out.items()}
     if any(getattr(p, name) is None for p in parts):
         return None
     left = [_unbound(p, m, name) for p, m in zip(parts, images or ())]
@@ -198,7 +205,8 @@ def exactness(by, prefix_calls, **checked):
 
 
 #: The kinds of element a :class:`Facts` holds (docs/factsources.md).
-KINDS = ("executed", "edge", "access", "slot", "base", "cell", "fetch", "scratch")
+MAPPED = ("bank_pc", "bank_access", "bank_fetch")
+KINDS = ("executed", "edge", "access", "slot", "base", "cell", "fetch", "scratch") + MAPPED
 
 
 def _keyed(placed, wide):
@@ -217,6 +225,9 @@ def elements(facts):
         "cell": {(a, v) for a, vs in (facts.cells or {}).items() for v in vs},
         "fetch": {(a, v) for a, vs in (facts.fetches or {}).items() for v in vs},
         "scratch": {(a,) for a in facts.scratch or ()},
+        "bank_pc": {(pc, b) for pc, banks in (facts.banks or {}).items() for b in banks},
+        "bank_access": _keyed(facts.bank_accesses, False),
+        "bank_fetch": _keyed(facts.bank_fetches, False),
     }
 
 
@@ -297,6 +308,7 @@ def joined(parts, images=None, apart=False):
         _values(parts, images, "fetches"),
         reduce(_entries, got["entry"]) if got["entry"] else None,
         reduce(frozenset.union, got["driver"]) if got["driver"] else None,
+        outputs=frozenset().union(*(p.outputs for p in parts)),
         **{
             name: (
                 reduce(merge, (getattr(p, name) for p in parts), {})

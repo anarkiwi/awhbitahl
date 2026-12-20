@@ -428,3 +428,34 @@ copy-asymmetry and varied-unproven causes in synth were fixed; neither is a synt
 - emomyst, copy-asymmetry: `$1A13->$1A15` is `unreachable`. `CLC` makes the branch always
   taken, and its patched offset comes from a dispatch table with no zero entry, so its
   targets never include `$1A15`; `$1951`'s table holds a zero entry and its side closes.
+
+## Port-selected memory
+
+Pass the same `banked.Map`, entry images, entry PC and independent volatile
+spans to certification and synthesis. Declare mapped I/O on the map so that
+RAM behind a disabled device stays readable.
+
+```python
+song = runfacts.certify(images, play, (), machine=mapping)
+result = synth.synth(states, play, (), song, machine=mapping, verify=check_call)
+joined = synth.join(song, result)
+```
+
+Each state supplies its certified image and optionally the bytes written by
+init. Each certificate identifies the starting registers, RAM and map.
+The mapped search starts from the initialized entry of each song and from
+accepted synthetic entries. It uses the branch condition's satisfying bit
+masks for direct and indexed RAM reads. It keeps the port, stack, ROM,
+executed bytes, init and play stores, and bytes differing between songs fixed.
+A mapped call must return, take the requested edge and avoid reads of output
+devices. The optional `verify(run)` callback receives the witness before
+acceptance. Raise an exception to reject an analysis if independent execution
+disagrees. Each accepted call supplies the next frontier. A side that the
+search cannot witness stays open. There is no claim that a synthetic entry
+occurs naturally in the song.
+
+`factsources.Sources` identifies the song state or synthetic run behind each
+`bank_pc` (PC, mapping), `bank_fetch` (address, mapping, value) and
+`bank_access` (PC, store, mapping, address). The join retains mapped device
+writes. A synthetic RAM store requires a certified store in the same mapping
+at that address. This check precedes projecting away the mapping.
