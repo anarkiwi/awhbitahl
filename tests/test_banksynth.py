@@ -83,3 +83,9 @@ def test_bank_specific_state_provenance():
     for bank, label in ((7, "0"), (5, "1")):
         row = src.record("bank_access", (ENTRY, False, bank, 0xA000))
         assert [o["state"] for o in row["origins"]] == [label]
+
+
+def test_multi_root_relation():
+    got = solve(state("a5fb 45fc 45fd 45fe 45ff d001 ea 60"))
+    (run,) = got.runs
+    assert run.changed == ((0xFB, 1, 1),)

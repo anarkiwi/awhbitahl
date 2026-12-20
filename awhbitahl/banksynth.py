@@ -131,7 +131,7 @@ def solve(states, pc, volatile, song, machine, verify, quiet):
         rounds += 1
         for side in tqdm(sides, desc="banked sides", unit="side", disable=quiet):
             key = side[:2]
-            need = frontier.need(image, both.executed, both.edges, side, fetches=dynamic)
+            need = frontier.need(image, both.executed, both.edges, side, fetches=dynamic, rows=True)
             found, attempts, why = _find(
                 sources, need, reads, variable, machine, volatile, pc, verify, rounds
             )
