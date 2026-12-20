@@ -11,13 +11,22 @@ from cloudchaymber import frontier as FR
 from cloudchaymber import masks
 from cloudchaymber.flow.lattice import ByteSet
 from cloudchaymber.flow.memory import INDEXED
-from cloudchaymber.isa import OPCODES
+from cloudchaymber.isa import OPCODES, s8
 
 from awhbitahl import components as C
 from awhbitahl.facts import footprint
 from awhbitahl.layout import flat
 
-__all__ = ["Domain", "base_key", "dispatched", "domain", "memory", "proof_args", "accesses_of"]
+__all__ = [
+    "Domain",
+    "base_key",
+    "dispatched",
+    "domain",
+    "memory",
+    "proof_args",
+    "accesses_of",
+    "selected",
+]
 
 
 class Domain(NamedTuple):
@@ -27,8 +36,10 @@ class Domain(NamedTuple):
     set's footprint, ``storable`` the bytes a synthetic run may store outside the stack
     page and the volatile ranges, ``targets`` ``{pc: targets}`` the patched transfers'
     targets of the dispatch tables, ``constant`` the bytes play never stores that every
-    state holds alike outside the stack page and the volatile ranges, and ``code`` the song
-    set's instruction bytes."""
+    state holds alike outside the stack page and the volatile ranges, ``code`` the song set's
+    instruction bytes, ``pointers`` the dispatch tables' bytes (:func:`_pointers`) and ``kept``
+    the values of the played bytes no certified call stores, stored for the proof only;
+    ``owned`` the bytes of every object and table extent."""
 
     stored: frozenset
     held: dict
@@ -43,6 +54,9 @@ class Domain(NamedTuple):
     targets: dict
     constant: np.ndarray
     code: np.ndarray
+    pointers: np.ndarray = None
+    kept: dict = None
+    owned: np.ndarray = None
 
     def variable(self):
         """The addresses a synthetic state may change, as ascending ranges."""
@@ -73,12 +87,17 @@ class Domain(NamedTuple):
         return bool(self.song[a])
 
     def kind(self, a):
-        """``stored``, ``init-only``, ``song data`` or ``fixed``."""
+        """``stored``, ``init-only``, ``played``, ``song data``, ``dispatch table`` or
+        ``fixed``."""
         if a in self.init:
             return "init-only"
         if a in self.held:
             return "stored"
-        return "song data" if self.song[a] else "fixed"
+        if a in (self.kept or ()):
+            return "played"
+        if self.song[a]:
+            return "song data"
+        return "dispatch table" if self.pointers is not None and self.pointers[a] else "fixed"
 
 
 def memory(state):
@@ -151,8 +170,43 @@ def dispatched(dispatch):
     return {k: sorted(v) for k, v in targets.items()}, reads
 
 
+def selected(dispatch, image):
+    """Per dispatch table of ``dispatch``: ``(loads, {target: entries})``, each operand byte's
+    load as ``(pc, base)`` and the entries giving each target where ``image``'s tables hold
+    them, the operand bytes no load takes as ``image`` holds them."""
+    out = []
+    for d in dispatch:
+        pc = d["pc"]
+        rel = OPCODES[image[pc]][1] == "rel"
+        by = {}
+        for i in d["entries"]:
+            opd = [image[(pc + k) & 0xFFFF] for k in range(1, 2 if rel else 3)]
+            for a, (_, base, _, _) in zip(d["operands"], d["loads"]):
+                opd[a - pc - 1] = image[(base + i) & 0xFFFF]
+            t = (pc + 2 + s8(opd[0])) & 0xFFFF if rel else opd[0] | opd[1] << 8
+            by.setdefault(t, []).append(i)
+        out.append((tuple((q, base) for q, base, _, _ in d["loads"]), by))
+    return out
+
+
+def _pointers(dispatch, tables):
+    """The mask of the handler tables' bytes: each dispatch load's entries and extent, and the
+    table bytes (``tables``) of a load that is a dispatch's."""
+    out = np.zeros(0x10000, bool)
+    _, reads = dispatched(dispatch)
+    for base, entries in reads.values():
+        out[[(base + i) & 0xFFFF for i in entries]] = True
+    for d in dispatch:
+        for _, _, lo, hi in d["loads"]:
+            out[np.arange(lo, hi) & 0xFFFF] = True
+    for q, at in tables:
+        if q in reads:
+            out[np.asarray(at, np.int64) & 0xFFFF] = True
+    return out
+
+
 def domain(
-    states, facts, volatile, pc, objects=(), dispatch=(), tables=(), played=()
+    states, facts, volatile, pc, objects=(), dispatch=(), tables=(), played=(), solved=None
 ):  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     """The :class:`Domain` of the song set ``states`` (start states, the first the image)
     whose certified facts of entry ``pc`` are ``facts``; ``objects`` the memory objects
@@ -160,9 +214,11 @@ def domain(
     bytes play never stores variable over the values of those it does; ``dispatch``
     darc-cyty's dispatch tables; ``tables`` ``[(pc, addresses)]`` each load's table bytes,
     those of them that are song data loads there may read (docs/synth.md, *Objects and
-    dispatch tables*); ``played`` bytes some run of play stores, certified or not, which are
-    not song data: where no certified call stores one, it holds the states' values."""
-    mems = [memory(s) for s in states]
+    dispatch tables*), a dispatch's handler tables never song data nor varied; ``played`` bytes
+    some run of play stores, certified or not, which are then neither song data nor an object's
+    varied bytes: where no certified call stores one, it holds the states' values. ``solved``
+    keeps the stored bits per the stored and fixed bytes, for one song set's domains."""
+    mems, played = [memory(s) for s in states], frozenset(played)
     loaded, written, code = footprint(facts, mems[0])
     vol = masks.mask(volatile)
     keep = ~vol
@@ -172,26 +228,44 @@ def domain(
     by_init = set(np.flatnonzero(differ).tolist())
     for s in states:
         by_init.update(getattr(s, "stored", None) or ())
-    song = loaded & ~written & ~code & keep
+    pointers = _pointers(dispatch, tables)
+    song = loaded & ~written & ~code & keep & ~pointers
     song[sorted(by_init)] = False
     song[sorted(played)] = False
-    mates = {a: m for a, m in _mates(written, keep, objects).items() if not song[a]}
+    mates = {
+        a: m
+        for a, m in _mates(written, keep, objects).items()
+        if not song[a] and a not in played and not pointers[a]
+    }
     stored = frozenset(np.flatnonzero(written & keep).tolist()) | frozenset(mates)
-    init_only = [a for a in sorted(by_init) if keep[a] and a not in stored and not code[a]]
+    kept = frozenset(a for a in played if keep[a] and not written[a] and not code[a]) - stored
+    init_only = [
+        a
+        for a in sorted(by_init)
+        if keep[a] and a not in stored and not code[a] and not pointers[a]
+    ]
     init = {a: tuple(sorted(set(at[:, a].tolist()))) for a in init_only if differ[a]}
     fixed = frozenset(a for a in init_only if not differ[a])
+    fixed |= frozenset(np.flatnonzero(pointers & keep & ~written & ~differ).tolist())
     targets, reads = dispatched(dispatch)
-    held = FR.stored_bits(
-        mems[0],
-        facts.executed,
-        facts.edges,
-        [pc],
-        **proof_args(mems, facts, volatile, stored, fixed),
-        writes=accesses_of(facts, True),
-        targets=targets,
-    )
+    key = ("domain", frozenset(stored | kept), fixed)
+    if solved is None or key not in solved:
+        got = FR.stored_bits(
+            mems[0],
+            facts.executed,
+            facts.edges,
+            [pc],
+            **proof_args(mems, facts, volatile, stored | kept, fixed),
+            writes=accesses_of(facts, True),
+            targets=targets,
+        )
+        if solved is None:
+            solved = {}
+        solved[key] = got
+    held = dict(solved[key])
     for a, mine in mates.items():
         held[a] = held.get(a, 0) | functools.reduce(operator.or_, (held.get(b, 0) for b in mine))
+    kept = {a: held.pop(a) for a in kept if a in held}
     reach = {}
     for q, addrs in accesses_of(facts, False).items():
         reach.setdefault(base_key(mems[0], q), set()).update(addrs)
@@ -204,7 +278,25 @@ def domain(
         reach.setdefault(base_key(mems[0], q), set()).update(at[free[at]].tolist())
     reach = {k: frozenset(v) for k, v in reach.items()}
     room = _storable(written, keep, objects)
+    owned = np.zeros(0x10000, bool)
+    for o in list(objects) + [at for _, at in tables]:
+        owned[np.fromiter(o, np.int64) & 0xFFFF] = True
     constant = keep & ~room & ~differ
     return Domain(
-        stored, held, song, init, fixed, loaded, written, reach, vol, room, targets, constant, code
+        stored,
+        held,
+        song,
+        init,
+        fixed,
+        loaded,
+        written,
+        reach,
+        vol,
+        room,
+        targets,
+        constant,
+        code,
+        pointers,
+        kept,
+        owned,
     )

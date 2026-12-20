@@ -3,6 +3,9 @@ side closed by a run that changes only the bits it needs, proven unreachable, ne
 address no state reads, or reached only in a later frontier."""
 
 import dataclasses
+import importlib
+import pathlib
+import pickle
 
 import fixtures as X
 import numpy as np
@@ -10,7 +13,7 @@ import progs as W
 import pytest
 
 from awhbitahl import facts as F
-from awhbitahl import planned, synth, synthcopies, synthdomain
+from awhbitahl import planned, synth, synthcopies, synthdomain, synthexplain, synthmemo
 from awhbitahl.provenance import State
 
 #: A song-data arm: the table's entries never set bit 7, which the store's arm needs.
@@ -254,13 +257,14 @@ sel:    .byte 1
 """
 
 
-def test_arm_storing_an_unstored_byte_stays_open():
-    """Every change that takes the arm stores, through an index, a byte no song stores: the
-    side stays open and its reason counts the refusals."""
-    got, labels = synthesized(STORES)
-    s = side(got, labels["br"], labels["arm"])
-    assert s.outcome == "open" and "stores outside play's stores and objects" in s.why
-    assert s.tried["situations"] == 2 and s.tried["certified"] == 0
+def test_an_unrun_arm_storing_a_byte_no_song_reads_is_admitted():
+    """The arm no certified call runs stores, through an index, a byte no song stores, reads
+    or keeps in an object: the run is admitted, its store named; with no object, voice 0's
+    counter is admitted the same way."""
+    for got, labels in (synthesized(STORES), voices(lambda lab: [])):
+        s = side(got, labels["br"], labels["arm"])
+        (run,) = got.runs
+        assert s.outcome == "closed" and run.admitted and "admits" in s.why
 
 
 #: Per-voice counters: the songs only ever step voice 1's, and the arm steps voice 0's
@@ -300,15 +304,14 @@ def test_arm_storing_another_entry_of_a_stored_object_is_closed():
 @pytest.mark.parametrize(
     "objects",
     [
-        lambda lab: [],
         lambda lab: [range(lab["cnt"], lab["cnt"] + 1)],
         lambda lab: [range(lab["cnt"], lab["cnt"] + 1), [lab["cnt"] + 1, lab["sel"]]],
     ],
-    ids=["none", "unstored-object", "other-object"],
+    ids=["unstored-object", "other-object"],
 )
 def test_arm_storing_an_object_no_song_stores_into_stays_open(objects):
-    """Voice 0's counter alone, as an object or with none, is no object the songs store
-    into: the run is refused."""
+    """Voice 0's counter alone as an object is no object the songs store into: the run is
+    refused."""
     got, labels = voices(objects)
     s = side(got, labels["br"], labels["arm"])
     assert s.outcome == "open" and "stores outside play's stores and objects" in s.why
@@ -530,6 +533,56 @@ def test_a_dispatch_needs_its_table_and_the_counters_object(objects, dispatch):
         assert all(s.branch != lab["go"] for s in got.sides)
 
 
+#: :data:`DISPATCH` with ``hd2`` one bit of ``hd0``'s low byte away, stepping the counter's
+#: other byte directly, and the command's bit 0 alone its index.
+REWRITE = DISPATCH.replace(
+    "hd1:    RTS\nhd2:    LDX #$01\nst:     INC cnt,X\n        RTS\n",
+    "hd2:    NOP\n        NOP\nst:     INC cnt+1\n        RTS\nhd1:    RTS\n",
+).replace("LDA song,Y\n        TAX", "LDA song,Y\n        AND #$01\n        TAX")
+
+
+def test_a_handler_only_a_rewritten_table_reaches_is_unreachable():
+    """The index takes only 0 or 1; the entry whose low byte one bit gives ``hd2`` is a handler
+    table's, never song data, so no run changes the tables, and the operand's stored bits by the
+    code alone never hold ``hd2``'s low byte."""
+    img, lab = W.assemble(REWRITE, 0x1000)
+    assert lab["hd2"] == lab["hd0"] + 4
+    other = bytearray(img)
+    other[lab["song"] : lab["song"] + 2] = bytes((1, 0))
+    mems = [bytes(img), bytes(other)]
+    facts = planned.certify(mems, lab["play"], [W.IO])
+    table = {
+        "pc": lab["go"],
+        "operands": [lab["go"] + 1, lab["go"] + 2],
+        "loads": [(lab["ld"], lab["tlo"], lab["tlo"], lab["tlo"] + 3)]
+        + [(lab["lh"], lab["thi"], lab["thi"], lab["thi"] + 3)],
+        "entries": [0, 1, 2],
+        "targets": [lab["hd0"], lab["hd1"], lab["hd2"]],
+    }
+    got = synth.synth(
+        [State(f"s{k}", m, ()) for k, m in enumerate(mems)],
+        lab["play"],
+        [W.IO],
+        facts,
+        objects=[range(lab["cnt"], lab["cnt"] + 2)],
+        dispatch=[table],
+        quiet=True,
+    )
+    s = side(got, lab["go"], lab["hd2"])
+    assert (
+        s.outcome == "unreachable"
+        and s.why == f"operand ${lab['go'] + 1:04X} never holds ${lab['hd2'] & 0xFF:02X}"
+    )
+    assert not any(lab["tlo"] <= loc < lab["thi"] + 3 for r in got.runs for loc, _, _ in r.changed)
+    dom = synthdomain.domain(mems, facts, [W.IO], lab["play"], dispatch=[table])
+    assert (
+        dom.kind(lab["tlo"]) == "dispatch table" and not dom.song[lab["tlo"] : lab["thi"] + 3].any()
+    )
+    assert synthdomain.domain(mems, facts, [W.IO], lab["play"]).kind(lab["tlo"]) == "song data"
+    marked = synthdomain._pointers([table], [(lab["ld"], [0x2000]), (lab["play"], [0x2001])])
+    assert marked[0x2000] and not marked[0x2001]
+
+
 def test_domain_varies_an_unstored_byte_of_a_stored_object_over_its_mates():
     """The counter byte play never stores is variable over the values the other holds, and
     the dispatch tables' targets are the domain's."""
@@ -590,18 +643,18 @@ lim:    .byte $03
 
 def test_a_byte_only_an_arm_s_own_store_writes_is_not_song_data():
     """``cnt`` is loaded and never stored by a certified call, but the arm's ``DEC`` names
-    it: it is play's own state, not song data, so it holds its states' ``$FF`` and the arm
-    behind its bit 7 stays open with no run."""
+    it: it is play's own state, not song data, so it holds its states' ``$FF``, which its own
+    stores never change, and the arm behind its bit 7 is unreachable with no run."""
     got, labels = synthesized(COUNTDOWN)
     s = side(got, labels["br"], labels["arm"])
-    assert s.outcome == "open"
+    assert s.outcome == "unreachable"
     assert got.runs == ()
     img, _ = W.assemble(COUNTDOWN, 0x1000)
     facts = planned.certify([bytes(img)], labels["play"], [W.IO])
     dom = synthdomain.domain([bytes(img)], facts, [W.IO], labels["play"])
     assert dom.kind(labels["cnt"]) == "song data"
     played = synthdomain.domain([bytes(img)], facts, [W.IO], labels["play"], played=[labels["cnt"]])
-    assert played.kind(labels["cnt"]) == "fixed"
+    assert played.kind(labels["cnt"]) == "played" and labels["cnt"] not in played.held
     assert played.kind(labels["lim"]) == dom.kind(labels["lim"])
 
 
@@ -678,25 +731,26 @@ spare:  .byte 0
 
 
 #: Two copies of a compare on a voice's song byte. Voice 0's has a join just before its
-#: compare (the songs take its gate both ways), so its chain is the compare alone and no
-#: candidate of its own sets its byte; voice 1's chain reaches its byte.
+#: compare (the songs take its gate both ways), so its chain is the compare alone; voice 1's
+#: chain reaches its byte. Voice 1's copy comes first, so its side closes before voice 0's
+#: is searched, and voice 0's tries the carried change before its own candidates.
 COPIES = """
 play:   LDX cur
-        LDA m0
-        CPX #$00
-        BEQ j0
-        NOP
-j0:     CMP #$05
-b0:     BNE n0
-a0:     STA $C000
-n0:     LDA m1
+        LDA m1
         CPX #$07
         BEQ j1
         NOP
 j1:     CMP #$05
 b1:     BNE n1
 a1:     STA $C001
-n1:     LDA cur
+n1:     LDA m0
+        CPX #$00
+        BEQ j0
+        NOP
+j0:     CMP #$05
+b0:     BNE n0
+a0:     STA $C000
+n0:     LDA cur
         EOR #$01
         STA cur
         RTS
@@ -921,6 +975,961 @@ def test_a_self_modifying_count_in_three_copies():
     assert synth.unproven(facts, got) == {labels["i1"]: frozenset({labels["o1"] + 1})}
 
 
+#: A ``JSR`` whose operand play patches from a table entry before a join: the chain to the
+#: ``JSR`` holds only the operand, stored in the call before it is read.
+PATCHED_JOIN = """
+play:   LDX cur
+ld:     LDA tab,X
+        STA go+1
+        CPX #$01
+        BEQ join
+        NOP
+join:   LDY #$00
+go:     JSR hd0
+        INX
+        CPX #$02
+        BNE keep
+        LDX #$00
+keep:   STX cur
+        RTS
+cur:    .byte 0
+tab:    .byte lo(hd0),lo(hd1)
+        .org $1100
+hd0:    RTS
+hd1:    RTS
+        .byte $60,$60,$60,$60,$60
+hd2:    STA $C000
+        RTS
+"""
+
+
+def test_a_handler_no_table_entry_names_is_unreachable():
+    """The handler no table entry names is unreachable: the table is a dispatch's, so the
+    operand never holds its low byte, and no run sets an entry to it."""
+    img, lab = W.assemble(PATCHED_JOIN, 0x1000)
+    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
+    table = {
+        "pc": lab["go"],
+        "operands": [lab["go"] + 1],
+        "loads": [(lab["ld"], lab["tab"], lab["tab"], lab["tab"] + 2)],
+        "entries": [0, 1],
+        "targets": [lab["hd0"], lab["hd1"], lab["hd2"]],
+    }
+    got = synth.synth(
+        [State("song", bytes(img), (), ())],
+        lab["play"],
+        [W.IO],
+        facts,
+        dispatch=[table],
+        quiet=True,
+    )
+    s = side(got, lab["go"], lab["hd2"])
+    assert (
+        s.outcome == "unreachable"
+        and s.why == f"operand ${lab['go'] + 1:04X} never holds ${lab['hd2'] & 0xFF:02X}"
+    )
+    assert all(loc not in (lab["tab"], lab["tab"] + 1) for r in got.runs for loc, _, _ in r.changed)
+
+
+#: A handler a patched ``JMP`` reaches in one of two calls; its branch tests a byte both
+#: calls read alike before the ``JMP``.
+DISPATCHED_TEST = """
+play:   LDX cur
+        LDA tlo,X
+        STA go+1
+        LDA val
+go:     JMP hd0
+hd0:    JMP next
+hd1:
+br:     BEQ arm
+        JMP next
+arm:    STA $C000
+next:   INX
+        CPX #$02
+        BNE keep
+        LDX #$00
+keep:   STX cur
+        RTS
+cur:    .byte 0
+val:    .byte 5
+tlo:    .byte lo(hd0),lo(hd1)
+"""
+
+
+def test_a_side_past_a_patched_jump_is_tried_where_the_jump_reaches_it():
+    """The situations of the handler's side are the calls the ``JMP`` sends there, not every
+    call making the chain's accesses before it: the call that runs the handler closes it."""
+    got, lab = synthesized(DISPATCHED_TEST)
+    s = side(got, lab["br"], lab["arm"])
+    assert s.outcome == "closed"
+    (run,) = [r for r in got.runs if r.side == (lab["br"], lab["arm"])]
+    assert run.changed == ((lab["val"], 0xFF, 0),)
+
+
+#: Two copies of a self-modifying test: the songs run copy 1, which counts its operand, and
+#: never copy 0, whose operand only a synthetic run's ``INC`` stores.
+COPY_OPERANDS = """
+play:   LDA flag
+br:     BEQ one
+zero:   LDY #$00
+b0:     BNE a0
+        INC zero+1
+        RTS
+a0:     STA $C000
+        RTS
+one:    LDY #$00
+b1:     BNE a1
+        INC one+1
+        RTS
+a1:     STA $C001
+        RTS
+flag:   .byte 0
+"""
+
+
+def test_no_run_varies_an_object_s_byte_only_a_synthetic_store_writes():
+    """Copy 0's operand is an object's byte play never stores; once a run's ``INC`` stores
+    it, it holds the states' value, as a song-data byte would, and no run varies it."""
+    img, lab = W.assemble(COPY_OPERANDS, 0x1000)
+    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
+    ops = (lab["zero"] + 1, lab["one"] + 1)
+    got = synth.synth(
+        [State("song", bytes(img), (), ())],
+        lab["play"],
+        [W.IO],
+        facts,
+        objects=[ops],
+        quiet=True,
+    )
+    assert side(got, lab["br"], lab["zero"]).outcome == "closed"
+    bad = set().union(*synth.unproven(facts, got).values())
+    assert bad == {ops[0]}
+    assert not [loc for r in got.runs for loc, _, _ in r.changed if loc in bad]
+    assert side(got, lab["b0"], lab["a0"]).outcome != "closed"
+
+
+def test_synth_side_traces_a_saved_song_set(tmp_path, capsys, monkeypatch):
+    """``tools/synth_side.py`` prints the named side's need, its candidates and its outcome,
+    and pickles the result it traced."""
+    monkeypatch.syspath_prepend(str(pathlib.Path(__file__).parent.parent / "tools"))
+    synth_side = importlib.import_module("synth_side")
+    img, lab = W.assemble(SONG_DATA, 0x1000)
+    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
+    saved = tmp_path / "song.pkl"
+    saved.write_bytes(
+        pickle.dumps(
+            {
+                "play": lab["play"],
+                "volatile": [W.IO],
+                "states": [("song", bytes(img), ())],
+                "facts": tuple(getattr(facts, f.name) for f in dataclasses.fields(facts)),
+            }
+        )
+    )
+    out = tmp_path / "synth.pkl"
+    side_arg = f"${lab['br']:04X}:${lab['arm']:04X}"
+    assert synth_side.main([str(saved), side_arg, "--out", str(out)]) == 0
+    text = capsys.readouterr().out
+    assert f"${lab['br']:04X}->${lab['arm']:04X} need:" in text
+    assert "accepted" in text and f"${lab['br']:04X}->${lab['arm']:04X} closed" in text
+    assert synth_side.parse_side("0x10") == (0x10, None)
+    assert synthexplain.changes_text(((synth.REG + 1, 1, 1),)) == "x&01=01"
+    assert side(pickle.loads(out.read_bytes()), lab["br"], lab["arm"]).outcome == "closed"
+
+
+#: A pattern read through ``($02),Y`` until a byte other than the $7E marker, which skips the
+#: byte after it: a marker as the last entry reads on past the pattern, into gap bytes.
+OVERRUN = """
+play:   LDY idx
+rd:     LDA ($02),Y
+        INY
+        CMP #$7E
+br:     BNE got
+        INY
+        BNE rd
+got:    CMP #$7F
+        BNE keep
+        LDY #$00
+keep:   STY idx
+        RTS
+idx:    .byte 0
+pat:    .byte 1,$7F
+gap:    .byte 5,5
+        .org $0002
+        .byte lo(pat), hi(pat)
+"""
+#: The marker's next byte read through a table no song reads at that load.
+ELSEWHERE = OVERRUN.replace("        INY\n        BNE rd", "        LDA alt,Y").replace(
+    "gap:    .byte 5,5", "gap:    .byte 5,5\nalt:    .byte 5,5,5,5"
+)
+
+
+def test_a_marker_reading_on_past_the_pattern_through_its_pointer_is_accepted():
+    """The marker set as the pattern's first entry reads the gap byte past it through the
+    pattern's own pointer, at its image value: accepted and certified, the read recorded."""
+    got, lab = synthesized(OVERRUN)
+    s = side(got, lab["br"], lab["br"] + 2)
+    assert s.outcome == "closed"
+    (run,) = [r for r in got.runs if r.side == (lab["br"], lab["br"] + 2)]
+    assert run.overreads == ((lab["rd"], lab["pat"], lab["gap"]),) and run.facts is not None
+    want = (
+        f"reads past the song set ${lab['gap']:04X} at ${lab['rd']:04X} through ${lab['pat']:04X}"
+    )
+    e = synth.explain(got, lab["br"], lab["br"] + 2)
+    assert want in s.why and want in str(e) and e["overreads"] == run.overreads
+
+
+def test_a_read_past_the_song_set_through_a_table_no_song_reads_is_refused():
+    got, lab = synthesized(ELSEWHERE)
+    s = side(got, lab["br"], lab["br"] + 2)
+    assert s.outcome == "unread" and f"${lab['alt'] + 1:04X}" in s.why
+    assert not got.runs
+
+
+def test_synth_profile_times_each_pass_and_round(tmp_path, capsys, monkeypatch):
+    """``tools/synth_profile.py`` times a saved song set's synth per pass and round, names the
+    sides it searched, prints cProfile's top functions and saves its stats."""
+    monkeypatch.syspath_prepend(str(pathlib.Path(__file__).parent.parent / "tools"))
+    synth_profile = importlib.import_module("synth_profile")
+    for owner, name, _ in synth_profile.TIMED:
+        monkeypatch.setattr(owner, name, getattr(owner, name))
+    for name in ("tier",):
+        monkeypatch.setattr(synth._Search, name, getattr(synth._Search, name))
+    monkeypatch.setattr(synth, "_search", synth._search)
+    monkeypatch.setattr(synth, "_rounds", synth._rounds)
+    monkeypatch.setattr(synthmemo, "Memo", synthmemo.Memo)
+    img, lab = W.assemble(SONG_DATA, 0x1000)
+    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
+    saved = tmp_path / "song.pkl"
+    saved.write_bytes(
+        pickle.dumps(
+            {
+                "play": lab["play"],
+                "volatile": [W.IO],
+                "states": [("song", bytes(img), ())],
+                "facts": tuple(getattr(facts, f.name) for f in dataclasses.fields(facts)),
+            }
+        )
+    )
+    dump = tmp_path / "synth.prof"
+    assert synth_profile.main([str(saved), "--top", "5", "--dump", str(dump)]) == 0
+    text = capsys.readouterr().out
+    assert "pass round" in text and "tier0" in text and "frontier" in text
+    assert "pass 1: 1 sides searched, 0 decided in pass 0" in text
+    assert "function calls" in text and dump.stat().st_size
+
+
+def test_synth_sets_capture_a_song_set_and_explain_each_side(tmp_path, capsys, monkeypatch):
+    """``tools/synth_sets.py`` saves synth's arguments where a caller runs it, and explains
+    every side of the saved set as synth on the originals does."""
+    monkeypatch.syspath_prepend(str(pathlib.Path(__file__).parent.parent / "tools"))
+    synth_sets = importlib.import_module("synth_sets")
+    img, lab = W.assemble(NESTED, 0x1000)
+    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
+    with synth_sets.capture(tmp_path / "sets", "nested"):
+        got = synth.synth([bytes(img)], lab["play"], [W.IO], facts, quiet=True)
+    assert synth.synth.__name__ == "synth"
+    saved = tmp_path / "sets" / "nested.pkl"
+    assert synth_sets.main([str(saved)]) == 0
+    out, err = capsys.readouterr()
+    want = [str(synth.explain(got, s.branch, s.target)) for s in got.sides]
+    assert out.splitlines()[0] == "=== nested: {'closed': 2}"
+    assert all(w in out for w in want) and len(want) == 2
+    assert "nested synth seconds" in err
+
+
+#: A command stream: each command byte steps an operand down, then the note's ``INC`` of it
+#: counts back; only two commands in one call leave it other than 0 after the ``INC``.
+TWO_COMMANDS = """
+play:   LDY cur
+next:   LDA stream,Y
+cmd:    BPL note
+        INY
+        DEC op+1
+        JMP next
+note:
+op:     LDX #$00
+skip:   BEQ done
+        INC op+1
+br:     BEQ done
+arm:    STA $C000
+done:   LDY cur
+        INY
+        CPY #$03
+        BNE keep
+        LDY #$00
+keep:   STY cur
+        RTS
+cur:    .byte 0
+stream: .byte $01,$01,$01,$01,$01
+"""
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="control-dependent changes are not tried: the arm needs a second command byte, "
+    "which no root or taint of its chain names",
+)
+def test_an_arm_two_commands_in_one_call_reach_is_closed():
+    """The operand only synthetic runs store holds 0 at entry; the arm is reached in one call
+    with two command bytes, the second a change no candidate tier proposes."""
+    got, lab = synthesized(TWO_COMMANDS)
+    assert side(got, lab["cmd"], lab["cmd"] + 2).outcome == "closed"
+    assert side(got, lab["br"], lab["arm"]).outcome == "closed"
+
+
+def test_two_commands_in_one_call_reach_the_arm_with_the_operand_at_its_states_value():
+    """The arm is not unreachable: with the operand at 0, two command bytes take it in one
+    certified call, and synth leaves it open, never unreachable."""
+    img, lab = W.assemble(TWO_COMMANDS, 0x1000)
+    img[lab["stream"]] = img[lab["stream"] + 1] = 0x81
+    call = synth.certify_call(bytes(img), lab["play"], [W.IO])
+    assert (lab["br"], lab["arm"]) in call.edges
+    got, _ = synthesized(TWO_COMMANDS)
+    assert side(got, lab["br"], lab["arm"]).outcome == "open"
+
+
+#: A command stream like :data:`TWO_COMMANDS`, read through a pointer, its commands dispatched
+#: through split tables patching a ``JMP``: ``hd1`` steps ``CELL`` down and reads the next byte in the same call, as
+#: does ``dec`` for a byte of $C0 and up, which steps the note's operand down where it stands.
+#: A second arm needs bit 2 of ``gate``.
+SELECTOR = """
+play:   LDA #lo(stream)
+        STA $FB
+        LDA #hi(stream)
+        STA $FC
+        LDY cur
+next:   LDA ($FB),Y
+cmd:    BPL note
+        INY
+        CMP #$C0
+inl:    BCS dec
+        TAX
+ld:     LDA {tlo-0x80},X
+        STA go+1
+lh:     LDA {thi-0x80},X
+        STA go+2
+go:     JMP hd0
+hd0:    JMP next
+hd1:    DEC CELL
+        JMP next
+dec:    DEC op+1
+        JMP next
+note:
+op:     LDX #$00
+skip:   BEQ done
+        INC op+1
+br:     BEQ done
+arm:    STA $C000
+done:   LDA gate
+        AND #$04
+gt:     BEQ fin
+        STA $C001
+fin:    LDY cur
+        INY
+        CPY #$03
+        BNE keep
+        LDY #$00
+keep:   STY cur
+        RTS
+cur:    .byte 0
+spare:  .byte 0
+gate:   .byte 1
+stream: .byte $80,$01,$01,$01,$01
+tlo:    .byte lo(hd0),lo(hd1)
+thi:    .byte hi(hd0),hi(hd1)
+"""
+
+
+def selector(cell, varied=False):
+    """``(got, labels)`` of :data:`SELECTOR` with ``hd1`` stepping ``cell``, its commands $80
+    and $81 a dispatch table; ``varied``, two states whose inits disagree on every stream byte
+    and on ``gate``, which makes them init-only: one gives two $80 commands before the first
+    note, the other notes alone, and ``gate`` 2."""
+    img, lab = W.assemble(SELECTOR.replace("CELL", cell), 0x1000)
+    tables = tuple(range(lab["tlo"], lab["tlo"] + 4))
+    mems = [bytes(img)]
+    if varied:
+        two, notes = bytearray(img), bytearray(img)
+        two[lab["stream"] + 1] = 0x80
+        notes[lab["stream"] : lab["stream"] + 5] = bytes((1, 2, 2, 2, 2))
+        notes[lab["gate"]] = 2
+        mems = [bytes(two), bytes(notes)]
+    facts = planned.certify(mems, lab["play"], [W.IO])
+    table = {
+        "pc": lab["go"],
+        "operands": [lab["go"] + 1, lab["go"] + 2],
+        "loads": [(lab["ld"], lab["tlo"] - 0x80, lab["tlo"], lab["tlo"] + 2)]
+        + [(lab["lh"], lab["thi"] - 0x80, lab["thi"], lab["thi"] + 2)],
+        "entries": [0x80, 0x81],
+        "targets": [lab["hd0"], lab["hd1"]],
+    }
+    got = synth.synth(
+        [State(f"song{k}", m, (), tables) for k, m in enumerate(mems)],
+        lab["play"],
+        [W.IO],
+        facts,
+        dispatch=[table],
+        quiet=True,
+    )
+    return got, lab
+
+
+def test_two_commands_a_dispatch_table_selects_in_one_call_reach_the_arm(monkeypatch):
+    """The handler that steps the note's operand is reached by its command; the arm, which
+    needs it stepped twice in one call, closes from a song call with its command and the note
+    after it set to that command, and without the selector tier stays open."""
+    monkeypatch.setattr(synth, "TIERS", 4)
+    got, lab = selector("op+1")
+    assert side(got, lab["br"], lab["arm"]).outcome == "open"
+    monkeypatch.undo()
+    got, lab = selector("op+1")
+    assert side(got, lab["go"], lab["hd1"]).outcome == "closed"
+    s = side(got, lab["br"], lab["arm"])
+    assert s.outcome == "closed" and s.tried["selectors"] > 0
+    (run,) = [r for r in got.runs if r.side == (lab["br"], lab["arm"])]
+    assert run.source == "song0"
+    assert run.changed == ((lab["stream"], 0xFF, 0x81), (lab["stream"] + 1, 0xFF, 0x81))
+    assert got.provenance("edges", (lab["br"], lab["arm"])) == "synthetic"
+
+
+def test_no_handler_storing_the_operand_leaves_the_arm_open():
+    """Where no handler of the dispatch table stores the note's operand, the selector tier
+    proposes nothing at the situation the inline command reaches, and the arm stays open."""
+    got, lab = selector("spare")
+    assert side(got, lab["go"], lab["hd1"]).outcome == "closed"
+    assert side(got, lab["inl"], lab["dec"]).outcome == "closed"
+    s = side(got, lab["br"], lab["arm"])
+    assert s.outcome == "open" and s.tried["situations"] and not s.tried["selectors"]
+
+
+def test_selected_inverts_split_and_branch_offset_tables():
+    """Each entry of a split table gives the target its bytes assemble; a branch's offset
+    table gives the targets its offsets reach."""
+    img, lab = W.assemble(SELECTOR.replace("CELL", "op+1"), 0x1000)
+    table = {
+        "pc": lab["go"],
+        "operands": [lab["go"] + 1, lab["go"] + 2],
+        "loads": [(lab["ld"], lab["tlo"] - 0x80, 0, 0), (lab["lh"], lab["thi"] - 0x80, 0, 0)],
+        "entries": [0x80, 0x81],
+    }
+    img[0x2000:0x2002] = bytes((0xD0, 0x00))
+    img[0x3000:0x3002] = bytes((0x02, 0xFE))
+    branch = {"pc": 0x2000, "operands": [0x2001], "loads": [(0x2100, 0x3000, 0, 0)]}
+    got = synthdomain.selected([table, dict(branch, entries=[0, 1])], img)
+    assert got[0] == (
+        ((lab["ld"], lab["tlo"] - 0x80), (lab["lh"], lab["thi"] - 0x80)),
+        {lab["hd0"]: [0x80], lab["hd1"]: [0x81]},
+    )
+    assert got[1] == (((0x2100, 0x3000),), {0x2004: [0], 0x2000: [1]})
+
+
+def test_an_indirect_selector_s_data_reads_are_not_its_pointer_s():
+    """The loads of :data:`SELECTOR`'s ``LDA ($FB),Y`` that read the stream, not its pointer,
+    one per byte the call reads."""
+    img, lab = W.assemble(SELECTOR.replace("CELL", "op+1"), 0x1000)
+    img[lab["stream"] : lab["stream"] + 2] = bytes((0x81, 0x81))
+    _, log, _ = synth._run(bytes(img), (0, 0, 0), lab["play"])
+    at = synth._data_reads(img, log, lab["next"])
+    assert (log[at] & 0xFFFF).tolist() == [lab["stream"] + k for k in range(3)]
+
+
+def test_a_selector_may_set_a_byte_only_init_varies_to_any_command(monkeypatch):
+    """With every stream byte init-only and the table stock, the song call's two commands set to
+    the handler's take the note's arm, its first command alone the dispatch to the handler and so
+    the note's other side; refused values no state holds there, no run is accepted."""
+    got, lab = selector("op+1", varied=True)
+    one = ((lab["stream"], 0xFF, 0x81),)
+    two = one + ((lab["stream"] + 1, 0xFF, 0x81),)
+    for (branch, target), want in (((lab["go"], lab["hd1"]), one), ((lab["br"], lab["arm"]), two)):
+        assert side(got, branch, target).outcome == "closed"
+        (run,) = [r for r in got.runs if r.side == (branch, target)]
+        assert run.source == "song0" and run.changed == want
+        assert set(run.kinds) == {"init-only"}
+    assert side(got, lab["skip"], lab["skip"] + 2).outcome == "closed"
+    monkeypatch.setattr(synth._Search, "_admits", lambda self, a, v: self.ctx.dom.holds(a, v))
+    got, lab = selector("op+1", varied=True)
+    assert side(got, lab["skip"], lab["skip"] + 2).outcome == "open" and not got.runs
+
+
+def test_an_init_only_byte_no_selector_reads_varies_over_the_states_values():
+    """``gate`` is init-only (1 or 2) and read by no selector: no tier sets bit 2, so its arm
+    stays open and no run changes it."""
+    got, lab = selector("op+1", varied=True)
+    assert side(got, lab["gt"], lab["gt"] + 2).outcome == "open"
+    assert got.runs and all(loc != lab["gate"] for r in got.runs for loc, _, _ in r.changed)
+
+
+#: A ``JSR`` dispatched only past a guard: indexes 0 and 1 branch around it, and its operand
+#: starts at ``hd2``.
+GUARDED = """
+play:   LDX cur
+        LDA song,X
+        AND #$03
+        TAY
+        CPY #$02
+gd:     BCC skip
+ld:     LDA tlo,Y
+        STA go+1
+go:     JSR hd2
+skip:   INX
+        CPX #$02
+        BNE keep
+        LDX #$00
+keep:   STX cur
+        RTS
+hd0:    RTS
+hd1:    RTS
+hd2:    RTS
+hd3:    RTS
+cur:    .byte 0
+song:   .byte 2,2
+tlo:    .byte lo(hd0),lo(hd1),lo(hd2),lo(hd3)
+"""
+
+
+def guarded():
+    """``(got, labels)`` of :data:`GUARDED` with its four entries a dispatch table."""
+    img, lab = W.assemble(GUARDED, 0x1000)
+    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
+    table = {
+        "pc": lab["go"],
+        "operands": [lab["go"] + 1],
+        "loads": [(lab["ld"], lab["tlo"], lab["tlo"], lab["tlo"] + 4)],
+        "entries": [0, 1, 2, 3],
+        "targets": [lab[f"hd{k}"] for k in range(4)],
+    }
+    got = synth.synth(
+        [State("song", bytes(img), (), ())],
+        lab["play"],
+        [W.IO],
+        facts,
+        dispatch=[table],
+        quiet=True,
+    )
+    return got, lab
+
+
+def test_a_dispatch_side_a_guard_excludes_is_unreachable():
+    """The guard lets only indexes 2 and 3 reach the table load, so the operand never holds
+    ``hd0``'s or ``hd1``'s low byte: those sides are unreachable with that reason, while
+    ``hd3`` closes by its index."""
+    got, lab = guarded()
+    for k in (0, 1):
+        s = side(got, lab["go"], lab[f"hd{k}"])
+        assert s.outcome == "unreachable"
+        assert s.why == f"operand ${lab['go'] + 1:04X} never holds ${lab[f'hd{k}'] & 0xFF:02X}"
+        e = synth.explain(got, lab["go"], lab[f"hd{k}"])
+        assert e.kind == "unreachable" and "dispatch operand" in e.decides
+    assert side(got, lab["go"], lab["hd3"]).outcome == "closed"
+
+
+def test_explain_classifies_each_way_a_side_stays_open():
+    """An explanation per way a side is not closed: every byte deciding it excluded, every
+    candidate refused (grouped by changed location and refusal, summing to the candidates
+    tried), unreachable with its proof, and unread with the bytes it needs."""
+    got, lab = voices(lambda lab: [range(lab["cnt"], lab["cnt"] + 1)])
+    e, s = synth.explain(got, lab["br"], lab["arm"]), side(got, lab["br"], lab["arm"])
+    assert e.kind == "refused" and e.situations == s.tried["situations"]
+    assert sum(n for _, _, n, _ in e.candidates) == s.tried["candidates"]
+    got, lab = synthesized(MASKED)
+    e = synth.explain(got, lab["br"], lab["arm"])
+    assert e.kind == "unreachable" and e.why == side(got, lab["br"], lab["arm"]).why
+    got, lab = synthesized(TWO_COMMANDS)
+    e = synth.explain(got, lab["br"], lab["arm"])
+    assert e.kind == "no candidate" and e.path and e.decides.startswith("the branch BEQ")
+    assert e.why.startswith("every byte deciding it is excluded")
+    assert e.excluded and not e.varies and "no candidate" in str(e)
+    e = synth.explain(got, lab["cmd"], lab["cmd"] + 2)
+    assert e.kind == e.outcome == "closed"
+    with pytest.raises(KeyError):
+        synth.explain(got, 0, 0)
+
+
+#: A flag play reads and stores only on paths its own value closes: only another entry would
+#: set it.
+FLAG = """
+play:   LDA flag
+br:     BEQ arm
+mi:     BMI done
+        DEC flag
+done:   RTS
+arm:    DEC flag
+        RTS
+flag:   .byte $FF
+"""
+
+
+def test_a_flag_only_unrun_stores_write_is_proven_by_its_stores():
+    """A run setting the flag to zero stores it, so it is played: held to its value, and its
+    stores' bounds from that value prove both sides the flag's sign or zero gives unreachable."""
+    got, lab = synthesized(FLAG)
+    assert side(got, lab["br"], lab["arm"]).outcome == "unreachable"
+    assert side(got, lab["mi"], lab["mi"] + 2).outcome == "unreachable"
+    assert not got.runs
+
+
+#: A cell the call stores before it reads it, through a mask only one voice's path widens.
+OVERWRITTEN = """
+play:   LDX cur
+        LDY #$FF
+        LDA sel,X
+        BEQ full
+        LDY #$3F
+full:   STY msk+1
+        LDA tab,X
+msk:    AND #$3F
+        STA cell
+        JSR sub
+        BIT cell
+br:     BVS arm
+        INX
+        CPX #$02
+        BNE keep
+        LDX #$00
+keep:   STX cur
+        RTS
+arm:    STA $C000
+        RTS
+sub:    RTS
+cur:    .byte 0
+sel:    .byte 1,0
+tab:    .byte 0,0
+cell:   .byte 0
+"""
+
+
+def test_a_cell_stored_before_it_is_read_keys_each_call_apart():
+    """The cell's entry value decides nothing, so each call is its own situation: the voice
+    whose path keeps bit 6 of its table byte has it set, and the arm closes."""
+    got, lab = synthesized(OVERWRITTEN)
+    s = side(got, lab["br"], lab["arm"])
+    (run,) = got.runs
+    assert s.outcome == "closed" and run.changed == ((lab["tab"] + 1, 0x40, 0x40),)
+
+
+#: Commands dispatched with an argument a handler indexes a table by; the song's one command
+#: indexing it is inline, and the dispatched one's argument is out of the table's reach.
+ARGUMENT = """
+play:   LDY pos
+        LDA song,Y
+        BMI inline
+        TAX
+ld:     LDA tlo,X
+        STA go+1
+lh:     LDA thi,X
+        STA go+2
+        LDA arg,Y
+        TAX
+        JSR step
+        TXA
+        TAY
+go:     JMP hd0
+inline: LDA arg,Y
+        TAX
+        JSR step
+        TXA
+        TAY
+        LDA vals,Y
+        STA out
+        RTS
+step:   INY
+        CPY #$02
+        BNE keep
+        LDY #$00
+keep:   STY pos
+        RTS
+hd0:    RTS
+hd1:    RTS
+hd2:    LDA vals,Y
+        STA out
+        RTS
+pos:    .byte 0
+out:    .byte 0
+song:   .byte $FF,0
+arg:    .byte 5,$80
+tlo:    .byte lo(hd0),lo(hd1),lo(hd2)
+thi:    .byte hi(hd0),hi(hd1),hi(hd2)
+vals:   .byte 0,0,0,0,0,0,0,0
+"""
+
+
+def argument(tiers=None):
+    """``(got, labels)`` of :data:`ARGUMENT`, its split tables a dispatch table, with
+    ``tiers`` tiers where given."""
+    img, lab = W.assemble(ARGUMENT, 0x1000)
+    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
+    table = {
+        "pc": lab["go"],
+        "operands": [lab["go"] + 1, lab["go"] + 2],
+        "loads": [(lab["ld"], lab["tlo"], lab["tlo"], lab["tlo"] + 3)]
+        + [(lab["lh"], lab["thi"], lab["thi"], lab["thi"] + 3)],
+        "entries": [0, 1, 2],
+        "targets": [lab["hd0"], lab["hd1"], lab["hd2"]],
+    }
+    with pytest.MonkeyPatch.context() as mp:
+        if tiers is not None:
+            mp.setattr(synth, "TIERS", tiers)
+        got = synth.synth(
+            [State("song", bytes(img), (), ())],
+            lab["play"],
+            [W.IO],
+            facts,
+            dispatch=[table],
+            quiet=True,
+        )
+    return got, lab
+
+
+def test_a_handler_s_argument_is_set_with_its_command():
+    """Selecting the handler alone reads its table at the argument the song gave another
+    command, outside the song's reads; with the argument set to the index the song reads,
+    the handler is reached."""
+    got, lab = argument(tiers=5)
+    assert side(got, lab["go"], lab["hd2"]).outcome == "unread"
+    got, lab = argument()
+    s = side(got, lab["go"], lab["hd2"])
+    (run,) = [r for r in got.runs if r.side == (lab["go"], lab["hd2"])]
+    assert s.outcome == "closed" and s.tried["arguments"] > 0
+    assert run.changed[-1] == (lab["arg"] + 1, 0xFF, 5)
+
+
+#: A note indexing a table transposed; the song's notes are rests, its one read of the table
+#: at a fixed index.
+TRANSPOSED = """
+play:   LDY #$02
+        LDA freq,Y
+        STA out
+        LDX cur
+        LDA notes,X
+br:     BMI rest
+        CLC
+        ADC #$02
+        TAY
+        LDA freq,Y
+        STA out
+rest:   INX
+        CPX #$02
+        BNE keep
+        LDX #$00
+keep:   STX cur
+        RTS
+cur:    .byte 0
+out:    .byte 0
+notes:  .byte $FF,$FF
+freq:   .byte 0,0,0,0
+"""
+
+
+def test_a_changed_byte_is_shifted_to_an_index_the_song_reads():
+    """Clearing the rest's bit 7 reads the table far past the song's one index; the note
+    shifted by as much, bit 7 kept clear, reads it there."""
+    for tiers, want in ((5, "unread"), (6, "closed")):
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(synth, "TIERS", tiers)
+            got, lab = synthesized(TRANSPOSED)
+        assert side(got, lab["br"], lab["br"] + 2).outcome == want
+    (run,) = got.runs
+    assert run.changed == ((lab["notes"], 0xFF, 0),)
+
+
+#: A handler no song runs storing through an index into bytes no song reads.
+FREE_STORE = """
+play:   LDY pos
+        LDA song,Y
+        TAX
+ld:     LDA tlo,X
+        STA go+1
+lh:     LDA thi,X
+        STA go+2
+        INY
+        CPY #$02
+        BNE keep
+        LDY #$00
+keep:   STY pos
+go:     JMP hd0
+hd0:    RTS
+hd1:    RTS
+hd2:    LDY slot
+st:     STA buf,Y
+        RTS
+pos:    .byte 0
+slot:   .byte 1
+song:   .byte 0,1
+tlo:    .byte lo(hd0),lo(hd1),lo(hd2)
+thi:    .byte hi(hd0),hi(hd1),hi(hd2)
+buf:    .byte 0,0,0,0
+"""
+
+
+def free_store(src=FREE_STORE, objects=False):
+    """``(got, labels)`` of ``src`` (a :data:`FREE_STORE`), its split tables a dispatch
+    table, ``buf`` an object where asked."""
+    img, lab = W.assemble(src, 0x1000)
+    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
+    table = {
+        "pc": lab["go"],
+        "operands": [lab["go"] + 1, lab["go"] + 2],
+        "loads": [(lab["ld"], lab["tlo"], lab["tlo"], lab["tlo"] + 3)]
+        + [(lab["lh"], lab["thi"], lab["thi"], lab["thi"] + 3)],
+        "entries": [0, 1, 2],
+        "targets": [lab["hd0"], lab["hd1"], lab["hd2"]],
+    }
+    got = synth.synth(
+        [State("song", bytes(img), (), ())],
+        lab["play"],
+        [W.IO],
+        facts,
+        dispatch=[table],
+        objects=[range(lab["buf"], lab["buf"] + 4)] if objects else (),
+        quiet=True,
+    )
+    return got, lab
+
+
+def test_an_unrun_handler_s_store_into_unread_bytes_is_admitted():
+    """The handler's indexed store, at code no certified call runs, lands where no song reads,
+    stores or keeps an object: the run is admitted and names the store."""
+    got, lab = free_store()
+    s = side(got, lab["go"], lab["hd2"])
+    (run,) = [r for r in got.runs if r.side == (lab["go"], lab["hd2"])]
+    assert s.outcome == "closed" and run.admitted == ((lab["st"], lab["buf"] + 1),)
+    assert s.why.endswith(f"admits ${lab['st']:04X} to ${lab['buf'] + 1:04X}")
+
+
+def test_an_unrun_store_into_an_object_or_code_stays_refused():
+    """The same store into an object's bytes, or into code, is refused, and the explanation
+    names the store and the address's kind."""
+    for got, lab, kind in (
+        (*free_store(objects=True), "fixed"),
+        (*free_store(FREE_STORE.replace("STA buf,Y", "STA hd0,Y")), "fixed"),
+    ):
+        e = synth.explain(got, lab["go"], lab["hd2"])
+        assert e.outcome == "open" and not got.runs
+        assert any(f"${lab['st']:04X} to $" in r and kind in r for _, r, _, _ in e.candidates)
+
+
+#: A pattern read through a pointer: the song reads its byte 1, the arm at the offset each
+#: voice holds, far past it.
+POINTED = """
+play:   LDA #lo(pat)
+        STA $FB
+        LDA #hi(pat)
+        STA $FC
+        LDY #$01
+        LDA ($FB),Y
+        STA out
+        LDX cur
+        LDY off,X
+        LDA sel,X
+br:     BEQ skip
+        LDA ($FB),Y
+        STA out
+skip:   INX
+        CPX #$02
+        BNE keep
+        LDX #$00
+keep:   STX cur
+        RTS
+cur:    .byte 0
+out:    .byte 0
+sel:    .byte 0,0
+off:    .byte $40,$40
+pat:    .byte 0,0,0,0
+"""
+
+#: A command whose high nibble indexes a table the song reads at index 9 alone.
+NIBBLE = """
+play:   LDY #$09
+        LDA tab,Y
+        STA out
+        LDX cur
+        LDA cmd,X
+br:     BPL low
+        LSR
+        LSR
+        LSR
+        LSR
+        TAY
+        LDA tab,Y
+        STA out
+low:    INX
+        CPX #$02
+        BNE keep
+        LDX #$00
+keep:   STX cur
+        RTS
+cur:    .byte 0
+out:    .byte 0
+cmd:    .byte 0,0
+tab:    .byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+"""
+
+
+def test_an_indirect_load_s_offset_is_moved_to_one_the_song_reads():
+    """The arm reads the pattern at the voice's offset, which no song reads; the offset the
+    call loaded is set so the arm reads the pattern's byte 1."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(synth, "TIERS", 5)
+        got, lab = synthesized(POINTED)
+    assert side(got, lab["br"], lab["br"] + 2).outcome == "unread"
+    got, lab = synthesized(POINTED)
+    (run,) = got.runs
+    assert side(got, lab["br"], lab["br"] + 2).outcome == "closed"
+    assert (lab["off"], 0xFF, 1) in run.changed or (lab["off"] + 1, 0xFF, 1) in run.changed
+
+
+def test_a_derived_index_is_searched_through_the_command():
+    """The arm indexes by the command's high nibble: its bit 7 set alone reads past the song's
+    index; the command searched with bit 7 kept reads index 9."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(synth, "TIERS", 5)
+        got, lab = synthesized(NIBBLE)
+    assert side(got, lab["br"], lab["br"] + 2).outcome == "unread"
+    got, lab = synthesized(NIBBLE)
+    (run,) = got.runs
+    assert side(got, lab["br"], lab["br"] + 2).outcome == "closed"
+    ((loc, mask, value),) = run.changed
+    assert loc in (lab["cmd"], lab["cmd"] + 1) and mask == 0xFF and value >> 4 == 9
+
+
+RESOLVED = {
+    name: (lambda src=src: synthesized(src))
+    for name, src in (
+        ("song data", SONG_DATA),
+        ("stored", STORED),
+        ("masked", MASKED),
+        ("nested", NESTED),
+        ("relation", RELATION),
+        ("indexed", INDEXED),
+        ("copies", COPIES),
+        ("self count", SELF_COUNT),
+        ("dispatched test", DISPATCHED_TEST),
+        ("flag", FLAG),
+        ("countdown", COUNTDOWN),
+        ("overwritten", OVERWRITTEN),
+        ("transposed", TRANSPOSED),
+        ("pointed", POINTED),
+        ("nibble", NIBBLE),
+    )
+} | {
+    "dispatch": dispatched,
+    "selector": lambda: selector("op+1"),
+    "guarded": guarded,
+    "argument": argument,
+    "free store": free_store,
+}
+
+
+@pytest.mark.parametrize("name", sorted(RESOLVED))
+def test_no_side_is_left_open_or_unread(name):
+    """Every frontier side of each fixture synth resolves ends closed or unreachable; the
+    explanation of each that does not is the failure."""
+    got, _ = RESOLVED[name]()
+    left = [s for s in got.sides if s.outcome in ("open", "unread")]
+    assert not left, "\n".join(str(synth.explain(got, s.branch, s.target)) for s in left)
+
+
 def test_explain_guard_and_writers():
     got, lab = synthesized(MASKED)
     report = synth.explain(got, lab["br"], lab["arm"])
@@ -943,13 +1952,15 @@ br: beq done
 arm: nop
 done: rts""",
         """play: inc cnt
+lda tab
 lda cnt
 cmp #5
 br: bne done
 arm: ldx #0
-sta $3000,x
+sta tab,x
 done: rts
-cnt: .byte 0""",
+cnt: .byte 0
+tab: .byte 0""",
     ],
 )
 def test_explain_open_scope_and_input(source):
@@ -966,3 +1977,35 @@ def test_explain_open_scope_and_input(source):
         assert operand["kind"] == "input" and operand["domain"] == "unbounded"
     else:
         assert report["tried"]["candidates"] and "stores outside" in report["why"]
+
+
+def test_explain_a_counter_past_the_call_scope_closed_by_an_admitted_store():
+    """The counter's arm, past the certificates' two calls, stores where nothing else does:
+    synth sets the counter and admits the store, and the record names both and the scope."""
+    src = """play: inc cnt
+lda cnt
+cmp #5
+br: bne done
+arm: ldx #0
+sta $3000,x
+done: rts
+cnt: .byte 0"""
+    image, lab = W.assemble(src, 0x1000)
+    states = [bytes(image)]
+    facts = F.certify(states, lab["play"], [], values=True, calls=[2])
+    got = synth.synth(states, lab["play"], [(0xD000, 0xE000)], facts, quiet=True)
+    e = synth.explain(got, lab["br"], lab["arm"])
+    assert e.outcome == "closed" and e["scope"][0]["scope"] == {"calls": 2}
+    assert e.admitted == ((lab["arm"] + 2, 0x3000),) and "admits" in e.why
+    cnt = next(o for o in e.operands if o["addr"] == lab["cnt"])
+    assert cnt["kind"] == "stored" and cnt["stores"][0]["pc"] == lab["play"]
+    assert f"operand ${lab['cnt']:04X}" in str(e) and "scope state 0 calls" in str(e)
+
+
+def test_an_explanation_shows_at_most_its_first_operands():
+    o = {"pc": 1, "addr": 2, "domain": "bounded", "kind": "fixed", "values": [7], "stores": []}
+    e = synthexplain.Explanation((1, 2), "open", "refused", "x", operands=(o,) * 9)
+    text = str(e)
+    assert text.count("operand $0002 at $0001: bounded fixed $07") == synthexplain.OPERANDS
+    assert "and 1 more operands" in text and e["kind"] == "refused" and e[1] == "open"
+    assert (e.branch, e.target) == (1, 2)

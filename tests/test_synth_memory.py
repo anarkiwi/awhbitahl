@@ -99,7 +99,7 @@ def test_keys_take_one_class_s_accesses_not_the_log_s(span):
     got, peak = _peak(lambda: synth._keys(src, [3, 200], roots, [0xFF, 0xFF, 0x0F]))
     tab, buf, cnt, store = labels["tab"] + 1, labels["buf"] + 1, labels["cnt"], labels["loop"] + 3
     assert got == [
-        (((tab, -1, 0), (buf, store, None), (cnt, -1, 3)), 3),
-        (((tab, -1, 0), (buf, store, None), (cnt, -1, 8)), 200),
+        (((tab, -1, 0), (buf, store, 3), (cnt, -1, 3)), 3),
+        (((tab, -1, 0), (buf, store, 200), (cnt, -1, 8)), 200),
     ]
     assert peak < int(src.ends[-1])
