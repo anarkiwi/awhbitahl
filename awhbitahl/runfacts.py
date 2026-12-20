@@ -48,10 +48,14 @@ def _mapped(task, keys, workers):
             yield from pool.map(task, keys)
 
 
-def certify(states, pc, volatile, limit=LIMIT, *, calls=None, workers=1):
+def certify(states, pc, volatile, limit=LIMIT, *, calls=None, workers=1, machine=None):
     """The :class:`~awhbitahl.facts.Facts` of entry ``pc`` called with ``A = 0`` from each of
     ``states`` (images of the whole address space): of every call (docs/planned.md), or with
     ``calls``, one count or one per state (None: every call), of that many (:func:`played`)."""
+    if machine is not None:
+        from awhbitahl import banked  # pylint: disable=import-outside-toplevel
+
+        return banked.certify(states, pc, volatile, machine, limit, calls)
     if calls is None:
         # pylint: disable-next=import-outside-toplevel,cyclic-import
         from awhbitahl import planned

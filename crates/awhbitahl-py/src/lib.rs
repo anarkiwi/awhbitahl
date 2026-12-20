@@ -5,6 +5,7 @@
 //! (``NativeMPU.save_state(ram=False)``) over the memory's own RAM, and gives the registers
 //! and layout back (``load_state``) after every drive.
 
+mod banked;
 mod pages;
 
 use std::cell::RefCell;
@@ -1860,6 +1861,7 @@ impl PyObservation {
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(banked::bank_orbit, m)?)?;
     m.add_class::<Core>()?;
     m.add_class::<PyMachine>()?;
     m.add_class::<PyRemap>()?;
