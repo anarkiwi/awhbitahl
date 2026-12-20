@@ -52,12 +52,12 @@ def certify(states, pc, volatile, limit=LIMIT, *, calls=None, workers=1):
     """The :class:`~awhbitahl.facts.Facts` of entry ``pc`` called with ``A = 0`` from each of
     ``states`` (images of the whole address space): of every call (docs/planned.md), or with
     ``calls``, one count or one per state (None: every call), of that many (:func:`played`)."""
-    if calls is not None:
-        return played(states, pc, volatile, calls, limit, workers=workers)
-    # pylint: disable-next=import-outside-toplevel,cyclic-import
-    from awhbitahl import planned
+    if calls is None:
+        # pylint: disable-next=import-outside-toplevel,cyclic-import
+        from awhbitahl import planned
 
-    return planned.certify(states, pc, volatile, limit, workers=workers)
+        return planned.certify(states, pc, volatile, limit, workers=workers)
+    return played(states, pc, volatile, calls, limit, workers=workers)
 
 
 def played(states, pc, volatile, calls, limit=LIMIT, *, workers=1):

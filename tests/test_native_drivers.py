@@ -87,3 +87,12 @@ def test_orbit_runs_under_a_remap():
     end, states, accesses, _ = mpu.orbit(0x1000, 0, 1000, 100, remap=Remap({0x1000: table}))
     assert (end, states, mpu.memory[0x10]) == ("closed", 2, 0)
     assert 0x1000 << 17 | 1 << 16 | 0x10 in list(accesses)
+
+
+@pytest.mark.parametrize("addr", [0x3FFF, 0x4000, 0x8000, 0xFFFF])
+def test_whole_ram_orbit_tracks_stack_and_page_boundaries(addr):
+    mem = bytearray(65536)
+    mem[0x1000:0x1006] = bytes([0xEE, addr & 255, addr >> 8, 0x48, 0x68, 0x60])
+    want = _orbit_by_calls(mpu_of(bytes(mem)), 300, range(65536))
+    end, states, accesses, edges = mpu_of(bytes(mem)).orbit(0x1000, 0, 1000, 300)
+    assert (end, states, list(accesses), list(edges)) == want
