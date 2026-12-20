@@ -919,3 +919,50 @@ def test_a_self_modifying_count_in_three_copies():
     assert side(got, labels["b1"], labels["i1"]).outcome == "closed"
     assert side(got, labels["b2"], labels["i2"]).outcome == "unreachable"
     assert synth.unproven(facts, got) == {labels["i1"]: frozenset({labels["o1"] + 1})}
+
+
+def test_explain_guard_and_writers():
+    got, lab = synthesized(MASKED)
+    report = synth.explain(got, lab["br"], lab["arm"])
+    assert report["outcome"] == "unreachable"
+    assert report["conditions"] == ((lab["br"], "V", 1),)
+    flag = next(o for o in report["operands"] if o["addr"] == lab["flag"])
+    assert flag["domain"] == "bounded" and max(flag["values"]) < 64
+    (store,) = flag["stores"]
+    assert store["states"] == [0]
+    assert [a for _, a in store["loads"]] == [lab["tab"], lab["tab"] + 1]
+    with pytest.raises(KeyError):
+        synth.explain(got, lab["br"], lab["play"])
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        """play: lda $dc01
+br: beq done
+arm: nop
+done: rts""",
+        """play: inc cnt
+lda cnt
+cmp #5
+br: bne done
+arm: ldx #0
+sta $3000,x
+done: rts
+cnt: .byte 0""",
+    ],
+)
+def test_explain_open_scope_and_input(source):
+    image, lab = W.assemble(source, 0x1000)
+    states = [bytes(image)]
+    facts = F.certify(states, lab["play"], [], values=True, calls=[2])
+    got = synth.synth(states, lab["play"], [(0xD000, 0xE000)], facts, quiet=True)
+    report = synth.explain(got, lab["br"], lab["arm"])
+    assert report["outcome"] == "open"
+    assert report["scope"][0]["scope"] == {"calls": 2}
+    if "cnt" not in lab:
+        (operand,) = report["operands"]
+        assert operand["addr"] == 0xDC01 and operand["pc"] == lab["play"]
+        assert operand["kind"] == "input" and operand["domain"] == "unbounded"
+    else:
+        assert report["tried"]["candidates"] and "stores outside" in report["why"]
