@@ -111,12 +111,17 @@ side the side's chain is a copy of (*Copies*):
    handler table, which is fixed).
 6. Selector bytes of a resolved dispatch (*Selector bytes*), only where the tiers above give
    no accepted run.
-7. Arguments: a candidate of the tiers above refused for an indexed (`abs,X`, `abs,Y`) load
-   outside the song set's, with the index moved to those the song set reads at that load's
-   base (at most `INDEXES`): the byte the call last loaded holding the index set to it, or a
-   byte the candidate changed shifted as far, its changed bits kept. A handler's command is
-   then set with the argument it indexes by. At most `ARGUMENTS` refused candidates per side
-   are kept for it.
+7. Arguments: a candidate of the tiers above refused for an indexed or indirect load outside
+   the song set's, its call run again giving each access's base (an indexed mode's operand,
+   `(zp),Y`'s pointer word), so its index is the address less the base. The index is moved
+   to those the song set reads at that base (at most `INDEXES`): the byte the call last
+   loaded holding the index set to it, or a byte the candidate changed shifted as far, its
+   changed bits kept; where none of those reads there, each value of a byte the call loaded
+   before the misread (at most `NEAR` of them), then of a byte the candidate changed, is
+   searched, an index a command derives (shifted, masked) among them. A proposal is kept
+   where its call takes the side and every load at the misread instructions reads where the
+   song set does; at most `SEARCHES` calls per side. A handler's command is then set with the
+   argument it indexes by. At most `ARGUMENTS` refused candidates per side are kept for it.
 Each set is bounded by the roots, the cubes and the song set's accesses. Nothing is
 enumerated past these sets.
 
@@ -182,7 +187,12 @@ The candidate's call is run once and checked in this order:
    footprint.
 5. It stores only to bytes of an object play stores into, the stack page, the volatile
    ranges, or the byte a direct (`zp` or `abs`) store names by its operand, where play never
-   patches that instruction's bytes: play's own store of a byte its code names. Bytes play
+   patches that instruction's bytes: play's own store of a byte its code names. Or it
+   stores at an instruction no certified call runs and play never patches, to a byte that is
+   no code, song data, dispatch table, object or table byte, and no song loads: a handler only
+   the run reaches, its address bounded by the run itself. Such stores are admitted and named
+   (`Run.admitted`, and the closing's `why`); the certified call's facts carry them into the
+   join. Bytes play
    stores are variable state; a store through an index or a pointer that no song makes
    stays refused.
 

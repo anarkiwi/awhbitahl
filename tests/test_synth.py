@@ -257,13 +257,14 @@ sel:    .byte 1
 """
 
 
-def test_arm_storing_an_unstored_byte_stays_open():
-    """Every change that takes the arm stores, through an index, a byte no song stores: the
-    side stays open and its reason counts the refusals."""
-    got, labels = synthesized(STORES)
-    s = side(got, labels["br"], labels["arm"])
-    assert s.outcome == "open" and "stores outside play's stores and objects" in s.why
-    assert s.tried["situations"] == 2 and s.tried["certified"] == 0
+def test_an_unrun_arm_storing_a_byte_no_song_reads_is_admitted():
+    """The arm no certified call runs stores, through an index, a byte no song stores, reads
+    or keeps in an object: the run is admitted, its store named; with no object, voice 0's
+    counter is admitted the same way."""
+    for got, labels in (synthesized(STORES), voices(lambda lab: [])):
+        s = side(got, labels["br"], labels["arm"])
+        (run,) = got.runs
+        assert s.outcome == "closed" and run.admitted and "admits" in s.why
 
 
 #: Per-voice counters: the songs only ever step voice 1's, and the arm steps voice 0's
@@ -303,15 +304,14 @@ def test_arm_storing_another_entry_of_a_stored_object_is_closed():
 @pytest.mark.parametrize(
     "objects",
     [
-        lambda lab: [],
         lambda lab: [range(lab["cnt"], lab["cnt"] + 1)],
         lambda lab: [range(lab["cnt"], lab["cnt"] + 1), [lab["cnt"] + 1, lab["sel"]]],
     ],
-    ids=["none", "unstored-object", "other-object"],
+    ids=["unstored-object", "other-object"],
 )
 def test_arm_storing_an_object_no_song_stores_into_stays_open(objects):
-    """Voice 0's counter alone, as an object or with none, is no object the songs store
-    into: the run is refused."""
+    """Voice 0's counter alone as an object is no object the songs store into: the run is
+    refused."""
     got, labels = voices(objects)
     s = side(got, labels["br"], labels["arm"])
     assert s.outcome == "open" and "stores outside play's stores and objects" in s.why
@@ -1427,15 +1427,10 @@ def test_explain_classifies_each_way_a_side_stays_open():
     """An explanation per way a side is not closed: every byte deciding it excluded, every
     candidate refused (grouped by changed location and refusal, summing to the candidates
     tried), unreachable with its proof, and unread with the bytes it needs."""
-    got, lab = synthesized(STORES)
-    e = synth.explain(got, (lab["br"], lab["arm"]))
-    assert (
-        e.kind == "refused" and e.situations == side(got, lab["br"], lab["arm"]).tried["situations"]
-    )
-    assert (
-        sum(n for _, _, n, _ in e.candidates)
-        == side(got, lab["br"], lab["arm"]).tried["candidates"]
-    )
+    got, lab = voices(lambda lab: [range(lab["cnt"], lab["cnt"] + 1)])
+    e, s = synth.explain(got, (lab["br"], lab["arm"])), side(got, lab["br"], lab["arm"])
+    assert e.kind == "refused" and e.situations == s.tried["situations"]
+    assert sum(n for _, _, n, _ in e.candidates) == s.tried["candidates"]
     got, lab = synthesized(MASKED)
     e = synth.explain(got, (lab["br"], lab["arm"]))
     assert e.kind == "unreachable" and e.why == side(got, lab["br"], lab["arm"]).why
@@ -1637,6 +1632,166 @@ def test_a_changed_byte_is_shifted_to_an_index_the_song_reads():
     assert run.changed == ((lab["notes"], 0xFF, 0),)
 
 
+#: A handler no song runs storing through an index into bytes no song reads.
+FREE_STORE = """
+play:   LDY pos
+        LDA song,Y
+        TAX
+ld:     LDA tlo,X
+        STA go+1
+lh:     LDA thi,X
+        STA go+2
+        INY
+        CPY #$02
+        BNE keep
+        LDY #$00
+keep:   STY pos
+go:     JMP hd0
+hd0:    RTS
+hd1:    RTS
+hd2:    LDY slot
+st:     STA buf,Y
+        RTS
+pos:    .byte 0
+slot:   .byte 1
+song:   .byte 0,1
+tlo:    .byte lo(hd0),lo(hd1),lo(hd2)
+thi:    .byte hi(hd0),hi(hd1),hi(hd2)
+buf:    .byte 0,0,0,0
+"""
+
+
+def free_store(src=FREE_STORE, objects=False):
+    """``(got, labels)`` of ``src`` (a :data:`FREE_STORE`), its split tables a dispatch
+    table, ``buf`` an object where asked."""
+    img, lab = W.assemble(src, 0x1000)
+    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
+    table = {
+        "pc": lab["go"],
+        "operands": [lab["go"] + 1, lab["go"] + 2],
+        "loads": [(lab["ld"], lab["tlo"], lab["tlo"], lab["tlo"] + 3)]
+        + [(lab["lh"], lab["thi"], lab["thi"], lab["thi"] + 3)],
+        "entries": [0, 1, 2],
+        "targets": [lab["hd0"], lab["hd1"], lab["hd2"]],
+    }
+    got = synth.synth(
+        [State("song", bytes(img), (), ())],
+        lab["play"],
+        [W.IO],
+        facts,
+        dispatch=[table],
+        objects=[range(lab["buf"], lab["buf"] + 4)] if objects else (),
+        quiet=True,
+    )
+    return got, lab
+
+
+def test_an_unrun_handler_s_store_into_unread_bytes_is_admitted():
+    """The handler's indexed store, at code no certified call runs, lands where no song reads,
+    stores or keeps an object: the run is admitted and names the store."""
+    got, lab = free_store()
+    s = side(got, lab["go"], lab["hd2"])
+    (run,) = [r for r in got.runs if r.side == (lab["go"], lab["hd2"])]
+    assert s.outcome == "closed" and run.admitted == ((lab["st"], lab["buf"] + 1),)
+    assert s.why.endswith(f"admits ${lab['st']:04X} to ${lab['buf'] + 1:04X}")
+
+
+def test_an_unrun_store_into_an_object_or_code_stays_refused():
+    """The same store into an object's bytes, or into code, is refused, and the explanation
+    names the store and the address's kind."""
+    for got, lab, kind in (
+        (*free_store(objects=True), "fixed"),
+        (*free_store(FREE_STORE.replace("STA buf,Y", "STA hd0,Y")), "fixed"),
+    ):
+        e = synth.explain(got, (lab["go"], lab["hd2"]))
+        assert e.outcome == "open" and not got.runs
+        assert any(f"${lab['st']:04X} to $" in r and kind in r for _, r, _, _ in e.candidates)
+
+
+#: A pattern read through a pointer: the song reads its byte 1, the arm at the offset each
+#: voice holds, far past it.
+POINTED = """
+play:   LDA #lo(pat)
+        STA $FB
+        LDA #hi(pat)
+        STA $FC
+        LDY #$01
+        LDA ($FB),Y
+        STA out
+        LDX cur
+        LDY off,X
+        LDA sel,X
+br:     BEQ skip
+        LDA ($FB),Y
+        STA out
+skip:   INX
+        CPX #$02
+        BNE keep
+        LDX #$00
+keep:   STX cur
+        RTS
+cur:    .byte 0
+out:    .byte 0
+sel:    .byte 0,0
+off:    .byte $40,$40
+pat:    .byte 0,0,0,0
+"""
+
+#: A command whose high nibble indexes a table the song reads at index 9 alone.
+NIBBLE = """
+play:   LDY #$09
+        LDA tab,Y
+        STA out
+        LDX cur
+        LDA cmd,X
+br:     BPL low
+        LSR
+        LSR
+        LSR
+        LSR
+        TAY
+        LDA tab,Y
+        STA out
+low:    INX
+        CPX #$02
+        BNE keep
+        LDX #$00
+keep:   STX cur
+        RTS
+cur:    .byte 0
+out:    .byte 0
+cmd:    .byte 0,0
+tab:    .byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+"""
+
+
+def test_an_indirect_load_s_offset_is_moved_to_one_the_song_reads():
+    """The arm reads the pattern at the voice's offset, which no song reads; the offset the
+    call loaded is set so the arm reads the pattern's byte 1."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(synth, "TIERS", 5)
+        got, lab = synthesized(POINTED)
+    assert side(got, lab["br"], lab["br"] + 2).outcome == "unread"
+    got, lab = synthesized(POINTED)
+    (run,) = got.runs
+    assert side(got, lab["br"], lab["br"] + 2).outcome == "closed"
+    assert (lab["off"], 0xFF, 1) in run.changed or (lab["off"] + 1, 0xFF, 1) in run.changed
+
+
+def test_a_derived_index_is_searched_through_the_command():
+    """The arm indexes by the command's high nibble: its bit 7 set alone reads past the song's
+    index; the command searched with bit 7 kept reads index 9."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(synth, "TIERS", 5)
+        got, lab = synthesized(NIBBLE)
+    assert side(got, lab["br"], lab["br"] + 2).outcome == "unread"
+    got, lab = synthesized(NIBBLE)
+    (run,) = got.runs
+    assert side(got, lab["br"], lab["br"] + 2).outcome == "closed"
+    ((loc, mask, value),) = run.changed
+    assert loc in (lab["cmd"], lab["cmd"] + 1) and mask == 0xFF and value >> 4 == 9
+
+
 RESOLVED = {
     name: (lambda src=src: synthesized(src))
     for name, src in (
@@ -1653,12 +1808,15 @@ RESOLVED = {
         ("countdown", COUNTDOWN),
         ("overwritten", OVERWRITTEN),
         ("transposed", TRANSPOSED),
+        ("pointed", POINTED),
+        ("nibble", NIBBLE),
     )
 } | {
     "dispatch": dispatched,
     "selector": lambda: selector("op+1"),
     "guarded": guarded,
     "argument": argument,
+    "free store": free_store,
 }
 
 

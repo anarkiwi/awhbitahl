@@ -38,7 +38,8 @@ class Domain(NamedTuple):
     targets of the dispatch tables, ``constant`` the bytes play never stores that every
     state holds alike outside the stack page and the volatile ranges, ``code`` the song set's
     instruction bytes, ``pointers`` the dispatch tables' bytes (:func:`_pointers`) and ``kept``
-    the values of the played bytes no certified call stores, stored for the proof only."""
+    the values of the played bytes no certified call stores, stored for the proof only;
+    ``owned`` the bytes of every object and table extent."""
 
     stored: frozenset
     held: dict
@@ -55,6 +56,7 @@ class Domain(NamedTuple):
     code: np.ndarray
     pointers: np.ndarray = None
     kept: dict = None
+    owned: np.ndarray = None
 
     def variable(self):
         """The addresses a synthetic state may change, as ascending ranges."""
@@ -269,6 +271,9 @@ def domain(
         reach.setdefault(base_key(mems[0], q), set()).update(at[free[at]].tolist())
     reach = {k: frozenset(v) for k, v in reach.items()}
     room = _storable(written, keep, objects)
+    owned = np.zeros(0x10000, bool)
+    for o in list(objects) + [at for _, at in tables]:
+        owned[np.fromiter(o, np.int64) & 0xFFFF] = True
     constant = keep & ~room & ~differ
     return Domain(
         stored,
@@ -286,4 +291,5 @@ def domain(
         code,
         pointers,
         kept,
+        owned,
     )
