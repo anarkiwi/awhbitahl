@@ -381,6 +381,9 @@ the outcome as `synth.explain` gives it; `--out` pickles the result for `tools/f
 `stored_bits`, need, situations, taint, each tier, runs and certification timed and counted
 per fixpoint pass and round, the sides each pass searches that the one before had decided,
 and cProfile's top functions (`--dump` saves the stats).
+`tools/synth_sets.py` saves synth's arguments where a caller such as a lift runs it
+(`capture`), in the form `synth_report.load` reads, and prints every side's explain record of
+saved sets.
 
 ## Known open questions
 

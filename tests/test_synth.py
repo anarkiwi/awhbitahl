@@ -1170,6 +1170,25 @@ def test_synth_profile_times_each_pass_and_round(tmp_path, capsys, monkeypatch):
     assert "function calls" in text and dump.stat().st_size
 
 
+def test_synth_sets_capture_a_song_set_and_explain_each_side(tmp_path, capsys, monkeypatch):
+    """``tools/synth_sets.py`` saves synth's arguments where a caller runs it, and explains
+    every side of the saved set as synth on the originals does."""
+    monkeypatch.syspath_prepend(str(pathlib.Path(__file__).parent.parent / "tools"))
+    synth_sets = importlib.import_module("synth_sets")
+    img, lab = W.assemble(NESTED, 0x1000)
+    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
+    with synth_sets.capture(tmp_path / "sets", "nested"):
+        got = synth.synth([bytes(img)], lab["play"], [W.IO], facts, quiet=True)
+    assert synth.synth.__name__ == "synth"
+    saved = tmp_path / "sets" / "nested.pkl"
+    assert synth_sets.main([str(saved)]) == 0
+    out, err = capsys.readouterr()
+    want = [str(synth.explain(got, (s.branch, s.target))) for s in got.sides]
+    assert out.splitlines()[0] == "=== nested: {'closed': 2}"
+    assert all(w in out for w in want) and len(want) == 2
+    assert "nested synth seconds" in err
+
+
 #: A command stream: each command byte steps an operand down, then the note's ``INC`` of it
 #: counts back; only two commands in one call leave it other than 0 after the ``INC``.
 TWO_COMMANDS = """
