@@ -291,7 +291,9 @@ f.copies            # [[0x0400, 0x0866, 9, False], [0xD000, 0x086F, 6, True], ..
 `Facts.copies` lists the C64 CPU's copies over the observing pass (`run`, `resume`, `play`,
 `observe` and each stage of `stages`), while the trace's phase is open (as for `io_beams`). Each
 entry `[dst, src, length, under_io]` is a run of bytes stored at `dst..dst+length-1`, each the
-value, unchanged, most recently loaded from the matching byte of `src..src+length-1`. They come
+value, unchanged, most recently loaded from the matching byte of `src..src+length-1`.
+The KERNAL tape and serial LOAD stores from the device buffers at `$BD` and `$A4` are
+excluded while the KERNAL is mapped. Program copies from those addresses remain visible. They come
 from vagrant-moses' copy provenance recorder (vagrant-moses `docs/native.md`, *Copy
 provenance*), armed on the machine that runs and taken every frame, in `awhbitahl.copies`:
 

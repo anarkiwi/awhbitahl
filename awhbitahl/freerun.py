@@ -220,6 +220,11 @@ class _Entries:
                 out[a][k >= 0] = value[sel[k[k >= 0]]]
         return out
 
+    def in_kernal(self, cycles, hosted):
+        """Whether HIRAM mapped the KERNAL at each candidate loader store."""
+        held = self._held(cycles, hosted)
+        return ((held[1] | ~held[0]) & 2) != 0
+
     def _target(self, held, vec, bits):
         """Each entry's handler through the vector at ``vec`` under its port ``bits``."""
         out = np.zeros(len(bits), np.int64)
@@ -331,6 +336,17 @@ class _Watched:
         return {k: sorted(map(list, v)) for k, v in sorted(out.items())}
 
 
+def _loaders(roms):
+    """KERNAL LOAD store PCs and their tape and serial receive buffers."""
+    rom = bytes(roms.get(mm.KERNAL_BASE, b""))
+    stores = ((0xFB41, 0xBD, 0xAC), (0xF51C, 0xA4, 0xAE))
+    return {
+        (pc, src)
+        for pc, src, pointer in stores
+        if rom.startswith(bytes((0x91, pointer)), pc - mm.KERNAL_BASE)
+    }
+
+
 def _trace(m, end, proto, desc=None, roms=None):
     """The native trace of ``m`` run by a fork of ``proto`` to cycle ``end``: ``(facts,
     host, entries)``; given ``roms``, ``entries`` is the :class:`_Entries` of the run and
@@ -343,7 +359,9 @@ def _trace(m, end, proto, desc=None, roms=None):
     if roms is not None:
         entries = _Entries(m, rec, roms)
         t0 = m.cycle
-        one.copies = _Copies(m, lambda cycles: _open(one.phased, t0, cycles))
+        one.copies = _Copies(
+            m, lambda cycles: _open(one.phased, t0, cycles), loaders=_loaders(roms)
+        )
         one.tick, one.step = _ticks(entries.take, one.copies.take), frame_cycles(m.ntsc)
         one.watch = _Watched(m, one.phased)
         one.drives = trace_drives(m)
@@ -351,7 +369,8 @@ def _trace(m, end, proto, desc=None, roms=None):
     one.go(end, desc)
     if one.watch is not None:
         one.watch.close()
-        one.copies = one.copies.close()
+        entries.take()
+        one.copies = one.copies.close(lambda cycles: entries.in_kernal(cycles, one.hosted))
     rec.finish()
     facts = tr.facts()
     if one.watch is not None and one.watch.mappings is not None:

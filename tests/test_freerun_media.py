@@ -56,7 +56,15 @@ def _border_prg():
   LDA #$05
 border:
   STA $D020
+  LDX #15
+move:
+  LDA $0900,X
+  STA $C000,X
+  DEX
+  BPL move
   RTS
+.org $0900
+  .byte 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16
 end:
 """)
     return b"\x01\x08" + bytes(image[0x801 : labels["end"]]), labels["border"]
@@ -99,6 +107,8 @@ def test_tape_load_and_run(roms):
     )
     assert 0x080D in facts.starts and facts.accesses[store, True] == [0xD020]
     assert 5 in facts.writes[0xD020] and end.vic[0x20] & 0x0F == 5
+    assert [0xC000, 0x0900, 16, False] in facts.copies
+    assert all(src != 0xBD for _, src, _, _ in facts.copies)
     assert end.tape_position == position > 0
     assert end.cart_state is None
 
