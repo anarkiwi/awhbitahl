@@ -2,6 +2,7 @@
 the values of cells and of patched code, and scratch bytes."""
 
 import progs as W
+import pytest
 
 from awhbitahl import facts as F
 from awhbitahl import runfacts
@@ -126,3 +127,24 @@ def test_parallel_certification():
         assert result == expected
         if counts is None:
             assert len(planned.TIMINGS) == 2
+
+
+def test_parallel_valued_facts():
+    img, labels = W.assemble(VALUED, 0x1000)
+    states = [bytearray(img) for _ in range(3)]
+    for state, index in zip(states, (2, 0, 1)):
+        state[labels["cur"]] = index
+    args = states, labels["play"], [W.IO]
+    counts = [1, 3, 2]
+    expected = F.certify(*args, values=True, calls=counts)
+    result = F.certify(*args, values=True, calls=counts, workers=2)
+    assert result == expected
+    assert result.assumed == F.ASSUMED
+    table = labels["tab"]
+    assert [s[labels["rd"], False] for s in result.states] == [
+        {table + 2},
+        {table, table + 1, table + 2},
+        {table + 1, table + 2},
+    ]
+    with pytest.raises(ValueError, match="workers"):
+        F.certify(*args, workers=0)

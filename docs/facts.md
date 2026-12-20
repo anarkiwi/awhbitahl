@@ -247,7 +247,7 @@ removed in 0.8.1 ([removed-0.8.md](removed-0.8.md)).
 
 ## Parallel states
 
-Pass `workers=N` to `runfacts.certify`, `runfacts.played` or `planned.certify` to run
+Pass `workers=N` to `facts.certify`, `runfacts.certify`, `runfacts.played` or `planned.certify` to run
 up to N distinct jobs concurrently in threads. The default is one. Each worker
 holds its own observation and proof state, so choose N to fit available memory.
 Results retain input order and duplicate states share work for equal call counts.

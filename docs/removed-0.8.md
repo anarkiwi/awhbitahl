@@ -8,11 +8,11 @@ route, and 0.8.1 removes them with the names below.
 
 | name | where it was | replacement |
 |---|---|---|
-| `machine=` | `facts.certify` | none: no certify route takes a machine; `MPU.orbit(..., machine=)` and `provenance.starts(..., machine=)` still do |
+| `machine=` | `facts.certify` | use [runfacts.certify](facts.md#port-selected-memory) for port-selected memory |
 | `entry=` | `facts.certify` | certify the entry of an `entry.stub` put in each state by `entry.entered` ([facts.md](facts.md#entry-registers)) |
 | `inputs=` | `facts.certify` | none: a call that loads a volatile byte is `Unproven` |
 | `memo_limit=` | `facts.certify` | none: the observation runs until its model chooses a proof, up to `limit` calls |
-| `workers=` | `facts.certify` | none: the states are certified one after another |
+| `workers=` | `facts.certify` | available again for [parallel states](facts.md#parallel-states) |
 | `max_cycles=` | `facts.certify` | none: every call is bounded by the one `MAX_CYCLES` |
 
 ## Removed in 0.8.1
@@ -49,7 +49,7 @@ Modules removed whole: `awhbitahl.certificate`, `awhbitahl.segments`, `awhbitahl
 | `accesses`, `exact_of`, `cell_sets`, `slot_sets`, `scratch_set`, `entry_sets`, `widened`, `REGISTERS`, `SLOTS` | `awhbitahl.facts` | none: the records of `runfacts.certify` hold them |
 | `routed`, `composed`, `valued`, `composed_valued`, `stored` | `awhbitahl.runfacts` | `runfacts.certify` |
 | `reference_orbit` | `awhbitahl.reference` | none: the device proofs went with `facts.routed`'s `machine=` |
-| `_beside` | `awhbitahl.threads` | none: the states are certified one after another |
+| `_beside` | `awhbitahl.threads` | use the [public worker options](facts.md#parallel-states) |
 | `kept`, `memo`, `segments`, `inputs` | `crates/awhbitahl-core/src` | `planned.rs` (`Observation`); `census`, `flow`, `orbit` and `period`, which it, the taint and `MPU.orbit` run on, stay |
 | `compose`, `compose_every`, `learn_calls`, `learn_situations`, `verify_transitions`, `Composed`, `Followed`, `Link`, `Program`, `SegSpec`, `UnitSpec`, `Situation`, `Transition`, `FOLD_FIRST` | `crates/awhbitahl-core/src/compose.rs` | `planned.rs`: the segment runner stays |
 | `Inputs`, `follow_units`, `compose_units`, `verify_transitions`, `learn_units`, `BASE`, `MAX_SEGMENTS`, `MAX_FORKS`, `Core.memo_orbit`, `Core.cut_calls`, `Core.check_inputs`, `Core.learn_classes`, `Core.fetch_calls` | `awhbitahl._native` | none |
