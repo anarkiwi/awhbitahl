@@ -252,3 +252,20 @@ up to N distinct jobs concurrently in threads. The default is one. Each worker
 holds its own observation and proof state, so choose N to fit available memory.
 Results retain input order and duplicate states share work for equal call counts.
 Inside `cost.recording()` execution stays serial to preserve accounting.
+
+## Port-selected memory
+
+Pass an [awhbitahl.banked.Map](bankmap.md) as `machine=` to
+`runfacts.certify` for an exact joint orbit or a finite prefix. ROM and output
+windows are keyed by effective port bits and start address. Stores under ROM
+reach RAM. Output writes leave RAM unchanged. Reads of outputs or volatile RAM
+refuse certification. The port data latch and direction register are part of
+RAM. The orbit compares every changed RAM byte, including the stack, and the
+registers carried between calls. Reaching the call limit without a repeat
+raises `Unproven`.
+
+`banks[pc]` holds the configurations observed at instruction entry.
+`bank_accesses[pc, store, bank]` gives addresses at data access time and
+`bank_fetches[address, bank]` gives instruction bytes. The ordinary
+`accesses` field projects across configurations. Flat-address value bounds,
+slots and scratch are unavailable on this route.

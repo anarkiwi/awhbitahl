@@ -56,6 +56,9 @@ class Facts:
     fetches: dict = None
     entry: dict = None
     driver: frozenset = None
+    banks: dict = None
+    bank_accesses: dict = None
+    bank_fetches: dict = None
 
     def __or__(self, other):
         return union(self, other)
@@ -294,6 +297,14 @@ def joined(parts, images=None, apart=False):
         _values(parts, images, "fetches"),
         reduce(_entries, got["entry"]) if got["entry"] else None,
         reduce(frozenset.union, got["driver"]) if got["driver"] else None,
+        **{
+            name: (
+                reduce(merge, (getattr(p, name) for p in parts), {})
+                if parts and all(getattr(p, name) is not None for p in parts)
+                else None
+            )
+            for name in ("banks", "bank_accesses", "bank_fetches")
+        },
     )
 
 

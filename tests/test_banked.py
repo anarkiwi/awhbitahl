@@ -1,0 +1,102 @@
+"""Exact port-switched ROM and I/O orbits."""
+
+import pytest
+
+from awhbitahl import banked, runfacts
+
+
+def _state(hexcode):
+    ram = bytearray(65536)
+    ram[0:2] = [7, 7]
+    code = bytes.fromhex(hexcode)
+    ram[0x800 : 0x800 + len(code)] = code
+    return ram
+
+
+def test_toggle():
+    ram = _state("ad 00 a0 aa bd 00 20 a5 01 49 01 85 01 60")
+    ram[0xA000] = 2
+    machine = banked.Map({(7, 0xA000): b"\x05"})
+    facts = runfacts.certify([ram], 0x800, (), machine=machine)
+    assert facts.banks[0x800] == {6, 7}
+    assert facts.bank_accesses[0x804, False, 7] == {0x2005}
+    assert facts.bank_accesses[0x804, False, 6] == {0x2002}
+    assert facts.accesses[0x804, False] == {0x2005, 0x2002}
+    assert facts.bank_fetches[0x800, 7] == {0xAD}
+    assert facts.certificates[0]["repeat"] is not None
+    for count in (1, [1]):
+        single = runfacts.certify([ram], 0x800, (), calls=count, machine=machine)
+        assert single.executed == facts.executed
+        assert single.banks[0x800] == {7}
+        assert single.accesses[0x804, False] == {0x2005}
+    with pytest.raises(runfacts.Unproven, match="limit"):
+        runfacts.certify([ram], 0x800, (), limit=1, machine=machine)
+
+
+def test_under_rom_and_output():
+    ram = _state("a9 02 8d 00 a0 8d 00 d0 a9 00 85 01 ae 00 a0 bd 00 d0 60")
+    machine = banked.Map({(7, 0xA000): b"\x05"}, {(7, 0xD000): 1})
+    got = runfacts.certify([ram], 0x800, (), machine=machine)
+    assert got.accesses[0x80F, False] == {0xD002}
+    assert got.bank_accesses[0x805, True, 7] == {0xD000}
+    ram[0x800:0x804] = bytes.fromhex("ad 00 d0 60")
+    with pytest.raises(runfacts.Unproven, match="volatile"):
+        runfacts.certify([ram], 0x800, (), machine=machine)
+
+
+def test_ddr_fetch():
+    ram = _state("a9 00 85 01 85 00 4c 00 a0")
+    got = runfacts.certify([ram], 0x800, (), machine=banked.Map({(7, 0xA000): b"\x60"}))
+    assert got.bank_fetches[0xA000, 7] == {0x60}
+    assert (0x806, 0xA000) in got.edges
+
+
+@pytest.mark.parametrize(
+    "machine",
+    [banked.Map(pull=0), banked.Map({(7, 1): b"x"}), banked.Map({(7, 3): b"x"}, {(7, 3): 1})],
+)
+def test_invalid(machine):
+    with pytest.raises(ValueError):
+        runfacts.certify([_state("60")], 0x800, (), machine=machine)
+
+
+def test_independent_banked_segments():
+    # Each part indexes a table and returns the registers to a fixed boundary state.
+    left = "a9 00 85 01 e6 10 a6 10 e0 03 90 04 a2 00 86 10 bd 00 a0 a2 00 a9 07 85 01 c9 07"
+    right = "e6 11 a6 11 e0 05 90 04 a2 00 86 11 bd 00 a0 a2 00 a9 07 c9 07 60"
+    ram = _state(left + " " + right)
+    cut = 0x800 + len(bytes.fromhex(left))
+    roms = {(7, 0xA000): b"table"}
+    machine = banked.Map(roms, cut=cut)
+    with pytest.raises(runfacts.Unproven):
+        runfacts.certify([ram], 0x800, (), machine=banked.Map(roms), limit=6)
+    joint = runfacts.certify([ram], 0x800, (), machine=banked.Map(roms))
+    parts = runfacts.certify([ram], 0x800, (), machine=machine, limit=6)
+    assert parts.certificates[0]["repeats"] == [3, 1]
+    assert parts.bank_accesses == joint.bank_accesses
+    assert parts.bank_fetches == joint.bank_fetches
+    assert parts.edges == joint.edges
+    assert banked.trace(ram, 0x800, machine, limit=6) == banked.trace(ram, 0x800, banked.Map(roms))
+    # A read across the cut couples the two counters.
+    ram[cut : cut + 2] = bytes.fromhex("a5 10")
+    ram[cut + 2 : cut + 2 + len(bytes.fromhex(right))] = bytes.fromhex(right)
+    with pytest.raises(runfacts.Unproven):
+        runfacts.certify([ram], 0x800, (), machine=machine, limit=6)
+    assert runfacts.certify([ram], 0x800, (), machine=machine).certificates[0]["repeat"] == 1
+
+
+@pytest.mark.parametrize(
+    "code, cut",
+    [
+        ("60", 0x900),
+        ("a2 02 ca d0 fd 60", 0x802),
+        ("a5 20 49 01 85 20 a9 00 60", 0x806),
+        ("a5 20 49 01 85 20 60", 0x800),
+    ],
+)
+def test_split_requires_stable_boundary(code, cut):
+    state = _state(code)
+    machine = banked.Map(cut=cut)
+    facts = runfacts.certify([state], 0x800, (), machine=machine)
+    assert facts.certificates[0]["method"] == "banked"
+    assert banked.trace(state, 0x800, machine) == banked.trace(state, 0x800, banked.Map())
