@@ -86,7 +86,7 @@ idle:
 def test_cartridge_replay_and_resume():
     code = bytes.fromhex("ad 00 81 8d 00 04 4c 0f 80")
     cart = crt.Cartridge(crt.NORMAL, 0, 1, "LOW", (_chip(0, code, 0x4D),))
-    opts = dict(roms=_RESET, cartridge=cart)
+    opts = {"roms": _RESET, "cartridge": cart}
     stages, end = freerun.stages(b"", None, 1, end=True, **opts)
     assert stages[0].pc == _ENTRY and stages[0].facts.cart_reads == {(_ENTRY, 0): [0x8100]}
     assert end.cart_state["mode"] == "8k"
@@ -120,3 +120,30 @@ def test_switch_edge():
     assert facts.for_bank(b).accesses == {(0x800E, False): [0x8100]}
     assert facts.for_bank(b).fetches[0x800E] == [0xAD]
     assert Facts.loads(facts.dumps()).union(facts) == facts
+
+
+def test_shared_io_site():
+    image, labels = assemble("""
+.org $8009
+border:
+  STA $D020
+  LDA #$01
+  STA $DE00
+  JMP border
+""")
+    idle, _ = assemble("""
+.org $8009
+  STA $D020
+idle:
+  JMP idle
+.org $8011
+  JMP $8009
+""")
+    chips = tuple(_chip(b, code[_ENTRY:0x8014], 0) for b, code in enumerate((image, idle)))
+    cart = crt.Cartridge(crt.MAGIC_DESK, 0, 1, "SHARED", chips)
+    facts = freerun.observe(Machine(roms=_RESET), _RESET, 100, cartridge=cart)
+    site = labels["border"], 0xD020, "write"
+    first, second = facts.io_beams[site]
+    for trace in (facts, Facts.loads(facts.dumps()).union(facts)):
+        assert trace.for_bank(0x4F).io_beams[site] == [first]
+        assert trace.for_bank(0xCF).io_beams[site] == [second]
