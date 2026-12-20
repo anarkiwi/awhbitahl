@@ -147,7 +147,13 @@ states = freerun.states(b"", None, frames, tape=tap, tape_play=(1,), inputs=keys
   latch and mask, colour RAM), SIDs and REU hold the snapshot's state, PAL or NTSC follows its
   VIC-II, and the run starts at `pc` with no boot state. What does and does not transfer is
   vagrant-moses' `docs/c64.md` (*VICE snapshots*).
-- `play` calls init per song (A the song less one) and then play once a frame, each under the
+- `play` calls init per song (A the song less one) and then play once a video frame by
+  default. Pass `cia_songs=(1, 3)` to pace songs 1 and 3 by CIA1 timer A. Each play entry
+  samples the current latch through `kernal.jiffy` for the interval to the next call.
+  Deadlines accumulate from the first call, so time spent executing play counts toward the
+  interval. The run budget stays in video frames, including init. A caller of `observe` can
+  likewise pass `every=kernal.jiffy` or another function of the machine returning cycles.
+  Each entry runs under the
   `$01` given and with the interrupt flag set. With `quiet` (a PSID), every interrupt source is
   masked first, as sidplayfp's driver does (`freerun.mask`). Without it (an RSID), the KERNAL's
   interrupts stay live and idle time is traced. Only calls are traced when there is a play.

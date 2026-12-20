@@ -1,5 +1,6 @@
 """Phase-aware bus observations during free runs."""
 
+from bisect import bisect_right
 from collections import defaultdict
 
 import numpy as np
@@ -15,8 +16,12 @@ _CHIPS = frozenset(smc.TARGETS) - {"ram"}
 def phase_open(phased, t0, cycles):
     """Whether the trace's phase was open at each of ``cycles``, given the ``(cycle, open)``
     marks ``phased`` of a run from ``t0``."""
-    marks = np.array([c for c, _ in phased] or [t0], np.int64)
-    opened = np.array([o for _, o in phased] or [False], bool)
+    if not cycles.size:
+        return np.zeros(0, bool)
+    first = max(0, bisect_right(phased, (int(np.min(cycles)), True)) - 1)
+    window = phased[first:]
+    marks = np.array([c for c, _ in window] or [t0], np.int64)
+    opened = np.array([o for _, o in window] or [False], bool)
     at = np.searchsorted(marks, cycles, "right") - 1
     return (at >= 0) & opened[np.maximum(at, 0)]
 

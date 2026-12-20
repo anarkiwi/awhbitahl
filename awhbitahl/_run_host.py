@@ -28,6 +28,7 @@ class Host:
         self.cont = start is None
         self.m, self.start, self.idle, self.calls = m, dict(start or {}), idle, list(calls)
         self.repeat, self.every, self.due = repeat, every, None
+        self.played, self.playing, self.goal = 0, False, None
         self.rec, self.tr = rec, tracer
         self.entry_sp = defaultdict(set)
         self.entry_port = defaultdict(set)
@@ -50,6 +51,7 @@ class Host:
             h, m, self.start or None, self.idle, self.calls, self.repeat, self.every, rec, tracer
         )
         h.due, h.idling = self.due, self.idling
+        h.played, h.playing = self.played, self.playing
         return h
 
     def _phase(self, mc, phase, sp=0):
@@ -116,6 +118,12 @@ class Host:
             return False
         if self.repeat is not None:
             self._phase(mc, smc.Tracer.NONE)
+        if self.playing:
+            self.played += 1
+            self.playing = False
+            if self.played == self.goal:
+                mc.stop = True
+                return False
         if self.calls:
             self._enter(mc, self.calls.pop(0))
             return True
@@ -132,22 +140,28 @@ class Host:
             self._rearm(mc)
             mc.stop = True
             return False
-        self.due += self.every
+        self.due += self.every(mc) if callable(self.every) else self.every
+        self.playing = True
         self._enter(mc, self.repeat)
         return True
 
     def _site(self, mc, pc):
         """A trapped ``pc`` other than the idle loop's; a subclass's hook."""
 
-    def go(self, end, desc=None, pbar=None):
-        """Run to cycle ``end``, stopping at each paced call's due cycle; ``desc`` shows a bar,
-        or ``pbar`` advances the caller's."""
+    def go(self, end, desc=None, pbar=None, *, plays=None):
+        """Run to ``end`` or until ``played`` reaches ``plays`` completed repeat calls.
+        ``desc`` shows a bar, or ``pbar`` advances a caller's cycle bar."""
+        self.goal = plays
         own = pbar is None and desc is not None
+        counted = own and plays is not None
         if own:
-            pbar = tqdm(total=end - self.m.cycle, desc=desc, unit="cyc", unit_scale=True)
+            total = plays - self.played if counted else end - self.m.cycle
+            pbar = tqdm(total=total, desc=desc, unit="call" if counted else "cyc", unit_scale=True)
         ticked = self.m.cycle
         while self.m.cycle < end and not self.m.jammed:
-            before = self.m.cycle
+            if plays is not None and self.played >= plays:
+                break
+            before, done = self.m.cycle, self.played
             due = self.due if self.due is not None and self.due > before else end
             limit = min(due, end, ticked + self.step) if self.step else min(due, end)
             self.m.run(limit)
@@ -162,6 +176,6 @@ class Host:
                 tick()
                 ticked = self.m.cycle
             if pbar is not None:
-                pbar.update(self.m.cycle - before)
+                pbar.update(self.played - done if counted else self.m.cycle - before)
         if own:
             pbar.close()

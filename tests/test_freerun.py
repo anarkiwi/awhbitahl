@@ -162,3 +162,58 @@ def test_boot_reaches_ready_and_frames():
     assert freerun.frame_cycles() == 312 * 63 and freerun.frame_cycles(True) == 263 * 65
     m = freerun.boot(freerun.real_roms())
     assert m.mpu.pc == kernal.READY
+
+
+@pytest.mark.parametrize("ntsc", [False, True])
+def test_cia_play_runs_on_its_timer_within_video_frames(roms, ntsc):
+    img, labels = assemble(
+        """
+.org $1000
+init:
+  LDA #$FF
+  STA $DC04
+  LDA #$0F
+  STA $DC05
+  RTS
+play:
+  INC $1100
+  LDA #$07
+  STA $DC05
+  RTS
+""",
+        0x1000,
+    )
+    entries = ((labels["init"], 0x37), (labels["play"], 0x37))
+    _, ends = freerun.play(
+        img,
+        [(0x1000, 0x1101)],
+        entries,
+        [1, 2],
+        {1: 2, 2: 2},
+        roms,
+        ntsc=ntsc,
+        cia_songs=[2],
+        end=True,
+    )
+    assert ends[1].ram[0x1100] == 2
+    assert ends[2].ram[0x1100] == (16 if ntsc else 19)
+    assert ends[1].cycle == ends[2].cycle == 2 * freerun.frame_cycles(ntsc)
+
+
+def test_paced_call_limit_counts_returns_and_resumes(roms):
+    m = freerun.boot(roms)
+    m.ram[0x1000:0x1004] = bytes.fromhex("EE 00 11 60")
+    m.ram[0x1100] = 0
+    idle = 0x1200
+    freerun._loop(m, idle)  # pylint: disable=protected-access
+    host = freerun._Host(  # pylint: disable=protected-access
+        m, {"pc": idle}, idle, [], freerun.Call(0x1000), kernal.jiffy
+    )
+    host.arm()
+    end = m.cycle + 8 * freerun.frame_cycles()
+    host.go(end, "calls", plays=3)
+    assert host.played == m.ram[0x1100] == 3 and m.cycle < end
+    host.go(end, plays=5)
+    assert host.played == m.ram[0x1100] == 5
+    host.go(m.cycle + 10, plays=6)
+    assert host.played == 5
