@@ -797,38 +797,50 @@ def _record(pc, out, seen, closed, exact):
     }
 
 
-def certify(states, pc, volatile, limit=LIMIT):
+def _part(state, pc, volatile, limit):
+    out, seen, closed, noted, early, exact, spent = _one(state, pc, volatile, limit)
+    t = time.perf_counter()
+    acc, edges, got = _valued(seen, out, noted, early, _unstored(closed))
+    spent["facts"] = time.perf_counter() - t
+    part = F.Facts(
+        accesses=acc,
+        executed=frozenset({pc} | {q for e in edges for q in e}),
+        edges=frozenset(edges),
+        proven={pc: "certificate"},
+        certificates=({**_record(pc, out, seen, closed, exact), **got.record(), "open": got.why},),
+        states=(acc,),
+        assumed=R.ASSUMED,
+        slots=got.slots,
+        bases=got.pairs,
+        state_slots=(got.slots,),
+        state_bases=(got.pairs,),
+        cells=got.cells,
+        scratch=got.dead,
+        fetches=got.fetches,
+    )
+    return part, got, {k: round(v, 3) for k, v in spent.items()}
+
+
+def certify(states, pc, volatile, limit=LIMIT, *, workers=1):
     """The :class:`~awhbitahl.facts.Facts` of every call of entry ``pc`` with ``A = 0`` from
-    each of ``states``: each state observed once and proven by the one proof its model
+    each of ``states``: each state certified by the proof its model
     chooses; :class:`Unproven` where no proof makes them exact."""
     states = [bytes(s) for s in states]
     parts, held = {}, {}
     TIMINGS.clear()
-    for state in _Bar(sorted(set(states)), desc="certify", unit="state", disable=len(states) < 2):
-        out, seen, closed, noted, early, exact, spent = _one(state, pc, volatile, limit)
-        t = time.perf_counter()
-        acc, edges, got = _valued(seen, out, noted, early, _unstored(closed))
-        spent["facts"] = time.perf_counter() - t
-        TIMINGS.append({k: round(v, 3) for k, v in spent.items()})
+    keys = sorted(set(states))
+    task = functools.partial(_part, pc=pc, volatile=tuple(volatile), limit=limit)
+    results = R._mapped(task, keys, workers)
+    for state, (part, got, spent) in _Bar(
+        zip(keys, results), total=len(keys), desc="certify", unit="state", disable=len(keys) < 2
+    ):
+        TIMINGS.append(spent)
         held[state] = got
-        parts[state] = F.Facts(
-            accesses=acc,
-            executed=frozenset({pc} | {q for e in edges for q in e}),
-            edges=frozenset(edges),
-            proven={pc: "certificate"},
-            certificates=(
-                {**_record(pc, out, seen, closed, exact), **got.record(), "open": got.why},
-            ),
-            states=(acc,),
-            assumed=R.ASSUMED,
-            slots=got.slots,
-            bases=got.pairs,
-            state_slots=(got.slots,),
-            state_bases=(got.pairs,),
-            cells=got.cells,
-            scratch=got.dead,
-            fetches=got.fetches,
-        )
+        parts[state] = part
+    return _join(states, pc, parts, held)
+
+
+def _join(states, pc, parts, held):
     facts = F.joined([parts[s] for s in states], states)
     joined = {"cells": facts.cells, "fetches": facts.fetches}
     certs = []

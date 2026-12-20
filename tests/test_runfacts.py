@@ -110,3 +110,19 @@ def test_a_patched_opcode_counts_its_longer_forms_operands_as_code():
     bare = F.Facts(facts.accesses, facts.executed)
     assert not F.footprint(bare, image)[2][smc + 1 : smc + 3].any()
     assert F.song_data(bare, image)[smc + 1]
+
+
+def test_parallel_certification():
+    from awhbitahl import planned
+
+    img, labels = W.assemble(VALUED, 0x1000)
+    first = bytes(img)
+    other = bytearray(first)
+    other[labels["flag"]] = 1
+    states = [other, first, other]
+    for counts in (None, [None, 3, None], [1, 2, 1]):
+        expected = runfacts.certify(states, labels["play"], [W.IO], calls=counts)
+        result = runfacts.certify(states, labels["play"], iter([W.IO]), calls=counts, workers=2)
+        assert result == expected
+        if counts is None:
+            assert len(planned.TIMINGS) == 2
