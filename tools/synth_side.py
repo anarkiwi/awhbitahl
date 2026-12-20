@@ -103,7 +103,7 @@ def main(argv=None):
         args.out.write_bytes(pickle.dumps(got))
     for s in got.sides:
         if tracer.named((s.branch, s.target)):
-            print(synth.explain(got, (s.branch, s.target)))
+            print(synth.explain(got, s.branch, s.target))
     for k, run in enumerate(got.runs):
         if tracer.named(run.side):
             changed = synthexplain.changes_text(run.changed)

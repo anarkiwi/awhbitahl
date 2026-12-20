@@ -1,26 +1,58 @@
 """Why a frontier side of :func:`awhbitahl.synth.synth` ends as it does: what decides it, the
-bytes on its chain the domain varies or excludes, the candidates tried grouped by what they
-changed and what refused them, and a classification (docs/synth.md, *Explaining a side*)."""
+bytes on its chain the domain varies or excludes, the operands its condition reads with their
+domains and stores, the candidates tried grouped by what refused them, the certificates' call
+scope, and a classification (docs/synth.md, *Explaining a side*)."""
 
+from collections import defaultdict
 from typing import NamedTuple
 
+from cloudchaymber import frontier
+from cloudchaymber.flow.lattice import ByteSet
+from cloudchaymber.flow.program import Program
 from cloudchaymber.isa import OPCODES
 
+from awhbitahl.facts import footprint
 from awhbitahl.layout import TAINT_REGS
 from awhbitahl.native import REG
 
-__all__ = ["CLASSES", "Explanation", "changes_text", "explain", "loc_name", "record"]
+__all__ = [
+    "CLASSES",
+    "Evidence",
+    "Explanation",
+    "changes_text",
+    "explain",
+    "loc_name",
+    "record",
+]
 
 #: How a side that is not closed ends.
 CLASSES = ("unreachable", "unread", "no situation", "no candidate", "refused")
 GROUPS = 32
+#: The operands an :class:`Explanation`'s text shows at most.
+OPERANDS = 8
+
+
+class Evidence(NamedTuple):
+    """What :func:`explain` reads of a synth beside its sides: the image, the entry, the
+    stored bits ``held``, the init-only values, the song data mask's bytes, and each side
+    not closed's :class:`Explanation` (``records``)."""
+
+    image: bytes
+    pc: int
+    held: dict
+    init: dict
+    song: bytes
+    records: dict
 
 
 class Explanation(NamedTuple):
     """Why ``side`` ends as ``outcome``: ``kind`` one of :data:`CLASSES` (else ``outcome``),
     ``why``, ``decides``, its chain (``path``, ``roots``), its bytes ``varies`` and ``excluded``
     ``((address, reason), ...)``, ``situations``, ``tiers`` (``(tier, proposed)``),
-    ``candidates`` ``((locations, refusal, count, example), ...)`` and ``needs``."""
+    ``candidates`` ``((locations, refusal, count, example), ...)``, ``needs``; ``conditions``
+    the chain's flag conditions, ``operands`` the bytes they read (:func:`operands`),
+    ``scope`` each certificate's call scope, ``tried`` the search's counts, and a closing
+    run's ``admitted`` stores and ``overreads``. ``record[name]`` is ``record.name``."""
 
     side: tuple
     outcome: str
@@ -35,6 +67,23 @@ class Explanation(NamedTuple):
     tiers: tuple = ()
     candidates: tuple = ()
     needs: tuple = ()
+    conditions: tuple = ()
+    operands: tuple = ()
+    scope: tuple = ()
+    tried: dict = None
+    admitted: tuple = ()
+    overreads: tuple = ()
+
+    def __getitem__(self, key):
+        return getattr(self, key) if isinstance(key, str) else tuple.__getitem__(self, key)
+
+    @property
+    def branch(self):
+        return self.side[0]
+
+    @property
+    def target(self):
+        return self.side[1]
 
     def __str__(self):
         b, t = self.side
@@ -57,6 +106,12 @@ class Explanation(NamedTuple):
             lines.append(f"  {count} x {where}: {refusal} (e.g. {changes_text(example)})")
         if self.needs:
             lines.append("  needs " + " ".join(f"${a:04X}" for a in self.needs))
+        for o in self.operands[:OPERANDS]:
+            lines.append("  " + _operand_text(o))
+        if len(self.operands) > OPERANDS:
+            lines.append(f"  and {len(self.operands) - OPERANDS} more operands")
+        if self.scope:
+            lines.append("  scope " + "; ".join(_scope_text(c) for c in self.scope))
         return "\n".join(lines)
 
 
@@ -155,14 +210,130 @@ def record(search, outcome, why, image, chain):
     )
 
 
-def explain(got, side):
-    """The :class:`Explanation` of ``side`` (``(branch, target)``) of ``got`` (a
-    :class:`awhbitahl.synth.Synthesized`); a closed side's names its run."""
-    side = tuple(side)
-    found = (got.explained or {}).get(side)
-    if found is not None:
-        return found
-    for s in got.sides:
-        if (s.branch, s.target) == side:
-            return Explanation(side, s.outcome, s.outcome, s.why)
-    raise KeyError(f"${side[0]:04X}->${side[1]:04X} is not a frontier side")
+def _operand_text(o):
+    values = o["values"]
+    held = f" {len(values)} values" if values is not None and len(values) > 4 else ""
+    if values is not None and len(values) <= 4:
+        held = " " + "/".join(f"${v:02X}" for v in values)
+    stores = ", ".join(f"${w['pc']:04X} ({w['origin'] or 'unproven'})" for w in o["stores"][:4]) + (
+        f" and {len(o['stores']) - 4} more" if len(o["stores"]) > 4 else ""
+    )
+    return f"operand ${o['addr']:04X} at ${o['pc']:04X}: {o['domain']} {o['kind']}{held}" + (
+        f"; stored at {stores}" if stores else ""
+    )
+
+
+def _scope_text(c):
+    return f"state {c['state']} calls {c['calls']}" + (
+        f" scope {c['scope']}" if c.get("scope") else ""
+    )
+
+
+def _inputs(program, pc, loc):
+    """Loads supplying the register or byte defined at pc, through register copies."""
+    pending, seen = [(pc, loc)], set()
+    while pending:
+        q, dest = pending.pop()
+        if (q, dest) in seen:
+            continue
+        seen.add((q, dest))
+        deps = {src for form in program.insn[q] for src in form["defs"].get(dest, ())}
+        for src in deps:
+            if isinstance(src, int):
+                yield q, src
+            elif isinstance(src, tuple):
+                yield from (
+                    (q, a) for i, w, at in program.accesses(q) if not w and i == src[2] for a in at
+                )
+            else:
+                defs = (program.defs[d] for d in program.reach(q, src))
+                pending.extend(pair for pair in defs if isinstance(pair[0], int))
+
+
+def _domain(evidence, program, a):
+    """``(domain, kind, values)`` of byte ``a`` as synth sees it."""
+    if program.device(a):
+        return "unbounded", "input", None
+    if a in evidence.held:
+        values = list(ByteSet.values(evidence.held[a]))
+        return ("bounded" if len(values) < 256 else "unbounded"), "stored", values
+    if a in evidence.init:
+        return "bounded", "init", list(evidence.init[a])
+    if evidence.song[a]:
+        return "unbounded", "song data", None
+    if a in program.stored or program.stack(a):
+        return "unknown", "memory", None
+    return "bounded", "fixed", [evidence.image[a]]
+
+
+def operands(got, program, need):
+    """Per ``(pc, addr)`` load the side's condition reads, through its roots and the stores
+    supplying them: its ``domain`` (bounded, unbounded or unknown), ``kind`` (input, stored,
+    init, song data, memory or fixed), ``values`` and ``stores`` (each its ``pc``, ``origin``,
+    the song ``states`` it runs in and the ``loads`` feeding it)."""
+    stores = defaultdict(list)
+    for (pc, write), at in program.f.accesses.items():
+        if write:
+            for a in at:
+                stores[a].append(pc)
+    pending = set(_inputs(program, need.branch, "PC"))
+    for root in need.roots:
+        if root.kind in ("cell", "operand"):
+            pending.add((root.pc, root.at))
+        elif root.kind == "load":
+            pending.update((root.pc, a) for a in program.f.accesses.get((root.pc, False), ()))
+    out = {}
+    while pending:
+        pc, a = pending.pop()
+        if (pc, a) in out:
+            continue
+        domain, kind, values = _domain(got.evidence, program, a)
+        writers = []
+        for q in sorted(stores[a]):
+            states = [i for i, acc in enumerate(got.song.states) if a in acc.get((q, True), ())]
+            origin = got.provenance("accesses", ((q, True), a))
+            dest = next(
+                program.loc(q, i, at) for i, write, at in program.accesses(q) if write and a in at
+            )
+            loads = sorted(set(_inputs(program, q, dest)))
+            pending.update(loads)
+            writers.append({"pc": q, "origin": origin, "states": states, "loads": loads})
+        out[pc, a] = {
+            "pc": pc,
+            "addr": a,
+            "domain": domain,
+            "kind": kind,
+            "values": values,
+            "stores": writers,
+        }
+    return tuple(out[k] for k in sorted(out))
+
+
+def explain(got, pc, target, facts):
+    """The :class:`Explanation` of the side from branch ``pc`` to ``target`` of ``got`` (a
+    :class:`awhbitahl.synth.Synthesized`) over ``facts``, the song and synthetic facts joined:
+    the search's record, or a closed side's run, with the operands and the call scope."""
+    side = next((s for s in got.sides if (s.branch, s.target) == (pc, target)), None)
+    if side is None:
+        raise KeyError(f"${pc:04X}->${target:04X} is not a frontier side")
+    if not got.evidence:
+        raise ValueError("missing synthesis evidence")
+    ev = got.evidence
+    need = frontier.need(ev.image, facts.executed, facts.edges, side, fetches=facts.fetches)
+    program = Program(facts, [ev.image], [ev.pc], got.volatile, *footprint(facts, ev.image)[1:])
+    scope = tuple(
+        {"state": i, "calls": r["calls"], "scope": r.get("scope"), "closed": r.get("closed")}
+        for i, r in enumerate(got.song.certificates)
+    )
+    base = (ev.records or {}).get((pc, target))
+    if base is None:
+        base = Explanation((pc, target), side.outcome, side.outcome, side.why)
+    run = next((r for r in got.runs if r.side == (pc, target)), None)
+    return base._replace(
+        conditions=need.conditions,
+        operands=operands(got, program, need),
+        scope=scope,
+        tried=dict(side.tried),
+        admitted=run.admitted if run is not None else (),
+        overreads=getattr(run, "overreads", ()) if run is not None else (),
+    )

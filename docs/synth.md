@@ -280,8 +280,24 @@ dispatch tables*): its handler tables are code pointers, never varied.
 
 ## Explaining a side
 
-`synth.explain(got, side)` gives one `Explanation` per frontier side `(branch, target)` of a
-`Synthesized`; its `str` is readable. A closed side's names its run. One not closed records:
+`synth.explain(got, branch, target)` gives one `Explanation` per frontier side of a
+`Synthesized`, from what synth keeps in `Synthesized.evidence` (the image, entry, stored bits,
+init-only values, song data mask and the search's record of each side not closed); its `str`
+is readable and `record[name]` reads a field. A side that is no frontier side raises
+`KeyError`. Every side records:
+
+- `conditions`: the flag conditions on its chain, the side's own last;
+- `operands`: per load the condition reads (`pc`, `addr`), through its roots and the stores
+  supplying them, its `domain` as synth sees it (`bounded`, `unbounded` or `unknown`), its
+  `kind` (`input` for a device byte, `stored`, `init`, `song data`, `memory` or `fixed`),
+  `values`, and its `stores`, each with its `pc`, `origin` (song, synthetic or unproven), the
+  song `states` it runs in and the `loads` feeding it. Store links are possible sources across
+  calls;
+- `scope`: each certificate's call scope (`calls`, `scope`, `closed`): a finite scope bounds
+  the situations examined, even where a synthetic change could close a side beyond it;
+- `tried`: the search's counts; a closed side's `admitted` stores and `overreads` from its run.
+
+The branch proof of an unreachable side is the guard in `why`. A side not closed also records:
 
 - `kind`: `unreachable` (with `why` the proof), `unread` (with `needs` the bytes its takers
   read that no state reads there), `no situation` (no certified call executes the branch),
@@ -295,6 +311,10 @@ dispatch tables*): its handler tables are code pointers, never varied.
 - `situations`, `tiers` (the candidates each tier proposed) and `candidates`: the refused
   candidates grouped by changed locations and refusal, each group's count and one example, at
   most `GROUPS` groups.
+
+For a model with external inputs, certification of a fixed input image and synthesis with
+volatile addresses are separate assumptions; certification itself refuses reads from
+addresses marked volatile.
 
 `tools/synth_side.py` prints each side's explanation.
 

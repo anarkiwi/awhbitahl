@@ -70,7 +70,7 @@ def explained(path):
         counts[s.outcome] = counts.get(s.outcome, 0) + 1
     lines = [f"=== {pathlib.Path(path).stem}: {counts}"]
     for s in sorted(got.sides, key=lambda s: (s.branch, s.target)):
-        lines.append(str(synth.explain(got, (s.branch, s.target))))
+        lines.append(str(synth.explain(got, s.branch, s.target)))
     return took, lines
 
 

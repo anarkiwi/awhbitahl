@@ -1175,7 +1175,8 @@ def test_a_marker_reading_on_past_the_pattern_through_its_pointer_is_accepted():
     want = (
         f"reads past the song set ${lab['gap']:04X} at ${lab['rd']:04X} through ${lab['pat']:04X}"
     )
-    assert want in s.why and want in str(synth.explain(got, (lab["br"], lab["br"] + 2)))
+    e = synth.explain(got, lab["br"], lab["br"] + 2)
+    assert want in s.why and want in str(e) and e["overreads"] == run.overreads
 
 
 def test_a_read_past_the_song_set_through_a_table_no_song_reads_is_refused():
@@ -1231,7 +1232,7 @@ def test_synth_sets_capture_a_song_set_and_explain_each_side(tmp_path, capsys, m
     saved = tmp_path / "sets" / "nested.pkl"
     assert synth_sets.main([str(saved)]) == 0
     out, err = capsys.readouterr()
-    want = [str(synth.explain(got, (s.branch, s.target))) for s in got.sides]
+    want = [str(synth.explain(got, s.branch, s.target)) for s in got.sides]
     assert out.splitlines()[0] == "=== nested: {'closed': 2}"
     assert all(w in out for w in want) and len(want) == 2
     assert "nested synth seconds" in err
@@ -1518,7 +1519,7 @@ def test_a_dispatch_side_a_guard_excludes_is_unreachable():
         s = side(got, lab["go"], lab[f"hd{k}"])
         assert s.outcome == "unreachable"
         assert s.why == f"operand ${lab['go'] + 1:04X} never holds ${lab[f'hd{k}'] & 0xFF:02X}"
-        e = synth.explain(got, (lab["go"], lab[f"hd{k}"]))
+        e = synth.explain(got, lab["go"], lab[f"hd{k}"])
         assert e.kind == "unreachable" and "dispatch operand" in e.decides
     assert side(got, lab["go"], lab["hd3"]).outcome == "closed"
 
@@ -1528,21 +1529,21 @@ def test_explain_classifies_each_way_a_side_stays_open():
     candidate refused (grouped by changed location and refusal, summing to the candidates
     tried), unreachable with its proof, and unread with the bytes it needs."""
     got, lab = voices(lambda lab: [range(lab["cnt"], lab["cnt"] + 1)])
-    e, s = synth.explain(got, (lab["br"], lab["arm"])), side(got, lab["br"], lab["arm"])
+    e, s = synth.explain(got, lab["br"], lab["arm"]), side(got, lab["br"], lab["arm"])
     assert e.kind == "refused" and e.situations == s.tried["situations"]
     assert sum(n for _, _, n, _ in e.candidates) == s.tried["candidates"]
     got, lab = synthesized(MASKED)
-    e = synth.explain(got, (lab["br"], lab["arm"]))
+    e = synth.explain(got, lab["br"], lab["arm"])
     assert e.kind == "unreachable" and e.why == side(got, lab["br"], lab["arm"]).why
     got, lab = synthesized(TWO_COMMANDS)
-    e = synth.explain(got, (lab["br"], lab["arm"]))
+    e = synth.explain(got, lab["br"], lab["arm"])
     assert e.kind == "no candidate" and e.path and e.decides.startswith("the branch BEQ")
     assert e.why.startswith("every byte deciding it is excluded")
     assert e.excluded and not e.varies and "no candidate" in str(e)
-    e = synth.explain(got, (lab["cmd"], lab["cmd"] + 2))
+    e = synth.explain(got, lab["cmd"], lab["cmd"] + 2)
     assert e.kind == e.outcome == "closed"
     with pytest.raises(KeyError):
-        synth.explain(got, (0, 0))
+        synth.explain(got, 0, 0)
 
 
 #: A flag play reads and stores only on paths its own value closes: only another entry would
@@ -1803,7 +1804,7 @@ def test_an_unrun_store_into_an_object_or_code_stays_refused():
         (*free_store(objects=True), "fixed"),
         (*free_store(FREE_STORE.replace("STA buf,Y", "STA hd0,Y")), "fixed"),
     ):
-        e = synth.explain(got, (lab["go"], lab["hd2"]))
+        e = synth.explain(got, lab["go"], lab["hd2"])
         assert e.outcome == "open" and not got.runs
         assert any(f"${lab['st']:04X} to $" in r and kind in r for _, r, _, _ in e.candidates)
 
@@ -1926,4 +1927,85 @@ def test_no_side_is_left_open_or_unread(name):
     explanation of each that does not is the failure."""
     got, _ = RESOLVED[name]()
     left = [s for s in got.sides if s.outcome in ("open", "unread")]
-    assert not left, "\n".join(str(synth.explain(got, (s.branch, s.target))) for s in left)
+    assert not left, "\n".join(str(synth.explain(got, s.branch, s.target)) for s in left)
+
+
+def test_explain_guard_and_writers():
+    got, lab = synthesized(MASKED)
+    report = synth.explain(got, lab["br"], lab["arm"])
+    assert report["outcome"] == "unreachable"
+    assert report["conditions"] == ((lab["br"], "V", 1),)
+    flag = next(o for o in report["operands"] if o["addr"] == lab["flag"])
+    assert flag["domain"] == "bounded" and max(flag["values"]) < 64
+    (store,) = flag["stores"]
+    assert store["states"] == [0]
+    assert [a for _, a in store["loads"]] == [lab["tab"], lab["tab"] + 1]
+    with pytest.raises(KeyError):
+        synth.explain(got, lab["br"], lab["play"])
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        """play: lda $dc01
+br: beq done
+arm: nop
+done: rts""",
+        """play: inc cnt
+lda tab
+lda cnt
+cmp #5
+br: bne done
+arm: ldx #0
+sta tab,x
+done: rts
+cnt: .byte 0
+tab: .byte 0""",
+    ],
+)
+def test_explain_open_scope_and_input(source):
+    image, lab = W.assemble(source, 0x1000)
+    states = [bytes(image)]
+    facts = F.certify(states, lab["play"], [], values=True, calls=[2])
+    got = synth.synth(states, lab["play"], [(0xD000, 0xE000)], facts, quiet=True)
+    report = synth.explain(got, lab["br"], lab["arm"])
+    assert report["outcome"] == "open"
+    assert report["scope"][0]["scope"] == {"calls": 2}
+    if "cnt" not in lab:
+        (operand,) = report["operands"]
+        assert operand["addr"] == 0xDC01 and operand["pc"] == lab["play"]
+        assert operand["kind"] == "input" and operand["domain"] == "unbounded"
+    else:
+        assert report["tried"]["candidates"] and "stores outside" in report["why"]
+
+
+def test_explain_a_counter_past_the_call_scope_closed_by_an_admitted_store():
+    """The counter's arm, past the certificates' two calls, stores where nothing else does:
+    synth sets the counter and admits the store, and the record names both and the scope."""
+    src = """play: inc cnt
+lda cnt
+cmp #5
+br: bne done
+arm: ldx #0
+sta $3000,x
+done: rts
+cnt: .byte 0"""
+    image, lab = W.assemble(src, 0x1000)
+    states = [bytes(image)]
+    facts = F.certify(states, lab["play"], [], values=True, calls=[2])
+    got = synth.synth(states, lab["play"], [(0xD000, 0xE000)], facts, quiet=True)
+    e = synth.explain(got, lab["br"], lab["arm"])
+    assert e.outcome == "closed" and e["scope"][0]["scope"] == {"calls": 2}
+    assert e.admitted == ((lab["arm"] + 2, 0x3000),) and "admits" in e.why
+    cnt = next(o for o in e.operands if o["addr"] == lab["cnt"])
+    assert cnt["kind"] == "stored" and cnt["stores"][0]["pc"] == lab["play"]
+    assert f"operand ${lab['cnt']:04X}" in str(e) and "scope state 0 calls" in str(e)
+
+
+def test_an_explanation_shows_at_most_its_first_operands():
+    o = {"pc": 1, "addr": 2, "domain": "bounded", "kind": "fixed", "values": [7], "stores": []}
+    e = synthexplain.Explanation((1, 2), "open", "refused", "x", operands=(o,) * 9)
+    text = str(e)
+    assert text.count("operand $0002 at $0001: bounded fixed $07") == synthexplain.OPERANDS
+    assert "and 1 more operands" in text and e["kind"] == "refused" and e[1] == "open"
+    assert (e.branch, e.target) == (1, 2)

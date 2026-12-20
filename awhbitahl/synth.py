@@ -44,7 +44,7 @@ from awhbitahl.synthdomain import (
     proof_args,
     selected,
 )
-from awhbitahl.synthexplain import GROUPS, explain
+from awhbitahl.synthexplain import GROUPS, Evidence
 
 __all__ = [
     "ASSUMED",
@@ -132,7 +132,7 @@ class Synthesized(NamedTuple):
     ``sides`` a :class:`Side` per frontier side, ``runs`` the accepted :class:`Run`,
     ``rounds`` the frontiers tried, ``song`` the song set's facts, ``time`` the seconds
     spent per phase (:data:`PHASES`), ``volatile`` the ranges synth took as volatile and
-    ``explained`` each side not closed's :class:`~awhbitahl.synthexplain.Explanation`."""
+    ``evidence`` what :func:`explain` reads (:class:`~awhbitahl.synthexplain.Evidence`)."""
 
     facts: Facts
     sides: tuple
@@ -141,7 +141,7 @@ class Synthesized(NamedTuple):
     song: Facts
     time: dict
     volatile: tuple = ()
-    explained: dict = None
+    evidence: Evidence = None
 
     def provenance(self, kind, element):
         """``"song"`` where the song facts hold ``element`` of ``kind``, ``"synthetic"``
@@ -1735,7 +1735,7 @@ def synth(
                 states, facts, volatile, pc, objects, dispatch, tables, played, memo.solved
             )
         memo.begin(dom)
-        done, runs, synthetic, more, explained = _rounds(
+        done, runs, synthetic, more, explained, held = _rounds(
             _Context(
                 image,
                 pc,
@@ -1769,7 +1769,7 @@ def synth(
         facts,
         {k: round(v, 3) for k, v in clock.total.items()},
         tuple((lo, hi) for lo, hi in volatile),
-        explained,
+        Evidence(bytes(image), pc, held, dom.init, dom.song.tobytes(), explained),
     )
 
 
@@ -1783,8 +1783,8 @@ def _rounds(
     ctx, facts, mems, sources, clock, quiet, memo=None
 ):  # pylint: disable=too-many-locals,too-many-arguments,too-many-positional-arguments
     """Synth's rounds over the domain ``ctx.dom`` to a fixpoint: ``(done, runs, synthetic,
-    rounds, explained)``, each side's :class:`Side`, the accepted runs, their facts, the rounds
-    and each side not closed's :func:`~awhbitahl.synthexplain.record`."""
+    rounds, explained, held)``, each side's :class:`Side`, the accepted runs, their facts, the
+    rounds, each side not closed's :func:`~awhbitahl.synthexplain.record` and the stored bits."""
     image, pc, volatile, dom = mems[0], ctx.pc, ctx.volatile, ctx.dom
     done, runs, synthetic, taints, searches, rounds = {}, [], [], {}, {}, 0
     explained, memo = {}, memo or _fresh(dom)
@@ -1898,7 +1898,7 @@ def _rounds(
                     explained.pop(okey, None)
         if not added:
             break
-    return done, runs, synthetic, rounds, explained
+    return done, runs, synthetic, rounds, explained, held
 
 
 def _fresh(dom):
@@ -2019,10 +2019,8 @@ def report(got):
     }
 
 
-def explain(synthesized, pc, side):
-    """The frontier side's condition, operand domains, stores and search scope.
-    pc and side are the branch and target addresses.
-    """
-    from awhbitahl.sideproof import explain_side  # pylint: disable=import-outside-toplevel
-
-    return explain_side(synthesized, pc, side, _all(synthesized.song, synthesized.facts))
+def explain(synthesized, pc, target):
+    """The :class:`~awhbitahl.synthexplain.Explanation` of the frontier side from branch
+    ``pc`` to ``target`` of ``synthesized``: why it ends as it does, its condition's operands
+    with their domains and stores, and the certificates' call scope."""
+    return synthexplain.explain(synthesized, pc, target, _all(synthesized.song, synthesized.facts))
