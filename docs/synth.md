@@ -317,6 +317,10 @@ branch. A step that found nothing over fewer sources is searched on over the new
 kept state. Any other domain field differing drops every step.
 `Synthesized` is the same with or without reuse.
 
+Runs are kept too (`synthmemo.Runs`): a search's run of changes on a situation by the
+situation (its source's signature and class), its registers, the changes, the entry and the
+cycle budget, the least recently used dropped past `RUN_BYTES` of results.
+
 ## The facts
 
 `synth.certify_call(state, pc, volatile, regs)` gives one call's `facts.Facts`: its accesses,

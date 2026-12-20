@@ -537,6 +537,7 @@ class _Context(NamedTuple):
     variable: list
     bases: dict
     dispatch: tuple = ()
+    runs: object = None
 
 
 def _apply(mem, regs, changes):
@@ -596,6 +597,25 @@ class _Search:
         self.seeds, self.site_pcs = set(), {}
         self.groups, self.proposed, self.overwritten, self.last = {}, {}, set(), None
         self.misread, self.misreads, self.searches, self.admitted = (), {}, 0, ()
+        self.where = {}
+
+    def situated(self, src, cls, mem):
+        """Note ``mem`` as the memory of situation ``cls`` of ``src``, for :meth:`ran`."""
+        self.where[id(mem)] = (mem, (_signature(src), cls))
+
+    def ran(self, mem, regs, changes):
+        """:func:`_run` of ``changes`` on situation ``mem`` and ``regs``: kept by the context's
+        :class:`.synthmemo.Runs` per situation, registers, changes, entry and cycle budget
+        where :meth:`situated` noted ``mem``."""
+        where = self.where.get(id(mem))
+
+        def run():
+            return _run(*_apply(mem, regs, changes), self.ctx.pc)
+
+        if where is None or where[0] is not mem or self.ctx.runs is None:
+            return run()
+        key = (where[1], tuple(regs), tuple(changes), self.ctx.pc, MAX_CYCLES)
+        return self.ctx.runs.get(key, run)
 
     def refuse(self, why, addrs=(), detail=""):
         self.refused[why] = self.refused.get(why, 0) + 1
@@ -710,7 +730,10 @@ class _Search:
                     if key not in self.seeds:
                         self.seeds.add(key)
                         out.setdefault(cls, None)
-        return [(cls, *src.situation(cls), src.accesses(cls)) for cls in out]
+        got = [(cls, *src.situation(cls), src.accesses(cls)) for cls in out]
+        for cls, mem, _, _ in got:
+            self.situated(src, cls, mem)
+        return got
 
     def _selects(self, mem, regs, site, a, s):
         """The byte ``a`` load ``site`` reads set to ``s``, then with the call rerun so changed,
@@ -726,7 +749,7 @@ class _Search:
                     break
                 changes += ((a, 0xFF, s),)
                 out.append(changes)
-            _, log, _ = _run(*_apply(mem, regs, changes), self.ctx.pc)
+            _, log, _ = self.ran(mem, regs, changes)
             ea = log & 0xFFFF
             reads = _data_reads(self.ctx.image, log, site)
             mine = reads[ea[reads] == a]
@@ -946,9 +969,9 @@ class _Search:
         does, its one call then certified; else None, the refusal noted."""
         self.tried["candidates"] += 1
         base, self.misread = mem, ()
-        mem, regs = _apply(mem, regs, changes)
         with clock("runs", self.time):
-            pcs, log, returned = _run(mem, regs, self.ctx.pc)
+            pcs, log, returned = self.ran(mem, regs, changes)
+            mem, regs = _apply(mem, regs, changes)
             ok = self._checked(pcs, log, returned, changes)
         if not ok:
             self._note(changes)
@@ -1025,8 +1048,7 @@ class _Search:
             return False
         self.searches += 1
         image, dom = self.ctx.image, self.ctx.dom
-        trial, regs = _apply(mem, regs, changes)
-        ran, log, returned = _run(trial, regs, self.ctx.pc)
+        ran, log, returned = self.ran(mem, regs, changes)
         if not returned or not _takes(ran, *self.side):
             return False
         at, store, ea = access_fields(log)
@@ -1328,6 +1350,7 @@ def _search(search, sources, ctx, taints, clock):
         for cls in reps:
             with clock("situations", search.time):
                 sits.append((cls, *src.situation(cls), src.accesses(cls)))
+                search.situated(src, cls, sits[-1][1])
                 search.overwrites(sits[-1][3], chain)
         seen = set()
         for k in range(TIERS):
@@ -1383,6 +1406,7 @@ def _carry(search, closings, sources, ctx, clock):
                 seen.add((key, here))
                 with clock("situations", search.time):
                     mem, regs = src.situation(cls)
+                    search.situated(src, cls, mem)
                 changes = search.carried_changes(template, mem, regs)
                 if changes is None:
                     continue
@@ -1425,7 +1449,8 @@ def _situation_taint(src, cls, at, ctx, variable, memo):
     """``(taint, reads)``: :func:`_taint` of situation ``cls`` of ``src`` (``at`` its memory
     and registers), kept by ``memo`` per the ``variable`` bytes among ``reads``, the bytes
     its call reads and fetches: the learner asks only those whether they vary."""
-    pcs, log, _ = _run(*at, ctx.pc)
+    key = ((_signature(src), cls), tuple(at[1]), (), ctx.pc, MAX_CYCLES)
+    pcs, log, _ = ctx.runs.get(key, lambda: _run(*at, ctx.pc)) if ctx.runs else _run(*at, ctx.pc)
     reads = np.unique(np.concatenate([log & 0xFFFF, pcs, (pcs + 1) & 0xFFFF, (pcs + 2) & 0xFFFF]))
     key = (_signature(src), cls, reads[variable[reads]].tobytes())
     return memo.taint(key, lambda: _taint(*at, ctx.pc, ctx.variable)), reads
@@ -1652,7 +1677,17 @@ def synth(
             dom = domain(states, facts, volatile, pc, objects, dispatch, tables, played)
         memo.begin(dom)
         done, runs, synthetic, more, explained = _rounds(
-            _Context(image, pc, tuple(volatile), dom, {}, dom.variable(), bases, tuple(dispatch)),
+            _Context(
+                image,
+                pc,
+                tuple(volatile),
+                dom,
+                {},
+                dom.variable(),
+                bases,
+                tuple(dispatch),
+                memo.runs,
+            ),
             facts,
             mems,
             list(sources),
@@ -1828,7 +1863,7 @@ def _step(search, at, memo, clock):
         if run is None:
             run, got = _search(search, sources, watched, (taints, variable, memo, read), clock)
     finally:
-        search.ctx = ctx
+        search.ctx, search.where = ctx, {}
     regs = {k: frozenset(v) for k, v in ctx.entry_regs.items()}
     memo.keep(
         search.side,

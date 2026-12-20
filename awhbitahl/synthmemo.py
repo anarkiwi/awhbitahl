@@ -12,6 +12,8 @@ import numpy as np
 
 #: The domain fields a pass's played bytes change; the rest must match for any reuse.
 PLAYED = ("stored", "held", "song", "init", "fixed", "kept")
+#: The bytes of run results :class:`Runs` keeps at most.
+RUN_BYTES = 32 << 20
 #: The parts of a step's inputs, as :attr:`Memo.misses` names them.
 INPUTS = ("need", "closings", "registers")
 #: The fields that hold for every pass of one synth.
@@ -147,10 +149,36 @@ class Step(NamedTuple):
     regs: dict
 
 
+class Runs:
+    """Run results by key, the least recently used dropped past ``limit`` bytes."""
+
+    def __init__(self, limit=RUN_BYTES):
+        self.limit, self.size, self.kept = limit, 0, collections.OrderedDict()
+        self.hits = self.misses = 0
+
+    def get(self, key, compute):
+        """``compute()``'s ``(pcs, log, returned)`` for ``key``, its arrays read-only."""
+        if key in self.kept:
+            self.hits += 1
+            self.kept.move_to_end(key)
+            return self.kept[key]
+        self.misses += 1
+        got = compute()
+        for a in got[:2]:
+            a.flags.writeable = False
+        self.kept[key] = got
+        self.size += got[0].nbytes + got[1].nbytes
+        while self.size > self.limit and len(self.kept) > 1:
+            _, old = self.kept.popitem(last=False)
+            self.size -= old[0].nbytes + old[1].nbytes
+        return got
+
+
 class Memo:
-    """Steps, needs and taints of one synth, kept from each pass for the next."""
+    """Steps, needs, taints and runs of one synth, kept from each pass for the next."""
 
     def __init__(self):
+        self.runs = Runs()
         self.steps, self.next, self.needs, self.taints = {}, {}, {}, {}
         self.dom, self.diff, self.at, self.chained, self.copies = None, None, {}, {}, {}
         self.variable, self.varied = None, None

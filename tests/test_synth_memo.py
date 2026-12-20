@@ -199,3 +199,43 @@ def test_a_step_is_reused_only_over_the_sources_it_searched(every, window, sourc
     step, more = memo.reuse("s", (), sources, None)
     assert not more and memo.misses[-1] == ({why: 1} if why else {})
     assert (step is None) == (why is not None)
+
+
+def test_runs_keep_results_read_only_dropping_the_least_recently_used():
+    runs = M.Runs(limit=3 * 16)
+    made = []
+
+    def run(n):
+        def compute():
+            made.append(n)
+            return np.full(1, n, np.int64), np.full(1, n, np.int64), True
+
+        return compute
+
+    for n in (1, 2, 3, 1, 4, 1, 2):
+        got = runs.get(n, run(n))
+        assert got[0][0] == n and not got[0].flags.writeable
+    assert made == [1, 2, 3, 4, 2] and (runs.hits, runs.misses) == (2, 5)
+    assert list(runs.kept) == [4, 1, 2] and runs.size == 48
+
+
+def test_a_search_runs_a_situation_s_changes_once():
+    """:meth:`awhbitahl.synth._Search.ran` keeps a run per situation and changes; a memory
+    no situation noted is run each time."""
+    img, lab = W.assemble(TWO, 0x1000)
+    states, pc = [bytes(img)], lab["play"]
+    facts = planned.certify(states, pc, [W.IO])
+    src = synth._source(0, states[0], pc, facts.certificates[0], [W.IO])
+    dom = synthdomain.domain(states, facts, [W.IO], pc)
+    runs = M.Runs()
+    ctx = synth._Context(states[0], pc, (W.IO,), dom, {}, dom.variable(), {}, (), runs)
+    search = synth._Search((lab["br"], lab["br"] + 2), None, ctx)
+    mem, regs = src.situation(0)
+    search.situated(src, 0, mem)
+    change = ((lab["tab"], 0x80, 0x81),)
+    first = search.ran(mem, regs, change)
+    assert search.ran(mem, regs, change) is first and (runs.hits, runs.misses) == (1, 1)
+    assert synth._takes(first[0], *search.side)
+    search.ran(bytearray(mem), regs, change)
+    assert (runs.hits, runs.misses) == (1, 1)
+    assert search.ran(mem, regs, ()) is not first and runs.misses == 2

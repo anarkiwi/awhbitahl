@@ -153,6 +153,8 @@ def main(argv=None):
     prof.disable()
     took = time.perf_counter() - start
     print(f"synth {took:.1f}s phases {got.time}")
+    runs = probe.memo.runs
+    print(f"runs kept: {runs.hits} hits, {runs.misses} misses, {len(runs.kept)} kept")
     for p, (reused, missed) in enumerate(zip(probe.memo.reused, probe.memo.misses), 1):
         print(f"pass {p}: {len(reused)} sides' steps reused; not reused {dict(missed)}")
     probe.report(sys.stdout)
