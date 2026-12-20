@@ -13,7 +13,7 @@ import progs as W
 import pytest
 
 from awhbitahl import facts as F
-from awhbitahl import planned, synth, synthcopies, synthdomain, synthexplain
+from awhbitahl import planned, synth, synthcopies, synthdomain, synthexplain, synthmemo
 from awhbitahl.provenance import State
 
 #: A song-data arm: the table's entries never set bit 7, which the store's arm needs.
@@ -1148,6 +1148,7 @@ def test_synth_profile_times_each_pass_and_round(tmp_path, capsys, monkeypatch):
         monkeypatch.setattr(synth._Search, name, getattr(synth._Search, name))
     monkeypatch.setattr(synth, "_search", synth._search)
     monkeypatch.setattr(synth, "_rounds", synth._rounds)
+    monkeypatch.setattr(synthmemo, "Memo", synthmemo.Memo)
     img, lab = W.assemble(SONG_DATA, 0x1000)
     facts = planned.certify([bytes(img)], lab["play"], [W.IO])
     saved = tmp_path / "song.pkl"

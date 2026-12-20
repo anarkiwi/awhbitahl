@@ -29,6 +29,7 @@ from awhbitahl import facts as F
 from awhbitahl import planned as P
 from awhbitahl import runfacts as R
 from awhbitahl import synthexplain
+from awhbitahl import synthmemo as M
 from awhbitahl.facts import MAX_CYCLES, Facts, Unproven, footprint, kept_scratch, merge
 from awhbitahl.layout import NO_DATA, ROOT_REGS, TAINT_REGS, access_fields, bitsets, flat
 from awhbitahl.native import REG, Learner, Valued, mpu_of
@@ -1406,14 +1407,28 @@ def _attempts(search, tries, clock):
 
 def _tainted(search, src, cls, mem, regs, ctx, taints):
     """A thunk of the taint of the side's branch way at situation ``cls`` of ``src``,
-    computed once per situation."""
+    computed once per situation and its variable bytes; the bytes it reads and the side's
+    branch's taint noted in ``read``."""
+    taints, variable, memo, read = taints
 
     def get():
         if (src.label, cls) not in taints:
-            taints[(src.label, cls)] = _taint(mem, regs, ctx.pc, ctx.variable)
-        return taints[(src.label, cls)]
+            taints[(src.label, cls)] = _situation_taint(src, cls, (mem, regs), ctx, variable, memo)
+        got, reads = taints[(src.label, cls)]
+        read[(_signature(src), cls)] = (reads, got.get(search.side[0], {}))
+        return got
 
     return get
+
+
+def _situation_taint(src, cls, at, ctx, variable, memo):
+    """``(taint, reads)``: :func:`_taint` of situation ``cls`` of ``src`` (``at`` its memory
+    and registers), kept by ``memo`` per the ``variable`` bytes among ``reads``, the bytes
+    its call reads and fetches: the learner asks only those whether they vary."""
+    pcs, log, _ = _run(*at, ctx.pc)
+    reads = np.unique(np.concatenate([log & 0xFFFF, pcs, (pcs + 1) & 0xFFFF, (pcs + 2) & 0xFFFF]))
+    key = (_signature(src), cls, reads[variable[reads]].tobytes())
+    return memo.taint(key, lambda: _taint(*at, ctx.pc, ctx.variable)), reads
 
 
 def _value(mem, regs, loc):
@@ -1631,10 +1646,11 @@ def synth(
             bases.setdefault(q, set()).update(pairs)
     for q, (base, entries) in dispatched(dispatch)[1].items():
         bases.setdefault(q, set()).update((base, i) for i in entries)
-    played, rounds = frozenset(), 0
+    played, rounds, memo = frozenset(), 0, M.Memo()
     while True:
         with clock("frontier"):
             dom = domain(states, facts, volatile, pc, objects, dispatch, tables, played)
+        memo.begin(dom)
         done, runs, synthetic, more, explained = _rounds(
             _Context(image, pc, tuple(volatile), dom, {}, dom.variable(), bases, tuple(dispatch)),
             facts,
@@ -1642,6 +1658,7 @@ def synth(
             list(sources),
             clock,
             quiet,
+            memo,
         )
         rounds += more
         stores = accesses_of(_facts(pc, runs, synthetic), True).values()
@@ -1667,13 +1684,16 @@ def _varied_unstored(dom, a):
     return bool(dom.song[a]) or (a in dom.held and not dom.written[a])
 
 
-def _rounds(ctx, facts, mems, sources, clock, quiet):  # pylint: disable=too-many-locals
+def _rounds(
+    ctx, facts, mems, sources, clock, quiet, memo=None
+):  # pylint: disable=too-many-locals,too-many-arguments,too-many-positional-arguments
     """Synth's rounds over the domain ``ctx.dom`` to a fixpoint: ``(done, runs, synthetic,
     rounds, explained)``, each side's :class:`Side`, the accepted runs, their facts, the rounds
     and each side not closed's :func:`~awhbitahl.synthexplain.record`."""
     image, pc, volatile, dom = mems[0], ctx.pc, ctx.volatile, ctx.dom
     done, runs, synthetic, taints, searches, rounds = {}, [], [], {}, {}, 0
-    explained = {}
+    explained, memo = {}, memo or _fresh(dom)
+    variable = memo.variable
     closings = []
     held, held_for = {**dom.held, **(dom.kept or {})}, 0
     while True:
@@ -1695,6 +1715,7 @@ def _rounds(ctx, facts, mems, sources, clock, quiet):  # pylint: disable=too-man
                 )
                 held_for = len(synthetic)
             sides = FR.frontier(image, executed, edges, fetches, dom.targets)
+            ran = (frozenset(executed), frozenset((a, tuple(v)) for a, v in fetches.items()))
             todo = [f for f in sides if f[:2] not in done or done[f[:2]].outcome in OUTCOMES[2:]]
             proof = FR.unreachable(
                 image,
@@ -1720,16 +1741,20 @@ def _rounds(ctx, facts, mems, sources, clock, quiet):  # pylint: disable=too-man
                 continue
             search = searches.setdefault(key, _Search(key, None, ctx))
             with clock("need", search.time):
-                search.need = FR.need(image, executed, edges, f, fetches=fetches)
+                search.need = memo.need(
+                    (f, *ran, frozenset(edges)),
+                    lambda f=f: FR.need(image, executed, edges, f, fetches=fetches),
+                )
             if key in proof:
                 done[key] = Side(*key, "unreachable", proof[key], {}, {})
                 explained[key] = synthexplain.record(
                     search, "unreachable", proof[key], image, _chain(image, search.need)
                 )
                 continue
-            run, got, closing = _carry(search, closings, sources, ctx, clock)
-            if run is None:
-                run, got = _search(search, sources, ctx, taints, clock)
+            search, (run, got, closing) = _step(
+                search, (closings, sources, ctx, taints, variable), memo, clock
+            )
+            searches[key] = search
             if run is None:
                 done[key] = Side(*key, *search.ended(), dict(search.tried), dict(search.time))
                 explained[key] = synthexplain.record(
@@ -1759,6 +1784,82 @@ def _rounds(ctx, facts, mems, sources, clock, quiet):  # pylint: disable=too-man
         if not added:
             break
     return done, runs, synthetic, rounds, explained
+
+
+def _fresh(dom):
+    memo = M.Memo()
+    memo.begin(dom)
+    return memo
+
+
+def _step(search, at, memo, clock):
+    """``(search, (run, facts, closing))``: ``search``'s side carried (:func:`_carry`) else
+    searched (:func:`_search`) from ``at`` (the closings, sources, context, taints and
+    variable mask), or the step an earlier pass took where :class:`.synthmemo.Memo` finds
+    nothing it read changed, searched on over the sources it had not seen."""
+    closings, sources, ctx, taints, variable = at
+    copies = tuple(
+        c
+        for c in closings
+        if memo.copy((c, search.side), lambda c=c: copy_of(ctx.image, c, search.side) is not None)
+    )
+    inputs = (search.need, copies, M.frozen(ctx.entry_regs))
+    sigs = tuple(_signature(s) for s in sources)
+    step, more = memo.reuse(
+        search.side, inputs, sigs, lambda sig, cls: _retaint(sources, sig, cls, ctx, memo)
+    )
+    asked, read, start = {}, {}, search.sources
+    if step is not None:
+        search = M.snapshot(step.after)
+        search.ctx = ctx
+        ctx.entry_regs.clear()
+        ctx.entry_regs.update({k: set(v) for k, v in step.regs.items()})
+        if not more:
+            return search, step.found
+        asked.update(step.asked)
+        read.update(step.read)
+        start = step.start
+    watched = ctx._replace(dom=M.Watched(ctx.dom, asked))
+    search.ctx = watched
+    try:
+        run, got, closing = (
+            (None, None, None) if more else _carry(search, closings, sources, watched, clock)
+        )
+        if run is None:
+            run, got = _search(search, sources, watched, (taints, variable, memo, read), clock)
+    finally:
+        search.ctx = ctx
+    regs = {k: frozenset(v) for k, v in ctx.entry_regs.items()}
+    memo.keep(
+        search.side,
+        M.Step(
+            inputs,
+            start,
+            sigs[start : search.sources],
+            run is not None,
+            sigs if copies else None,
+            asked,
+            read,
+            (run, got, closing),
+            M.snapshot(search),
+            regs,
+        ),
+    )
+    return search, (run, got, closing)
+
+
+def _retaint(sources, sig, cls, ctx, memo):
+    """The taint now of class ``cls`` of the source with signature ``sig``, or None."""
+    src = next((s for s in sources if _signature(s) == sig), None)
+    if src is None:
+        return None
+    return _situation_taint(src, cls, src.situation(cls), ctx, memo.variable, memo)[0]
+
+
+def _signature(src):
+    if not hasattr(src, "signature"):
+        src.signature = M.signature(src)
+    return src.signature
 
 
 def _unheld(image, sides, held, targets):

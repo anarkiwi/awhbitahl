@@ -17,7 +17,7 @@ import time
 from cloudchaymber import frontier as FR
 from synth_report import load
 
-from awhbitahl import synth
+from awhbitahl import synth, synthmemo
 
 #: The functions timed and counted, as ``(owner, name, label)``.
 TIMED = (
@@ -48,6 +48,7 @@ class Probe:
         self.searched = collections.defaultdict(set)
         self.decided = {}
         self.depth = collections.Counter()
+        self.memo = synthmemo.Memo()
 
     def wrap(self, owner, name, label):
         """Replace ``owner.name`` by a timed, counted call of it."""
@@ -104,6 +105,13 @@ class Probe:
             return got
 
         synth._search, synth._rounds = searched, passed
+        made = synthmemo.Memo
+
+        def memo():
+            self.memo = made()
+            return self.memo
+
+        synthmemo.Memo = memo
 
     def report(self, out):
         """The per pass and round table, then the sides each pass searches again."""
@@ -145,6 +153,8 @@ def main(argv=None):
     prof.disable()
     took = time.perf_counter() - start
     print(f"synth {took:.1f}s phases {got.time}")
+    for p, (reused, missed) in enumerate(zip(probe.memo.reused, probe.memo.misses), 1):
+        print(f"pass {p}: {len(reused)} sides' steps reused; not reused {dict(missed)}")
     probe.report(sys.stdout)
     if a.dump:
         prof.dump_stats(a.dump)

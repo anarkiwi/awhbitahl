@@ -301,6 +301,22 @@ The domain's bounds are that first result. Accepted states
 become situations. Sides still `unread` or `open` are tried again from the new situations
 only. The rounds end when one accepts nothing.
 
+### Reuse across passes
+
+A pass differs from the one before only in the domain's played-dependent answers (`stored`,
+`held`, `song`, `init`, `fixed`, `kept`). `synthmemo.Memo` keeps each side's steps (one carry
+and search per round), its needs (per side, executed code, edges and fetches) and taints (per
+situation and the variability of the bytes its call reads and fetches, the only ones the
+learner asks). A later pass reuses a side's step where every earlier step of the side was
+reused and the step's inputs are unchanged: its need, the closings it carries from (those
+whose copy it is), the entry registers, and the sources it searched (all of them where it
+carried a closing). The step's domain reads go through `synthmemo.Watched`, which notes each
+answer it gives; each answer at an address whose fields changed is asked again, and each
+taint whose call read a byte whose variability changed is learned again for the side's
+branch. A step that found nothing over fewer sources is searched on over the new ones from its
+kept state. Any other domain field differing drops every step.
+`Synthesized` is the same with or without reuse.
+
 ## The facts
 
 `synth.certify_call(state, pc, volatile, regs)` gives one call's `facts.Facts`: its accesses,
