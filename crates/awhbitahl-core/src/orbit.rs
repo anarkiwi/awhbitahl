@@ -111,17 +111,22 @@ impl Page {
     }
 }
 
+/// A nonzero slot holds a tagged successor or a one-based page index.
+const SINGLE: u32 = 1 << 31;
+
 /// A set of keys `hi << 16 | lo` with sparse successors stored inline.
 #[derive(Clone)]
 pub(crate) struct Keys {
     slot: Vec<u32>,
-    pages: Vec<(u32, Page)>,
+    used: Vec<u32>,
+    pages: Vec<Page>,
 }
 
 impl Keys {
     pub(crate) fn new(his: usize) -> Self {
         Keys {
             slot: vec![0; his],
+            used: Vec::new(),
             pages: Vec::new(),
         }
     }
@@ -135,32 +140,44 @@ impl Keys {
     #[inline(always)]
     pub(crate) fn insert_new(&mut self, key: u64) -> bool {
         let hi = (key >> 16) as usize;
-        let s = match self.slot[hi] {
-            0 => {
-                self.pages.push((
-                    hi as u32,
-                    Page::Inline {
-                        values: [0; 8],
-                        len: 0,
-                    },
-                ));
-                self.slot[hi] = self.pages.len() as u32;
-                self.pages.len() - 1
-            }
-            i => i as usize - 1,
-        };
-        self.pages[s].1.insert(key as u16)
+        let slot = &mut self.slot[hi];
+        let lo = key as u16;
+        let single = SINGLE | lo as u32;
+        if *slot == single {
+            return false;
+        }
+        if *slot == 0 {
+            self.used.push(hi as u32);
+            *slot = single;
+            return true;
+        }
+        if *slot & SINGLE != 0 {
+            let mut values = [0; 8];
+            values[0] = *slot as u16;
+            values[1] = lo;
+            self.pages.push(Page::Inline { values, len: 2 });
+            *slot = self.pages.len() as u32;
+            return true;
+        }
+        self.pages[*slot as usize - 1].insert(lo)
     }
 
     pub(crate) fn sorted(mut self) -> Vec<u64> {
-        self.pages.sort_unstable_by_key(|p| p.0);
-        let mut out = Vec::new();
-        for (hi, page) in &mut self.pages {
+        self.used.sort_unstable();
+        let mut out = Vec::with_capacity(self.used.len());
+        for hi in self.used {
+            let slot = self.slot[hi as usize];
+            let base = (hi as u64) << 16;
+            if slot & SINGLE != 0 {
+                out.push(base | slot as u16 as u64);
+                continue;
+            }
+            let page = &mut self.pages[slot as usize - 1];
             let bits = match page {
                 Page::Inline { values, len } => {
                     let used = &mut values[..*len as usize];
                     used.sort_unstable();
-                    out.extend(used.iter().map(|&v| (*hi as u64) << 16 | v as u64));
+                    out.extend(used.iter().map(|&v| base | v as u64));
                     continue;
                 }
                 Page::Bitmap(bits) => bits,
@@ -168,7 +185,7 @@ impl Keys {
             for (w, &b) in bits.iter().enumerate() {
                 let mut b = b;
                 while b != 0 {
-                    out.push((*hi as u64) << 16 | (w as u64) << 6 | b.trailing_zeros() as u64);
+                    out.push(base | (w as u64) << 6 | b.trailing_zeros() as u64);
                     b &= b - 1;
                 }
             }
@@ -270,6 +287,9 @@ mod tests {
                 let key = hi << 16 | lo;
                 assert_eq!(keys.insert_new(key), expected.insert(key));
             }
+        }
+        for key in [0x10000, 0x2ffff, 0x10000] {
+            assert_eq!(keys.insert_new(key), expected.insert(key));
         }
         let sparse = keys.clone();
         assert_eq!(
