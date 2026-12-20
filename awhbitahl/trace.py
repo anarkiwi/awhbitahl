@@ -1,10 +1,10 @@
 """The run facts of a host-driven program, from the jennings native core (docs/trace.md).
 
 :func:`collect` runs a host-supplied driver twice over a copy of an entry-state image: a traced
-pass for instruction starts and ``(pc, next pc)`` transfers, then an observed pass for the
+pass for instruction starts and ``(pc, next pc)`` transfers, then a second pass for the
 values stored to each address and the instructions whose accesses other than pushes and pulls
 reach page 1. Heights are SP at an instruction's start minus SP at its call's entry. With
-``ea=True`` the observed pass also records each memory instruction's effective addresses
+``ea=True`` the second pass also records each memory instruction's effective addresses
 (:class:`EA`) as strided intervals, a fixed size per instruction however long the run.
 """
 
@@ -35,7 +35,10 @@ class Facts:
     addresses each reached, the stack
     ``heights`` each start was seen at (relative to its call's entry, pushes negative), and
     the ``entry_sp`` values (SP after the call's return address) each entry was called at; on a
-    banked host, the bank configuration indices ``banks`` each start ran in and the
+    banked host, the bank configuration indices ``banks`` each start ran in (CPU port bits
+    0–2, asserted EXROM and GAME in bits 3 and 4, cartridge RAM in bit 5, cartridge
+    present in bit 6, bank number from bit 7), the ROML/ROMH addresses ``cart_reads``
+    read by each ``(pc, cartridge bank)``, and the
     ``entry_port`` ``[dir, data]`` port register values each entry was called with; with
     ``collect(..., ea=True)`` the effective-address evidence ``ea`` (:meth:`EA.records`); from
     a free-running machine (:mod:`awhbitahl.freerun`) the opcodes ``fetches`` per start, data
@@ -62,6 +65,7 @@ class Facts:
     drives: dict = field(default_factory=dict)
     copies: list = field(default_factory=list)
     copies_dropped: int = 0
+    cart_reads: dict = field(default_factory=dict)
 
     def union(self, other):
         """The facts of both runs: every set field merged, ``page1`` ranges widened, ``drives``
@@ -69,7 +73,7 @@ class Facts:
         merged: it is kept only where one side has none."""
         out = Facts(starts=sorted(set(self.starts) | set(other.starts)))
         out.edges = sorted(set(map(tuple, self.edges)) | set(map(tuple, other.edges)))
-        for name in ("writes", "heights", "entry_sp", "banks", "fetches", "accesses"):
+        for name in ("writes", "heights", "entry_sp", "banks", "fetches", "accesses", "cart_reads"):
             a, b = getattr(self, name), getattr(other, name)
             setattr(out, name, {k: sorted(set(a.get(k, ())) | set(b.get(k, ()))) for k in a | b})
         ports = defaultdict(set)
@@ -115,6 +119,10 @@ class Facts:
             d["fetches"] = {int(a): sorted(v) for a, v in self.fetches.items()}
         if self.accesses:
             d["accesses"] = [[int(p), bool(st), sorted(v)] for (p, st), v in self.accesses.items()]
+        if self.cart_reads:
+            d["cart_reads"] = [
+                [int(p), int(bank), sorted(v)] for (p, bank), v in sorted(self.cart_reads.items())
+            ]
         if self.entries:
             d["entries"] = {int(a): k for a, k in self.entries.items()}
         if self.entry_beams:
@@ -152,6 +160,9 @@ class Facts:
             fetches={int(a): sorted(int(x) for x in v) for a, v in d.get("fetches", {}).items()},
             accesses={
                 (int(p), bool(st)): sorted(int(x) for x in v) for p, st, v in d.get("accesses", [])
+            },
+            cart_reads={
+                (int(p), int(bank)): sorted(map(int, v)) for p, bank, v in d.get("cart_reads", [])
             },
             entries={int(a): k for a, k in d.get("entries", {}).items()},
             entry_beams={
@@ -300,7 +311,7 @@ class Session:
 
 
 def collect(image, driver, max_cycles=10_000_000, progress=False, total=None, ea=False):
-    """Facts from running ``driver(session)`` twice on ``image`` (64 KiB).
+    """Facts from running ``driver(session)`` twice on the full memory ``image``.
 
     ``progress`` shows calls per pass (``total`` per pass, if known); ``ea`` records
     effective-address evidence (:class:`EA`) in the second pass.

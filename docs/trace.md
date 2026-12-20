@@ -105,6 +105,31 @@ f = freerun.play(image, segments, ((init, port), (play, port)), songs, frames, q
 f = freerun.observe(machine, roms, cycles, calls, repeat, every, segments, regs)
 ```
 
+For a cartridge or datasette, pass the media to `run`, `play`, `observe`, `resume`,
+`states`, `stages` or `who_writes`. Use `where` on the resulting states.
+
+```python
+facts, state = freerun.run(b"", None, 20, (), cartridge=crt, end=True)
+states = freerun.states(b"", None, frames, tape=tap, tape_play=(1,), inputs=keys)
+```
+
+- `cartridge` takes CRT bytes or a `vagrant_moses.cartridge.Cartridge`. The CPU reads
+  the reset vector with the cartridge mapped. With `entry=None` (`entries=None` for
+  `play`), tracing starts at reset for a cartridge or BASIC READY otherwise.
+  Explicit calls and resumed registers take precedence. A VSF keeps its chip state.
+- `tape` takes TAP bytes or pulse lengths in cycles. `tape_play` schedules PLAY at
+  zero-based frame numbers, or accepts pairs like `((1, True), (50, False))` to
+  press PLAY and then STOP. Button changes apply at the first instruction boundary
+  at or after each frame. Keyboard events in `inputs` still count cycles from the start.
+- `Facts.cart_reads[(pc, bank)]` lists data addresses read from ROML or ROMH.
+  For each start, `Facts.banks[pc]` lists packed mappings. Bits 0–2 hold the CPU
+  port, bits 3 and 4 indicate asserted EXROM and GAME, bit 5 selects cartridge
+  RAM, bit 6 indicates a cartridge and bits 7 and above hold the bank number.
+  On vagrant-moses 0.45, cartridge runs use the machine's decode hook for these
+  mappings. Versions with native cartridge trace support record them directly.
+- `RunState.cart_state` holds the cartridge mapping and `RunState.tape_position`
+  counts pulses passed. Each is `None` without the corresponding medium.
+
 - `run` places the `segments` of `image` on the booted machine and enters `entry` as `SYS` does,
   from an idle loop of three bytes in free RAM. When the program returns, the machine idles
   there with interrupts enabled. Everything after the entry is traced, interrupts included.

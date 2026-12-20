@@ -10,6 +10,7 @@ from typing import NamedTuple, Optional
 
 import numpy as np
 from tqdm import tqdm
+from vagrant_moses import cartridge as crt
 from vagrant_moses import kernal
 from vagrant_moses import memmap as mm
 from vagrant_moses import roms as vroms
@@ -17,6 +18,9 @@ from vagrant_moses import smc, vsf
 from vagrant_moses.machine import Machine
 from vagrant_moses.program import Program
 
+from ._run_host import Host as _Host
+from ._run_host import buttons as _buttons
+from ._run_host import frame_cycles
 from .copies import Recorder as _Copies
 from .cuts import Cut, cut
 from .peripherals import (
@@ -65,7 +69,6 @@ _PLACES = ((0, 1), (mm.CPU_NMI_VECTOR, 0xFFFF))
 _ROMS = ("basic", "chargen", "kernal")
 _BASES = {mm.BASIC: mm.BASIC_BASE, mm.KERNAL: mm.KERNAL_BASE, mm.CHARGEN: mm.CHARGEN_BASE}
 _LOG = 1 << 16
-_I = 0x04
 _CHIPS = frozenset(smc.TARGETS) - {"ram"}
 
 
@@ -79,12 +82,6 @@ class Call(NamedTuple):
     sei: bool = False
 
 
-def frame_cycles(ntsc=False):
-    """CPU cycles in one video frame."""
-    v = mm.video(ntsc)
-    return v.lines * v.cycles_per_line
-
-
 def real_roms():
     """The real BASIC, CHARGEN and KERNAL by base (``vagrant_moses.roms.load_roms``).
 
@@ -94,14 +91,26 @@ def real_roms():
     return vroms.load_roms(_ROMS)
 
 
-def boot(roms, ntsc=False):
+def _cartridge_reset(m, cartridge):
+    m.attach_cartridge(cartridge)
+    vector = mm.CPU_RESET_VECTOR
+    entry = m[vector] | m[vector + 1] << 8
+    m.reset(entry)
+    m.mpu.pc = entry
+    return m
+
+
+def boot(roms, ntsc=False, cartridge=None):
     """A vagrant-moses ``Machine`` with ``roms``, reset through the KERNAL's reset vector and
-    run by a driver program until it idles at ``vagrant_moses.kernal.READY``.
+    run by a driver program until it idles at ``vagrant_moses.kernal.READY``. With a cartridge,
+    return at reset so the caller sees the complete autostart sequence.
 
     Raises:
       RuntimeError: the KERNAL does not reach ``READY`` within :data:`BOOT_CYCLES`.
     """
     m = Machine(ntsc=ntsc, roms=roms)
+    if cartridge is not None:
+        return _cartridge_reset(m, cartridge)
     m.reset(
         _byte(m, roms, mm.CPU_RESET_VECTOR, 7) | _byte(m, roms, mm.CPU_RESET_VECTOR + 1, 7) << 8
     )
@@ -134,154 +143,6 @@ def _idle(m, segments):
     return int(at[-1])
 
 
-class _Host:
-    """One pass: enters ``calls`` from the idle loop at ``idle``, then ``every`` cycles calls
-    ``repeat``; with a ``tracer``, traces calls, and idle time unless there is a ``repeat``.
-    ``tick``, when set, is called every ``step`` cycles of :meth:`go`; ``hosted`` holds the
-    host's own writes ``(cycle, address, value)``."""
-
-    # pylint: disable=too-many-instance-attributes,too-many-arguments,too-many-positional-arguments
-
-    def __init__(self, m, start, idle, calls, repeat=None, every=0, rec=None, tracer=None):
-        self.cont = start is None
-        self.m, self.start, self.idle, self.calls = m, dict(start or {}), idle, list(calls)
-        self.repeat, self.every, self.due = repeat, every, None
-        self.rec, self.tr = rec, tracer
-        self.entry_sp = defaultdict(set)
-        self.entry_port = defaultdict(set)
-        self.sites, self.idling = set(), idle is not None
-        self.phased, self.hosted, self.tick, self.step = [], [], None, 0
-        self.watch, self.drives, self.copies = None, {}, None
-
-    def arm(self, sites=()):
-        """Trap at ``sites`` and the idle loop."""
-        self.sites = set(sites)
-        if self.cont:
-            self._phase(self.m, smc.Tracer.CALL, self.m.mpu.sp)
-        self._rearm(self.m)
-
-    def fork(self, m, rec=None, tracer=None):
-        """A host of the same calls on ``m``, which is where this one's machine is now: one
-        that has left ``READY`` continues the run as it is."""
-        h = type(self).__new__(type(self))
-        _Host.__init__(
-            h, m, self.start or None, self.idle, self.calls, self.repeat, self.every, rec, tracer
-        )
-        h.due, h.idling = self.due, self.idling
-        return h
-
-    def _phase(self, mc, phase, sp=0):
-        """Enter the trace's ``phase``, noting the cycle it opens or closes on."""
-        if self.tr is not None:
-            self.tr.phase(phase, sp)
-            self.phased.append((mc.cycle, phase != smc.Tracer.NONE))
-
-    def _rearm(self, mc):
-        if self.start:
-            mc.set_trap(self.trap, frozenset({kernal.READY}))
-            return
-        idle = {self.idle} if self.idling else set()
-        mc.set_trap(self.trap, frozenset(self.sites | idle))
-
-    def _begin(self, mc):
-        """Leave ``READY`` for the start registers."""
-        r = mc.mpu
-        for addr, k in ((0, "port_dir"), (1, "port_data")):
-            if k in self.start:
-                self._write(addr, self.start.pop(k))
-        pc = self.start.pop("pc")
-        for k, v in self.start.items():
-            setattr(r, k, v)
-        r.pc = pc
-        self.start = {}
-        if self.idle is None:
-            self._phase(mc, smc.Tracer.CALL, r.sp)
-        self._rearm(mc)
-
-    def _write(self, addr, value):
-        self.hosted.append((self.m.cycle, addr, value))
-        if self.rec is not None:
-            self.rec.host_write(addr, value)
-        else:
-            self.m[addr] = value
-
-    def _enter(self, mc, call):
-        r = mc.mpu
-        ret = (self.idle - 1) & 0xFFFF
-        self._write(0x100 | r.sp, ret >> 8)
-        self._write(0x100 | ((r.sp - 1) & 0xFF), ret & 0xFF)
-        r.sp = (r.sp - 2) & 0xFF
-        if call.port is not None:
-            self._write(1, call.port)
-        r.a = call.a & 0xFF
-        if call.sei:
-            r.p = r.p | _I
-        r.pc = call.pc
-        self.entry_sp[call.pc].add(r.sp)
-        self.entry_port[call.pc].add((mc.port_dir, mc.port_data))
-        self._phase(mc, smc.Tracer.CALL, r.sp)
-
-    def trap(self, mc):
-        if self.start:
-            self._begin(mc)
-            return True
-        pc = mc.mpu.pc
-        if pc != self.idle:
-            self._site(mc, pc)
-            return False
-        if self.repeat is not None:
-            self._phase(mc, smc.Tracer.NONE)
-        if self.calls:
-            self._enter(mc, self.calls.pop(0))
-            return True
-        if self.repeat is None:
-            self._phase(mc, smc.Tracer.CALL, mc.mpu.sp)
-            mc.mpu.p = mc.mpu.p & ~_I
-            self.idling = False
-            self._rearm(mc)
-            return False
-        if self.due is None:
-            self.due = mc.cycle
-        if mc.cycle < self.due:
-            self.idling = False
-            self._rearm(mc)
-            mc.stop = True
-            return False
-        self.due += self.every
-        self._enter(mc, self.repeat)
-        return True
-
-    def _site(self, mc, pc):
-        """A trapped ``pc`` other than the idle loop's; a subclass's hook."""
-
-    def go(self, end, desc=None, pbar=None):
-        """Run to cycle ``end``, stopping at each paced call's due cycle; ``desc`` shows a bar,
-        or ``pbar`` advances the caller's."""
-        own = pbar is None and desc is not None
-        if own:
-            pbar = tqdm(total=end - self.m.cycle, desc=desc, unit="cyc", unit_scale=True)
-        ticked = self.m.cycle
-        while self.m.cycle < end and not self.m.jammed:
-            before = self.m.cycle
-            due = self.due if self.due is not None and self.due > before else end
-            limit = min(due, end, ticked + self.step) if self.step else min(due, end)
-            self.m.run(limit)
-            self.m.stop = False
-            if self.watch is not None:
-                self.watch.take(self.m.last_stop)
-            if self.due is not None and self.m.cycle >= self.due:
-                self.idling = True
-                self._rearm(self.m)
-            tick = self.tick if self.m.cycle >= ticked + self.step else None
-            if tick is not None:
-                tick()
-                ticked = self.m.cycle
-            if pbar is not None:
-                pbar.update(self.m.cycle - before)
-        if own:
-            pbar.close()
-
-
 def _loop(m, idle):
     """Place the idle loop, a ``JMP`` to itself, at ``idle``."""
     m.ram[idle : idle + 3] = bytes([0x4C, idle & 0xFF, idle >> 8])
@@ -298,6 +159,11 @@ def observe(
     regs=None,
     progress=False,
     end=None,
+    *,
+    cartridge=None,
+    tape=None,
+    tape_play=(),
+    inputs=(),
 ):
     """:class:`~awhbitahl.trace.Facts` of ``m`` (booted, with ``roms``) running ``cycles``
     cycles: leaving ``READY`` for ``regs`` (``pc`` and any of ``a x y sp p port_dir
@@ -305,11 +171,16 @@ def observe(
     ``segments`` then ``repeat`` every ``every`` cycles; with neither, from where ``m`` is.
     ``end``, the drives on ``m`` as :func:`run` takes them, gives ``(facts, end RunState)``."""
     # pylint: disable=too-many-arguments,too-many-positional-arguments
+    if cartridge is not None:
+        _cartridge_reset(m, cartridge)
+    if inputs:
+        prepare(m, inputs)
     idle = _idle(m, segments) if calls or repeat else None
     if idle is not None:
         _loop(m, idle)
         regs = {"pc": idle}
     host = _Host(m, regs, idle, calls, repeat, every)
+    host.buttons = _buttons(m, tape, tape_play)
     return _observe(m, roms, cycles, host, progress, end)
 
 
@@ -396,17 +267,45 @@ def _open(phased, t0, cycles):
 
 
 class _Watched:
-    """The CPU's data accesses to the I/O chips in a run on ``m``, from a watchpoint on the I/O
-    page: each one's pc, address, write flag and own bus cycle; dummy accesses are not kept."""
+    """Non-dummy I/O accesses and cartridge reads, observed on the CPU bus."""
 
-    def __init__(self, m):
+    def __init__(self, m, phased=()):
         self.m, self.t0, self.hits = m, m.cycle, []
-        self.id = m.watchpoint(mm.IO_BASE, mm.IO_LAST, "rw", dummy=False)
+        self.ids = [m.watchpoint(mm.IO_BASE, mm.IO_LAST, "rw", dummy=False)]
+        self.phased = phased
+        self.reads = defaultdict(set)
+        self.mappings = None
+        if m.cart_state() is not None:
+            for lo, hi in ((0x8000, 0xBFFF), (0xE000, 0xFFFF)):
+                self.ids.append(m.watchpoint(lo, hi, "r", dummy=False))
+            if not hasattr(crt, "mapping"):
+                self.mappings = defaultdict(set)
+                m.set_decode_hook(self.decode)
+
+    def decode(self, m):
+        """Record the native cartridge mapping format on vagrant-moses 0.45."""
+        if self.mappings is None or not self.phased or not self.phased[-1][1]:
+            return
+        state = m.cart_state()
+        port = (m.port_data | ~m.port_dir) & 7
+        mapping = (
+            port
+            | (not state["exrom"]) << 3
+            | (not state["game"]) << 4
+            | state["ram"] << 5
+            | 64
+            | state["bank"] << 7
+        )
+        self.mappings[m.mpu.pc].add(mapping)
 
     def take(self, stop):
-        """Keep ``stop`` (a run's ``last_stop``) if it is an access to an I/O chip."""
-        if stop is not None and stop.reason == "watch" and stop.chip in _CHIPS:
+        """Keep data reads from mapped cartridge windows and I/O accesses."""
+        if stop is None or stop.reason != "watch" or stop.unit is not None:
+            return
+        if stop.chip in _CHIPS:
             self.hits.append((stop.pc, stop.addr, stop.write, stop.cycle, stop.value))
+        elif stop.bank is not None and not stop.write and self.phased and self.phased[-1][1]:
+            self.reads[stop.pc, stop.bank].add(stop.addr)
 
     def close(self):
         """Take the hits still waiting and clear the watchpoint."""
@@ -414,7 +313,10 @@ class _Watched:
             self.m.run(self.m.cycle + 1)
             self.m.stop = False
             self.take(self.m.last_stop)
-        self.m.clear_watchpoint(self.id)
+        for watch in self.ids:
+            self.m.clear_watchpoint(watch)
+        if self.mappings is not None:
+            self.m.set_decode_hook(None)
 
     def beams(self, host):
         """``{(pc, addr, kind): [[line, line cycle], ...]}``, ``kind`` ``"read"`` or ``"write"``,
@@ -443,7 +345,7 @@ def _trace(m, end, proto, desc=None, roms=None):
         t0 = m.cycle
         one.copies = _Copies(m, lambda cycles: _open(one.phased, t0, cycles))
         one.tick, one.step = _ticks(entries.take, one.copies.take), frame_cycles(m.ntsc)
-        one.watch = _Watched(m)
+        one.watch = _Watched(m, one.phased)
         one.drives = trace_drives(m)
     one.arm()
     one.go(end, desc)
@@ -452,6 +354,9 @@ def _trace(m, end, proto, desc=None, roms=None):
         one.copies = one.copies.close()
     rec.finish()
     facts = tr.facts()
+    if one.watch is not None and one.watch.mappings is not None:
+        mappings = one.watch.mappings
+        facts = facts._replace(banks=[(pc, sorted(mappings[pc])) for pc in facts.starts])
     one.drives = drive_facts(one.drives)
     if entries is not None:
         entries.take()
@@ -479,6 +384,7 @@ def _observe(m, roms, cycles, proto, progress, end=None):
         entry_sp={a: sorted(v) for a, v in one.entry_sp.items()},
         entry_port={a: sorted(map(list, v)) for a, v in one.entry_port.items()},
         io_beams=one.watch.beams(one),
+        cart_reads={key: sorted(addrs) for key, addrs in one.watch.reads.items()},
         drives=one.drives,
         copies=one.copies[0],
         copies_dropped=one.copies[1],
@@ -491,8 +397,8 @@ def _observe(m, roms, cycles, proto, progress, end=None):
     )
 
 
-def _placed(image, segments, roms, ntsc):
-    m = boot(roms, ntsc)
+def _placed(image, segments, roms, ntsc, cartridge):
+    m = boot(roms, ntsc, cartridge)
     mem = np.frombuffer(bytes(image), np.uint8)
     for lo, hi in segments:
         m.ram[lo:hi] = mem[lo:hi].tobytes()
@@ -511,6 +417,10 @@ def run(
     inputs=(),
     drives=(),
     end=False,
+    *,
+    cartridge=None,
+    tape=None,
+    tape_play=(),
 ):
     """Facts of ``frames`` frames of a booted C64 with ``image``'s ``segments`` (``[lo, hi)``)
     placed, entered at ``entry`` from BASIC's idle state as ``SYS`` enters it; ``inputs`` are
@@ -518,9 +428,13 @@ def run(
     and ``drives`` ``(unit, model, disk)`` drives on the serial bus (``peripherals.attach``);
     ``end`` gives ``(facts, state)``, with the :class:`RunState` where the run ended."""
     roms = real_roms() if roms is None else roms
-    m = _placed(image, segments, roms, ntsc)
-    kw = {"calls": [Call(entry)], "segments": segments, "progress": progress}
-    return _observed(m, roms, frames, inputs, drives, end, **kw)
+    m = _placed(image, segments, roms, ntsc, cartridge)
+    kw = {
+        "calls": [] if entry is None else [Call(entry)],
+        "segments": segments,
+        "progress": progress,
+    }
+    return _observed(m, roms, frames, inputs, drives, end, tape=tape, tape_play=tape_play, **kw)
 
 
 def _observed(m, roms, frames, inputs, drives, end, **kw):
@@ -532,7 +446,7 @@ def _observed(m, roms, frames, inputs, drives, end, **kw):
     return observe(m, roms, frames * frame_cycles(m.ntsc), end=drives if end else None, **kw)
 
 
-def _resumed(image, regs, roms, ntsc, chips):
+def _resumed(image, regs, roms, ntsc, chips, cartridge):
     """``(machine, regs)``: a booted C64 given ``image`` as its whole RAM, to leave ``READY``
     for ``regs``; or, with ``chips`` (an x64sc snapshot's bytes), a machine resumed at
     ``regs`` with the snapshot's chip state (``vagrant_moses.vsf.machine``) and no regs."""
@@ -541,9 +455,11 @@ def _resumed(image, regs, roms, ntsc, chips):
         mem = np.frombuffer(bytes(image)[:0x10000], np.uint8)
         ram[: mem.size] = mem
         m = vsf.machine(bytes(chips), ram.tobytes(), regs, roms)
+        if cartridge is not None:
+            m.attach_cartridge(cartridge)
         m.mpu.pc = regs["pc"]
         return m, None
-    m = boot(roms, ntsc)
+    m = boot(roms, ntsc, cartridge)
     m.ram[0:0x10000] = bytes(image)[:0x10000]
     return m, dict(regs)
 
@@ -560,14 +476,29 @@ def resume(
     inputs=(),
     drives=(),
     end=False,
+    *,
+    cartridge=None,
+    tape=None,
+    tape_play=(),
 ):
     """Facts of ``frames`` frames of a booted C64 given ``image`` as its whole RAM and the CPU
     ``regs``: ``pc``, and any of ``a``, ``x``, ``y``, ``sp``, ``p``, ``port_dir``,
     ``port_data`` (else the booted machine's); ``chips``, an x64sc snapshot (VSF) the RAM
     came from, gives the chips' state and PAL or NTSC. ``inputs`` count from the resume."""
     roms = real_roms() if roms is None else roms
-    m, start = _resumed(image, regs, roms, ntsc, chips)
-    return _observed(m, roms, frames, inputs, drives, end, regs=start, progress=progress)
+    m, start = _resumed(image, regs, roms, ntsc, chips, cartridge)
+    return _observed(
+        m,
+        roms,
+        frames,
+        inputs,
+        drives,
+        end,
+        regs=start,
+        progress=progress,
+        tape=tape,
+        tape_play=tape_play,
+    )
 
 
 def mask(m):
@@ -594,6 +525,10 @@ def play(
     inputs=(),
     drives=(),
     end=False,
+    *,
+    cartridge=None,
+    tape=None,
+    tape_play=(),
 ):
     """Facts of a tune on a booted C64 with ``image``'s ``segments`` placed, per song (from 1):
     init with A the song less one, then play once a frame, for ``frames`` frames. ``entries``
@@ -602,17 +537,31 @@ def play(
     Frames may be an integer or a mapping keyed by every requested song (else KeyError).
     ``end`` gives ``(facts, {song: RunState where the song's run ended})``."""
     roms, drives = real_roms() if roms is None else roms, tuple(drives)
-    (init, init_port), (play_pc, play_port) = entries
+    (init, init_port), (play_pc, play_port) = entries or ((None, None), (None, None))
+    inputs, tape_play = tuple(inputs), tuple(tape_play)
     frame, ended = frame_cycles(ntsc), drives if end else None
     out, ends = Facts(), {}
     for song in songs:
         count = frames[song] if isinstance(frames, Mapping) else frames
-        m = prepare(_placed(image, segments, roms, ntsc), inputs, drives)
-        if quiet:
+        m = prepare(_placed(image, segments, roms, ntsc, cartridge), inputs, drives)
+        if quiet and init is not None:
             mask(m)
         rep = Call(play_pc, 0, play_port, True) if play_pc else None
-        first = [Call(init, song - 1, init_port, True)]
-        f = observe(m, roms, count * frame, first, rep, frame, segments, None, progress, ended)
+        first = [] if init is None else [Call(init, song - 1, init_port, True)]
+        f = observe(
+            m,
+            roms,
+            count * frame,
+            first,
+            rep,
+            frame,
+            segments,
+            None,
+            progress,
+            ended,
+            tape=tape,
+            tape_play=tape_play,
+        )
         if end:
             f, ends[song] = f
         out = out.union(f)
@@ -702,14 +651,17 @@ class _Plan(NamedTuple):
     idle: Optional[int]
     calls: list
     drives: tuple = ()
+    buttons: tuple = ()
 
     def host(self, m, cls=_Host, **kw):
         """A ``cls`` host of the run on ``m``, a clone of :attr:`m`."""
-        return cls(m, self.regs, self.idle, self.calls, **kw)
+        host = cls(m, self.regs, self.idle, self.calls, **kw)
+        host.buttons = self.buttons
+        return host
 
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-def _plan(image, entry, segments, roms, ntsc, chips=None, inputs=(), drives=()):
+def _plan(image, entry, segments, roms, ntsc, chips, inputs, drives, cartridge, tape, tape_play):
     """The :class:`_Plan` of a run entered at ``entry`` as ``SYS`` enters it with ``image``'s
     ``segments`` placed, or (``entry`` a dict of registers) resumed with ``image`` as RAM and
     the snapshot ``chips``, as :func:`resume`; ``inputs`` and ``drives``, which every clone keeps.
@@ -718,15 +670,19 @@ def _plan(image, entry, segments, roms, ntsc, chips=None, inputs=(), drives=()):
       ValueError: ``chips`` with an ``entry`` that is not a dict of registers.
     """
     drives = tuple(drives)
+    idle, calls, start = None, [], None
     if isinstance(entry, dict):
-        m, start = _resumed(image, entry, roms, ntsc, chips)
-        return _Plan(prepare(m, inputs, drives), start, None, [], drives)
-    if chips is not None:
-        raise ValueError("chips resume a snapshot: entry must be a dict of registers")
-    m = prepare(_placed(image, segments, roms, ntsc), inputs, drives)
-    idle = _idle(m, segments)
-    _loop(m, idle)
-    return _Plan(m, {"pc": idle}, idle, [Call(entry)], drives)
+        m, start = _resumed(image, entry, roms, ntsc, chips, cartridge)
+    else:
+        if chips is not None:
+            raise ValueError("chips resume a snapshot: entry must be a dict of registers")
+        m = _placed(image, segments, roms, ntsc, cartridge)
+        if entry is not None:
+            idle = _idle(m, segments)
+            _loop(m, idle)
+            start, calls = {"pc": idle}, [Call(entry)]
+    prepare(m, inputs, drives)
+    return _Plan(m, start, idle, calls, drives, _buttons(m, tape, tape_play))
 
 
 def _candidates(plan, total, progress):
@@ -850,6 +806,10 @@ def states(
     chips=None,
     inputs=(),
     drives=(),
+    *,
+    cartridge=None,
+    tape=None,
+    tape_play=(),
 ):
     """The :class:`RunState` at each :class:`Cut` (or :func:`cut` text) of ``at``, None for one
     the run never reaches, in a run of ``frames`` frames of a booted C64: entered at ``entry``
@@ -857,7 +817,9 @@ def states(
     or, ``entry`` a dict of registers, given ``image`` as RAM (and ``chips``) as :func:`resume`."""
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     roms = real_roms() if roms is None else roms
-    plan = _plan(image, entry, segments, roms, ntsc, chips, inputs, drives)
+    plan = _plan(
+        image, entry, segments, roms, ntsc, chips, inputs, drives, cartridge, tape, tape_play
+    )
     want = _at(plan, _total(frames, plan.m), at, progress)
     got = _replay(plan, sorted({w for w in want if w is not None}), (), progress)
     return [None if w is None else got[w][0] for w in want]
@@ -875,6 +837,10 @@ def stages(
     inputs=(),
     drives=(),
     end=False,
+    *,
+    cartridge=None,
+    tape=None,
+    tape_play=(),
 ):
     """The :class:`Stage` list of a run (as :func:`states` runs it): a stage starts at the run's
     start, then at each first execution of a byte the run wrote there since its start, or since
@@ -882,7 +848,9 @@ def stages(
     ``(stages, state)`` with the :class:`RunState` ``states(..., at=["end"])`` gives."""
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     roms = real_roms() if roms is None else roms
-    plan = _plan(image, entry, segments, roms, ntsc, chips, inputs, drives)
+    plan = _plan(
+        image, entry, segments, roms, ntsc, chips, inputs, drives, cartridge, tape, tape_play
+    )
     total = _total(frames, plan.m)
     cand, wrote = _candidates(plan, total, progress)
     found, _, _, last = _cuts(plan, total, cand, (), (), progress, wrote)
@@ -947,6 +915,10 @@ def who_writes(
     chips=None,
     inputs=(),
     drives=(),
+    *,
+    cartridge=None,
+    tape=None,
+    tape_play=(),
 ):
     """:class:`WhoWrites` of ``lo..hi`` (inclusive; ``hi`` None: ``lo`` alone) in a run as
     :func:`states` runs it, up to the :class:`Cut` ``at`` (None if the run never reaches it):
@@ -955,7 +927,9 @@ def who_writes(
     # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     hi = lo if hi is None else hi
     roms = real_roms() if roms is None else roms
-    plan = _plan(image, entry, segments, roms, ntsc, chips, inputs, drives)
+    plan = _plan(
+        image, entry, segments, roms, ntsc, chips, inputs, drives, cartridge, tape, tape_play
+    )
     until = _at(plan, _total(frames, plan.m), [at], progress)[0]
     if until is None:
         return None
