@@ -260,8 +260,10 @@ Pass an [awhbitahl.banked.Map](bankmap.md) as `machine=` to
 windows are keyed by effective port bits and start address. Stores under ROM
 reach RAM. Output writes leave RAM unchanged. Reads of outputs or volatile RAM
 refuse certification. The port data latch and direction register are part of
-RAM. The orbit compares every changed RAM byte, including the stack, and the
-registers carried between calls. Reaching the call limit without a repeat
+RAM. The orbit compares changed RAM, including the stack, and the
+registers carried between calls. The port contributes its low three bits per
+register until the first direct port read, which restores full register
+values to all earlier keys. Lifter traces always preserve both bytes. Reaching the call limit without a repeat
 raises `Unproven`.
 
 `banks[pc]` holds the configurations observed at instruction entry.
