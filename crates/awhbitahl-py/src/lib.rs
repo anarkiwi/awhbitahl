@@ -5,6 +5,8 @@
 //! (``NativeMPU.save_state(ram=False)``) over the memory's own RAM, and gives the registers
 //! and layout back (``load_state``) after every drive.
 
+mod pages;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Deref;
@@ -660,6 +662,22 @@ impl Core {
                     || stop.load(Ordering::Relaxed) && stop.swap(false, Ordering::Relaxed),
                 ));
             }
+            if cells.is_none() && keep == [(0, 0x10000)] {
+                if let Some(ram) = RamBus::of(flat) {
+                    return Some(orbit(
+                        cpu,
+                        &mut pages::Pages::new(ram),
+                        pc,
+                        acc as u8,
+                        max_cycles,
+                        limit,
+                        rm,
+                        &vol,
+                        |_, b| b.digest(flat),
+                        || stop.load(Ordering::Relaxed) && stop.swap(false, Ordering::Relaxed),
+                    ));
+                }
+            }
             let plain = cells
                 .as_deref()
                 .filter(|_| flat.plain())
@@ -1289,19 +1307,24 @@ fn repeat_of(
         }
         let at = |c: usize, t: usize| data[c][t] & masks[c];
         let same = |a: usize, b: usize| (0..data.len()).all(|c| at(c, a) == at(c, b));
-        let mut first: HashMap<u64, Vec<usize>> = HashMap::new();
+        let mut first = awhbitahl_core::taint::FxMap::default();
+        let mut next = Vec::new();
         for t in 0..n {
             let mut h = 0xCBF2_9CE4_8422_2325u64;
             for c in 0..data.len() {
                 h = (h ^ at(c, t) as u64).wrapping_mul(0x0100_0000_01B3);
             }
-            let seen = first.entry(h).or_default();
-            if let Some(&m) = seen.iter().find(|&&m| same(m, t)) {
+            let mut prior = first.insert(h, t);
+            next.push(prior);
+            while let Some(m) = prior {
+                if !same(m, t) {
+                    prior = next[m];
+                    continue;
+                }
                 let lam = t - m;
                 let periodic = (m..n - lam).all(|u| same(u, u + lam));
                 return periodic.then_some((m, lam));
             }
-            seen.push(t);
         }
         None
     }))
@@ -1531,7 +1554,7 @@ type SegPlanArgs = (
 type LinkPlanArgs = (usize, u32, u8, Vec<u8>, bool);
 
 /// One run of an entry's calls cut into segments, and units closed over it
-/// (``awhbitahl_core::planned``): ``ram`` 64 KiB, ``regs`` ``(a, x, y, sp, p)``, ``tables``
+/// (``awhbitahl_core::planned``): ``ram`` the full address space, ``regs`` ``(a, x, y, sp, p)``, ``tables``
 /// as ``compose.tables()`` gives them, the first ``look`` calls run whole.
 #[pyclass(module = "awhbitahl._native", name = "Observation")]
 pub struct PyObservation(awhbitahl_core::planned::Observation);
