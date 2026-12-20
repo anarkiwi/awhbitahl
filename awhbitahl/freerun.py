@@ -182,6 +182,7 @@ def observe(
     cycles: leaving ``READY`` for ``regs`` (``pc`` and any of ``a x y sp p port_dir
     port_data``), or making ``calls`` (:class:`Call`) from an idle loop placed outside
     ``segments`` then ``repeat`` every ``every`` cycles; with neither, from where ``m`` is.
+    A callable ``every(machine)`` supplies the next interval at each repeat entry.
     ``end``, the drives on ``m`` as :func:`run` takes them, gives ``(facts, end RunState)``."""
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     if cartridge is not None:
@@ -512,9 +513,12 @@ def play(
     cartridge=None,
     tape=None,
     tape_play=(),
+    cia_songs=(),
 ):
     """Facts of a tune on a booted C64 with ``image``'s ``segments`` placed, per song (from 1):
-    init with A the song less one, then play once a frame, for ``frames`` frames. ``entries``
+    init with A the song less one, then play for ``frames`` video frames. Play runs once
+    per frame except for the 1-based songs in ``cia_songs``, where CIA1 timer A's latch
+    at each play entry sets the interval to the next call (latch + 1 cycles). ``entries``
     is ``((init, port), (play, port))`` (play None: none) with each one's ``$01``; ``quiet``
     masks the interrupts first (:func:`mask`, a PSID), else not (an RSID). ``inputs`` per song.
     Frames may be an integer or a mapping keyed by every requested song (else KeyError).
@@ -523,6 +527,7 @@ def play(
     (init, init_port), (play_pc, play_port) = entries or ((None, None), (None, None))
     inputs, tape_play = tuple(inputs), tuple(tape_play)
     frame, ended = frame_cycles(ntsc), drives if end else None
+    cia_songs = frozenset(cia_songs)
     out, ends = Facts(), {}
     for song in songs:
         count = frames[song] if isinstance(frames, Mapping) else frames
@@ -537,7 +542,7 @@ def play(
             count * frame,
             first,
             rep,
-            frame,
+            kernal.jiffy if song in cia_songs else frame,
             segments,
             None,
             progress,

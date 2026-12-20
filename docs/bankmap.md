@@ -76,3 +76,13 @@ config = host.bank_map(roms)
 facts = banked.trace(state, pc, bankmap.from_pages(**config))
 program = wholeprog.lift(bytes(state.memory), [pc], [(0xD000, 0xE000)], facts, bank=config)
 ```
+
+## Measuring a bounded play orbit
+
+`banked.measure(state, pc, machine, limit, max_cycles, trace_calls=0)`
+returns the completed call count, total cycles, executed starts and banked
+access and fetch maps. `repeat` identifies the earlier call boundary when the
+state returns to it. A prefix still open at `limit` has `repeat=None`.
+Each of the first `trace_calls` calls contributes one ordered list of
+`pc << 17 | store << 16 | addr` keys to `logs`. Measurement tracks whole-state
+repeats even when the map provides a segment cut.

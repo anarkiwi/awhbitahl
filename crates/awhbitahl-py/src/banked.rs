@@ -24,6 +24,8 @@ struct Memory<'a> {
     raw_port: bool,
     split: Option<crate::split::Split>,
     refused: Option<u16>,
+    log: Vec<Vec<u64>>,
+    tracing: bool,
     last: Option<u16>,
     entry_sp: u8,
     heights: HashSet<(u16, i16)>,
@@ -38,6 +40,14 @@ struct Memory<'a> {
 impl Memory<'_> {
     fn bank(&self) -> u8 {
         (self.ram[1] | !self.ram[0]) & 7
+    }
+    fn access(&mut self, a: u16, store: bool) {
+        let pc = self.last.unwrap();
+        self.accesses.insert((pc, store, self.bank(), a));
+        if self.tracing {
+            let key = (u64::from(pc) << 17) | (u64::from(store) << 16) | u64::from(a);
+            self.log.last_mut().unwrap().push(key);
+        }
     }
     fn source(&self, a: u16) -> Source {
         self.map[self.bank() as usize * 65536 + a as usize]
@@ -100,13 +110,11 @@ impl Bus for Memory<'_> {
         v
     }
     fn load(&mut self, a: u16) -> u8 {
-        self.accesses
-            .insert((self.last.unwrap(), false, self.bank(), a));
+        self.access(a, false);
         self.read(a)
     }
     fn store(&mut self, a: u16, v: u8) {
-        self.accesses
-            .insert((self.last.unwrap(), true, self.bank(), a));
+        self.access(a, true);
         self.write(a, v)
     }
 }
@@ -122,6 +130,8 @@ type ResultSets = (
     HashSet<(u16, i16)>,
     HashSet<(u8, u8)>,
     HashSet<(u16, u8)>,
+    u64,
+    Vec<Vec<u64>>,
 );
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
@@ -138,6 +148,7 @@ pub fn bank_orbit(
     close: bool,
     lift: bool,
     cut: Option<u16>,
+    trace_calls: Option<usize>,
 ) -> PyResult<ResultSets> {
     if pull & 7 != 7 {
         return Err(PyValueError::new_err("low port inputs must pull high"));
@@ -180,6 +191,8 @@ pub fn bank_orbit(
         split: cut.filter(|_| close).map(crate::split::Split::new),
         refused: None,
         last: None,
+        log: Vec::new(),
+        tracing: false,
         entry_sp: regs.3.wrapping_sub(2),
         heights: HashSet::new(),
         ports: HashSet::new(),
@@ -223,7 +236,8 @@ pub fn bank_orbit(
             },
             _ => None,
         };
-        if parts.is_some() || repeat.is_some() || (!close && n == limit) {
+        if parts.is_some() || repeat.is_some() || ((!close || trace_calls.is_some()) && n == limit)
+        {
             return Ok((
                 n,
                 repeat,
@@ -235,6 +249,8 @@ pub fn bank_orbit(
                 bus.heights,
                 bus.ports,
                 bus.writes,
+                cpu.cycles,
+                bus.log,
             ));
         }
         if n == limit {
@@ -242,6 +258,10 @@ pub fn bank_orbit(
         }
         if lift {
             bus.ports.insert((bus.ram[0], bus.ram[1]));
+        }
+        bus.tracing = n < trace_calls.unwrap_or_default();
+        if bus.tracing {
+            bus.log.push(Vec::new());
         }
         bus.last = None;
         let raw = bus.raw_port;
