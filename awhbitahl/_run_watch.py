@@ -32,6 +32,8 @@ class Watched:
         self.mappings = None
         self.sentinel = sentinel
         self.previous = None
+        self.changes = []
+        self.vectors = []
         self.bank_edges = set()
         self.bank_fetches = defaultdict(set)
         self.bank_accesses = defaultdict(set)
@@ -61,6 +63,8 @@ class Watched:
             | 64
             | state["bank"] << 7
         )
+        if not self.changes or self.changes[-1][1] != mapping:
+            self.changes.append((m.cycle, mapping))
         self.mappings[pc].add(mapping)
         if self.previous is not None:
             previous, bank, cycle, phase = self.previous
@@ -81,6 +85,9 @@ class Watched:
         """Keep data reads from mapped cartridge windows and I/O accesses."""
         if stop is None or stop.reason != "watch" or stop.unit is not None:
             return
+        if stop.addr in (mm.CPU_NMI_VECTOR + 1, mm.CPU_IRQ_VECTOR + 1) and self.previous:
+            # Vector read hits arrive at the handler's decode, after any freezer remapping.
+            self.vectors.append((stop.cycle, *self.previous[:2]))
         if stop.chip in _CHIPS:
             self.hits.append((stop.pc, stop.addr, stop.write, stop.cycle, stop.value))
         elif stop.bank is not None and not stop.write and self.phased and self.phased[-1][1]:
@@ -97,14 +104,36 @@ class Watched:
         if self.mappings is not None:
             self.m.set_decode_hook(None)
 
+    def handlers(self, cycles):
+        """First decoded handler after each interrupt entry bus event."""
+        table = np.array(self.vectors, np.int64).reshape(-1, 3)
+        idx = np.searchsorted(table[:, 0], cycles)
+        return np.vstack((table[:, 1:], [-1, -1]))[idx].T
+
     def beams(self, host):
         """``{(pc, addr, kind): [[line, line cycle], ...]}``, ``kind`` ``"read"`` or ``"write"``,
         for the accesses made while the trace's phase was open (as the :class:`_Host` ran)."""
         pc, addr, write, cycle, _ = np.array(self.hits, np.int64).reshape(-1, 5).T
         live = phase_open(host.phased, self.t0, cycle)
         _, line, cyc = self.m.beam(cycle[live])
-        out = defaultdict(set)
-        rows = zip(pc[live], addr[live], write[live], np.asarray(line), np.asarray(cyc))
-        for p, a, w, ln, cy in rows:
-            out[(int(p), int(a), "write" if w else "read")].add((int(ln), int(cy)))
-        return {k: sorted(map(list, v)) for k, v in sorted(out.items())}
+        out, banked = defaultdict(set), defaultdict(set)
+        banks = np.full(live.sum(), -1)
+        if self.changes:
+            at, mappings = np.asarray(self.changes).T
+            idx = np.searchsorted(at, cycle[live], "right") - 1
+            banks[idx >= 0] = mappings[idx[idx >= 0]]
+        rows = zip(pc[live], addr[live], write[live], np.asarray(line), np.asarray(cyc), banks)
+        for p, a, w, ln, cy, bank in rows:
+            key = int(p), int(a), "write" if w else "read"
+            point = int(ln), int(cy)
+            out[key].add(point)
+            if bank >= 0:
+                banked[(*key, int(bank))].add(point)
+        return beam_sets(out, banked)
+
+
+def beam_sets(out, banked):
+    """Sorted beam positions, both aggregated and grouped by mapping."""
+    return tuple(
+        {k: sorted(map(list, v)) for k, v in sorted(rows.items())} for rows in (out, banked)
+    )

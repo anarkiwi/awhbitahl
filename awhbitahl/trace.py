@@ -70,15 +70,28 @@ class Facts:
     bank_edges: list = field(default_factory=list)
     bank_fetches: dict = field(default_factory=dict)
     bank_accesses: dict = field(default_factory=dict)
+    bank_entry_beams: dict = field(default_factory=dict)
+    bank_io_beams: dict = field(default_factory=dict)
+
+    copy_pcs: dict = field(default_factory=dict)
 
     def for_bank(self, mapping):
         """Code facts for one packed mapping, including its outgoing transfers."""
+        sites = {k: v for k, v in self.copy_pcs.items() if k[1] == mapping}
         starts = sorted(pc for pc, banks in self.banks.items() if mapping in banks)
         edges = [e for e in self.bank_edges if e[1] == mapping]
         fetches = {k: v for k, v in self.bank_fetches.items() if k[1] == mapping}
         accesses = {k: v for k, v in self.bank_accesses.items() if k[2] == mapping}
+        io = {k: v for k, v in self.bank_io_beams.items() if k[-1] == mapping}
+        entry = {k: v for k, v in self.bank_entry_beams.items() if k[-1] == mapping}
         return Facts(
+            copy_pcs=sites,
+            copies=_copies.aggregate(sites),
             starts=starts,
+            io_beams={k[:-1]: v for k, v in io.items()},
+            entry_beams={p: v for (p, _), v in entry.items()},
+            bank_io_beams=io,
+            bank_entry_beams=entry,
             banks={pc: [mapping] for pc in starts},
             edges=sorted({(p, q) for p, _, q, _ in edges}),
             fetches={p: v for (p, _), v in fetches.items()},
@@ -113,7 +126,7 @@ class Facts:
             for k, vs in src.items():
                 ports[k].update(map(tuple, vs))
         out.entry_port = {k: sorted(map(list, v)) for k, v in ports.items()}
-        for name in ("entry_beams", "io_beams"):
+        for name in ("entry_beams", "io_beams", "bank_entry_beams", "bank_io_beams"):
             beams = defaultdict(set)
             for src in (getattr(self, name), getattr(other, name)):
                 for k, vs in src.items():
@@ -128,6 +141,10 @@ class Facts:
         out.drives = dict(self.drives)
         for u, f in other.drives.items():
             out.drives[u] = out.drives[u].union(f) if u in out.drives else f
+        out.copy_pcs = {
+            k: _copies.union(self.copy_pcs.get(k, []), other.copy_pcs.get(k, []))
+            for k in self.copy_pcs | other.copy_pcs
+        }
         out.copies = _copies.union(self.copies, other.copies)
         out.copies_dropped = self.copies_dropped + other.copies_dropped
         return out
@@ -153,7 +170,7 @@ class Facts:
             d["accesses"] = [[int(p), bool(st), sorted(v)] for (p, st), v in self.accesses.items()]
         if self.bank_edges:
             d["bank_edges"] = list(map(list, self.bank_edges))
-        for name in ("bank_fetches", "bank_accesses"):
+        for name in ("bank_fetches", "bank_accesses", "bank_entry_beams", "bank_io_beams"):
             rows = getattr(self, name)
             if rows:
                 d[name] = [[*key, sorted(v)] for key, v in sorted(rows.items())]
@@ -171,6 +188,8 @@ class Facts:
             ]
         if self.drives:
             d["drives"] = {int(u): f.to_dict() for u, f in self.drives.items()}
+        if self.copy_pcs:
+            d["copy_pcs"] = [[pc, bank, rows] for (pc, bank), rows in sorted(self.copy_pcs.items())]
         if self.copies:
             d["copies"] = [[int(a), int(s), int(n), bool(u)] for a, s, n, u in self.copies]
         if self.copies_dropped:
@@ -199,6 +218,8 @@ class Facts:
             accesses={
                 (int(p), bool(st)): sorted(int(x) for x in v) for p, st, v in d.get("accesses", [])
             },
+            bank_io_beams={(p, a, k, b): v for p, a, k, b, v in d.get("bank_io_beams", [])},
+            bank_entry_beams={(p, b): v for p, b, v in d.get("bank_entry_beams", [])},
             bank_edges=[tuple(e) for e in d.get("bank_edges", [])],
             bank_fetches={(p, b): v for p, b, v in d.get("bank_fetches", [])},
             bank_accesses={(p, w, b): v for p, w, b, v in d.get("bank_accesses", [])},
@@ -216,6 +237,7 @@ class Facts:
             },
             drives={int(u): cls.from_dict(f) for u, f in d.get("drives", {}).items()},
             copies=[[int(a), int(s), int(n), bool(u)] for a, s, n, u in d.get("copies", [])],
+            copy_pcs={(pc, bank): rows for pc, bank, rows in d.get("copy_pcs", [])},
             copies_dropped=int(d.get("copies_dropped", 0)),
         )
 

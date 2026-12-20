@@ -4,3 +4,6 @@ out
 **/__pycache__
 **/*.so
 .git
+build
+.pytest_cache
+.coverage*

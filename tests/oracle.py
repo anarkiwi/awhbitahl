@@ -41,22 +41,24 @@ def played(image, pc, calls, volatile=()):
     acc = {k: frozenset(v) for k, v in acc.items()}
     edges = frozenset((e >> 16, e & 0xFFFF) for e in edges.tolist())
     executed = frozenset({pc} | {a for a, _ in edges} | {b for _, b in edges})
-    m, writes = C.machine(image), []
+    m = C.machine(image)
     wrote = sorted({a for (_, store), at in acc.items() if store for a in at})
-    m.memory.subscribe_to_write(wrote, FR.logger(m, writes))
+    stored = {a: {image[a]} for a in wrote}
+    m.memory.subscribe_to_write(wrote, lambda a, v: stored[a].add(v))
     for _ in range(calls):
         m.run_to_rts(pc, 0, MAX_CYCLES)
     start = np.frombuffer(image, np.uint8)
-    stored = {a: {int(start[a])} for a in wrote}
-    for _, a, v in writes:
-        stored[a].add(v)
     written = np.zeros(0x10000, bool)
     written[wrote] = True
-    at, value, _ = FR.fetches(image, pc, calls, written)
+    possible = np.zeros_like(written)
+    possible[list(executed)] = True
+    mask = written & (possible | np.roll(possible, 1) | np.roll(possible, 2))
     fetched = {}
-    for a, v in zip(at.tolist(), value.tolist()):
-        fetched.setdefault(a, {int(start[a])}).add(v)
-    slots, bases, _open = FR.slots(image, pc, calls, written)
+    if mask.any():
+        at, value, _ = FR.fetches(image, pc, calls, mask)
+        for a, v in zip(at.tolist(), value.tolist()):
+            fetched.setdefault(a, {int(start[a])}).add(v)
+    slots, bases, early = FR.slots(image, pc, calls, written)
     return Played(
         executed,
         edges,
@@ -65,13 +67,12 @@ def played(image, pc, calls, volatile=()):
         bases,
         stored,
         fetched,
-        _scratch(image, pc, calls, acc, (executed, fetched), volatile),
+        _scratch(image, early, acc, (executed, fetched), volatile),
         image,
     )
 
 
-# pylint: disable-next=too-many-arguments,too-many-positional-arguments
-def _scratch(image, pc, calls, acc, ran, volatile):
+def _scratch(image, early, acc, ran, volatile):
     """The bytes loaded and stored, outside code and ``volatile``, that no call loads before
     storing."""
     loaded, stored, code = (np.zeros(0x10000, bool) for _ in range(3))
@@ -86,5 +87,4 @@ def _scratch(image, pc, calls, acc, ran, volatile):
     cand = loaded & stored & ~code
     for lo, hi in volatile:
         cand[lo:hi] = False
-    dead, _live = FR.scratch(image, pc, calls, cand)
-    return frozenset(dead)
+    return frozenset(np.flatnonzero(cand & ~early).tolist())

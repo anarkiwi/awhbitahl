@@ -53,6 +53,7 @@ native core over a copy of an image.
 | `entries` | from `freerun`, `{pc: kind}` the interrupt handlers entered (`irq`, `nmi`) |
 | `drives` | from `freerun` with drives, `{unit: Facts}` of each drive's CPU ([Drive facts](#drive-facts)) |
 | `copies` | from `freerun`, `[[dst, src, length, under_io], ...]` the copied runs ([Copies](#copies)) |
+| `copy_pcs` | copy runs keyed by the storing instruction’s `(pc, mapping)` |
 | `copies_dropped` | from `freerun`, the copies vagrant-moses' log dropped (`0` when none) |
 
 `collect` fills every field but `banks`, `entry_port`, `fetches`, `accesses` and `entries`.
@@ -119,8 +120,14 @@ states = freerun.states(b"", None, frames, tape=tap, tape_play=(1,), inputs=keys
   Explicit calls and resumed registers take precedence. A VSF keeps its chip state.
 - `tape` takes TAP bytes or pulse lengths in cycles. `tape_play` schedules PLAY at
   zero-based frame numbers, or accepts pairs like `((1, True), (50, False))` to
-  press PLAY and then STOP. Button changes apply at the first instruction boundary
-  at or after each frame. Keyboard events in `inputs` still count cycles from the start.
+  press PLAY and then STOP. The native machine applies the key at the start of
+  the specified frame and preserves pending events when cloned.
+- `inputs=[(5, "freeze")]` presses the cartridge freeze button at the start of
+  frame 5. Other input events count cycles from the run's start.
+- `freerun.start(m, roms, cartridge=crt, tape=tap, tape_play=(1,), inputs=keys)`
+  boots and returns a caller-built machine configured with the same ROMs.
+  Run it directly with `m.run(m.cycle + frames * freerun.frame_cycles(m.ntsc))`
+  or pass it to `freerun.observe`.
 - `Facts.cart_reads[(pc, bank)]` lists data addresses read from ROML or ROMH.
   For each start, `Facts.banks[pc]` lists packed mappings. Bits 0–2 hold the CPU
   port, bits 3 and 4 indicate asserted EXROM and GAME, bit 5 selects cartridge
@@ -182,8 +189,8 @@ f = freerun.run(image, entry, frames, segments, inputs=press)
 f = freerun.run(image, entry, frames, segments, inputs=[(20_000, "joy", 2, inputs.JOY_FIRE)])
 ```
 
-`run`, `resume`, `play`, `states`, `stages` and `who_writes` take `inputs`, vagrant-moses
-input events `(cycle, kind, *args)`: `("key", row, col, down)`, `("joy", port, bits)` and
+`run`, `resume`, `play`, `states`, `stages` and `who_writes` take `inputs`
+including `(frame, "freeze")` and cycle-based events `(cycle, kind, *args)` such as `("key", row, col, down)`, `("joy", port, bits)` and
 `("restore", down)` (vagrant-moses `docs/c64.md`, *Joysticks, RESTORE and the input
 schedule*). `cycle` counts from the run's start: the machine's cycle when the traced run (or
 the run `states` cut) begins, the cycle `RunState.cycle` and `Stage.cycle` count from; for
@@ -292,6 +299,13 @@ f.copies            # [[0x0400, 0x0866, 9, False], [0xD000, 0x086F, 6, True], ..
 `observe` and each stage of `stages`), while the trace's phase is open (as for `io_beams`). Each
 entry `[dst, src, length, under_io]` is a run of bytes stored at `dst..dst+length-1`, each the
 value, unchanged, most recently loaded from the matching byte of `src..src+length-1`.
+The same runs grouped by store instruction are available as `Facts.copy_pcs[pc, mapping]`.
+Each group merges adjacent bytes independently. A byte copied by multiple instructions
+appears in every applicable group. The mapping is the cartridge mapping at the store or
+the effective CPU port bits on a machine without a cartridge. `for_bank(mapping)` selects
+the matching groups and rebuilds `copies` from them. Earlier traces without store sites
+retain their aggregate copies and have an empty `copy_pcs`.
+
 The KERNAL tape and serial LOAD stores from the device buffers at `$BD` and `$A4` are
 excluded while the KERNAL is mapped. Program copies from those addresses remain visible. They come
 from vagrant-moses' copy provenance recorder (vagrant-moses `docs/native.md`, *Copy
@@ -395,6 +409,11 @@ effective data accesses and outgoing edges of that mapping. A transfer
 that changes the mapping belongs to the source view. The complete
 `bank_edges` rows are `(pc, mapping, next_pc, next_mapping)`.
 `bank_fetches[pc, mapping]` and `bank_accesses[pc, store, mapping]`
-preserve distinct observations at a shared PC. These fields survive JSON
+preserve distinct observations at a shared PC. The view's `io_beams` and
+`entry_beams` use the mapping at instruction decode. A store that switches
+banks belongs to the writing instruction's bank. A freeze interrupt belongs
+to the handler's mapping after vector selection. The full trace retains
+`bank_io_beams[pc, address, kind, mapping]` and
+`bank_entry_beams[pc, mapping]`. These fields survive JSON
 round trips and unions. Older traces without mapping detail cannot
 recover it from address-only observations.

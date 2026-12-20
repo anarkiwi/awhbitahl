@@ -18,11 +18,10 @@ from vagrant_moses.machine import Machine
 from vagrant_moses.program import Program
 
 from ._run_host import Host as _Host
-from ._run_host import buttons as _buttons
 from ._run_host import frame_cycles
 from ._run_watch import NOWHERE
 from ._run_watch import Watched as _Watched
-from ._run_watch import phase_open
+from ._run_watch import beam_sets, phase_open
 from .copies import Recorder as _Copies
 from .cuts import Cut, cut
 from .peripherals import (
@@ -30,6 +29,7 @@ from .peripherals import (
     drive_facts,
     last_writes,
     lift,
+    media,
     prepare,
     snapshot,
     trace_drives,
@@ -55,6 +55,7 @@ __all__ = [
     "run",
     "snapshot",
     "stages",
+    "start",
     "states",
     "where",
     "who_writes",
@@ -107,16 +108,29 @@ def boot(roms, ntsc=False, cartridge=None):
     Raises:
       RuntimeError: the KERNAL does not reach ``READY`` within :data:`BOOT_CYCLES`.
     """
-    m = Machine(ntsc=ntsc, roms=roms)
+    return start(Machine(ntsc=ntsc, roms=roms), roms, cartridge=cartridge)
+
+
+def start(m, roms, *, cartridge=None, tape=None, tape_play=(), inputs=()):
+    """Boot a caller-built machine configured with ``roms`` and return it with media scheduled.
+
+    With a cartridge the run begins at reset, otherwise at BASIC READY. Tape key
+    times and freeze events count frames. Other input events count cycles.
+    """
     if cartridge is not None:
-        return _cartridge_reset(m, cartridge)
+        _cartridge_reset(m, cartridge)
+    else:
+        _ready(m, roms)
+    return media(m, tape, tape_play, inputs)
+
+
+def _ready(m, roms):
     m.reset(
         _byte(m, roms, mm.CPU_RESET_VECTOR, 7) | _byte(m, roms, mm.CPU_RESET_VECTOR + 1, 7) << 8
     )
     out = m.run_program(Program(BOOT_CYCLES).run_to([kernal.READY]))
     if out.status != "halt":
         raise RuntimeError("the KERNAL did not reach READY: %s" % (out,))
-    return m
 
 
 def _byte(m, roms, addr, bits):
@@ -172,14 +186,12 @@ def observe(
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     if cartridge is not None:
         _cartridge_reset(m, cartridge)
-    if inputs:
-        prepare(m, inputs)
+    media(m, tape, tape_play, inputs)
     idle = _idle(m, segments) if calls or repeat else None
     if idle is not None:
         _loop(m, idle)
         regs = {"pc": idle}
     host = _Host(m, regs, idle, calls, repeat, every)
-    host.buttons = _buttons(m, tape, tape_play)
     return _observe(m, roms, cycles, host, progress, end)
 
 
@@ -193,6 +205,7 @@ class _Entries:
         self.base[0], self.base[1] = m.port_dir, m.port_data
         self.watches = [rec.watch(lo, hi, _LOG) for lo, hi in _PLACES]
         self.logs = []
+        self.cursor = 0, 0, self.base[:2]
 
     def take(self):
         """Keep the watched writes so far."""
@@ -201,20 +214,28 @@ class _Entries:
             if log.size:
                 self.logs.append(log.copy())
 
-    def _held(self, cycles, hosted):
+    def copy_ports(self, cycles, hosted):
+        """Replay port writes since the previous batch of copy instructions."""
+        pos, host, base = self.cursor
+        self.cursor = len(self.logs), len(hosted), (self.m.port_dir, self.m.port_data)
+        held = self._held(cycles, hosted[host:], (self.logs[pos:], base))
+        return (held[1] | ~held[0]) & 7
+
+    def _held(self, cycles, hosted, window=None):
         """``{address: values}``: what each watched address held at each of ``cycles``, given
         the host's own writes ``hosted``."""
-        log = np.concatenate(self.logs) if self.logs else np.zeros(0, smc.WRITE_FIELDS)
+        logs, base = (self.logs, self.base) if window is None else window
+        log = np.concatenate(logs) if logs else np.zeros(0, smc.WRITE_FIELDS)
         host = np.array(hosted, np.int64).reshape(-1, 3)
         at = np.concatenate([log["cycle"].astype(np.int64), host[:, 0]])
         addr = np.concatenate([log["addr"].astype(np.int64), host[:, 1]])
         value = np.concatenate([log["value"].astype(np.int64), host[:, 2]])
         out = {}
-        for lo, hi in _PLACES:
+        for lo, hi in (_PLACES if window is None else _PLACES[:1]):
             for a in range(lo, hi + 1):
                 sel = np.flatnonzero(addr == a)
                 sel = sel[np.argsort(at[sel], kind="stable")]
-                out[a] = np.full(len(cycles), self.base[a], np.int64)
+                out[a] = np.full(len(cycles), base[a], np.int64)
                 k = np.searchsorted(at[sel], cycles, "left") - 1
                 out[a][k >= 0] = value[sel[k[k >= 0]]]
         return out
@@ -242,23 +263,32 @@ class _Entries:
         entries made while the trace's phase was open (as the :class:`_Host` ``host`` ran)."""
         events = [(c, n) for c, n in self.m.events if c >= self.t0 and n.endswith("_entry")]
         if not events or not entries:
-            return {}
+            return {}, {}
         cycles = np.array([c for c, _ in events], np.int64)
         live = phase_open(host.phased, self.t0, cycles)
-        held = self._held(cycles, host.hosted)
-        bits = (held[1] | ~held[0]) & 7
-        nmi = np.array([n.startswith("nmi") for _, n in events], bool)
-        handler = np.where(
-            nmi,
-            self._target(held, mm.CPU_NMI_VECTOR, bits),
-            self._target(held, mm.CPU_IRQ_VECTOR, bits),
-        )
+        if host.watch.mappings is not None:
+            handler, banks = host.watch.handlers(cycles)
+        else:
+            banks = np.full(len(cycles), -1)
+            held = self._held(cycles, host.hosted)
+            bits = (held[1] | ~held[0]) & 7
+            nmi = np.array([n.startswith("nmi") for _, n in events], bool)
+            handler = np.where(
+                nmi,
+                self._target(held, mm.CPU_NMI_VECTOR, bits),
+                self._target(held, mm.CPU_IRQ_VECTOR, bits),
+            )
         _, line, cyc = self.m.beam(cycles)
-        out = defaultdict(set)
-        for h, ln, cy in zip(handler[live], np.asarray(line)[live], np.asarray(cyc)[live]):
+        out, banked = defaultdict(set), defaultdict(set)
+        for h, bank, ln, cy in zip(
+            handler[live], banks[live], np.asarray(line)[live], np.asarray(cyc)[live]
+        ):
             if int(h) in entries:
-                out[int(h)].add((int(ln), int(cy)))
-        return {h: sorted(map(list, v)) for h, v in sorted(out.items())}
+                point = int(ln), int(cy)
+                out[int(h)].add(point)
+                if bank >= 0:
+                    banked[int(h), int(bank)].add(point)
+        return beam_sets(out, banked)
 
 
 def _loaders(roms):
@@ -285,7 +315,10 @@ def _trace(m, end, proto, desc=None, roms=None):
         entries = _Entries(m, rec, roms)
         t0 = m.cycle
         one.copies = _Copies(
-            m, lambda cycles: phase_open(one.phased, t0, cycles), loaders=_loaders(roms)
+            m,
+            lambda cycles: phase_open(one.phased, t0, cycles),
+            loaders=_loaders(roms),
+            ports=lambda cycles: entries.copy_ports(cycles, one.hosted),
         )
         one.tick, one.step = _ticks(entries.take, one.copies.take), frame_cycles(m.ntsc)
         one.watch = _Watched(m, one.phased, NOWHERE if proto.idle is None else proto.idle)
@@ -295,7 +328,8 @@ def _trace(m, end, proto, desc=None, roms=None):
     if one.watch is not None:
         one.watch.close()
         entries.take()
-        one.copies = one.copies.close(lambda cycles: entries.in_kernal(cycles, one.hosted))
+        closed = one.copies.close(lambda cycles: entries.in_kernal(cycles, one.hosted))
+        one.copies = (*closed, one.copies.by_site())
     rec.finish()
     facts = tr.facts()
     if one.watch is not None and one.watch.mappings is not None:
@@ -327,16 +361,17 @@ def _observe(m, roms, cycles, proto, progress, end=None):
         f,
         entry_sp={a: sorted(v) for a, v in one.entry_sp.items()},
         entry_port={a: sorted(map(list, v)) for a, v in one.entry_port.items()},
-        io_beams=one.watch.beams(one),
         bank_edges=sorted(one.watch.bank_edges),
         bank_fetches={k: sorted(v) for k, v in one.watch.bank_fetches.items()},
         bank_accesses={k: sorted(v) for k, v in one.watch.bank_accesses.items()},
         cart_reads={key: sorted(addrs) for key, addrs in one.watch.reads.items()},
         drives=one.drives,
         copies=one.copies[0],
+        copy_pcs=one.copies[2],
         copies_dropped=one.copies[1],
     )
-    out.entry_beams = seen.beams(one, out.entries)
+    out.io_beams, out.bank_io_beams = one.watch.beams(one)
+    out.entry_beams, out.bank_entry_beams = seen.beams(one, out.entries)
     if end is None:
         return out
     return out, snapshot(
@@ -372,7 +407,8 @@ def run(
     """Facts of ``frames`` frames of a booted C64 with ``image``'s ``segments`` (``[lo, hi)``)
     placed, entered at ``entry`` from BASIC's idle state as ``SYS`` enters it; ``inputs`` are
     vagrant-moses input events ``(cycle, kind, *args)``, ``cycle`` counted from the run's start,
-    and ``drives`` ``(unit, model, disk)`` drives on the serial bus (``peripherals.attach``);
+    except ``(frame, "freeze")`` which counts frames.
+    ``drives`` specifies ``(unit, model, disk)`` drives on the serial bus (``peripherals.attach``);
     ``end`` gives ``(facts, state)``, with the :class:`RunState` where the run ended."""
     roms = real_roms() if roms is None else roms
     m = _placed(image, segments, roms, ntsc, cartridge)
@@ -433,7 +469,7 @@ def resume(
     ``port_data`` (else the booted machine's); ``chips``, an x64sc snapshot (VSF) the RAM
     came from, gives the chips' state and PAL or NTSC. ``inputs`` count from the resume."""
     roms = real_roms() if roms is None else roms
-    m, start = _resumed(image, regs, roms, ntsc, chips, cartridge)
+    m, registers = _resumed(image, regs, roms, ntsc, chips, cartridge)
     return _observed(
         m,
         roms,
@@ -441,7 +477,7 @@ def resume(
         inputs,
         drives,
         end,
-        regs=start,
+        regs=registers,
         progress=progress,
         tape=tape,
         tape_play=tape_play,
@@ -535,8 +571,8 @@ class _Cutter(_Host):
     each candidate in ``cand`` while it holds a byte the run wrote (a stage) and the decode a
     :meth:`probe` waits for."""
 
-    def __init__(self, m, start, idle, calls, cand=(), pcs=(), wrote=None):
-        super().__init__(m, start, idle, calls, None, 0)
+    def __init__(self, m, registers, idle, calls, cand=(), pcs=(), wrote=None):
+        super().__init__(m, registers, idle, calls, None, 0)
         self.t0 = m.cycle
         self.ref = u8(m.ram)
         self.wrote = np.zeros(0x10000, bool) if wrote is None else wrote
@@ -598,13 +634,10 @@ class _Plan(NamedTuple):
     idle: Optional[int]
     calls: list
     drives: tuple = ()
-    buttons: tuple = ()
 
     def host(self, m, cls=_Host, **kw):
         """A ``cls`` host of the run on ``m``, a clone of :attr:`m`."""
-        host = cls(m, self.regs, self.idle, self.calls, **kw)
-        host.buttons = self.buttons
-        return host
+        return cls(m, self.regs, self.idle, self.calls, **kw)
 
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
@@ -617,9 +650,9 @@ def _plan(image, entry, segments, roms, ntsc, chips, inputs, drives, cartridge, 
       ValueError: ``chips`` with an ``entry`` that is not a dict of registers.
     """
     drives = tuple(drives)
-    idle, calls, start = None, [], None
+    idle, calls, registers = None, [], None
     if isinstance(entry, dict):
-        m, start = _resumed(image, entry, roms, ntsc, chips, cartridge)
+        m, registers = _resumed(image, entry, roms, ntsc, chips, cartridge)
     else:
         if chips is not None:
             raise ValueError("chips resume a snapshot: entry must be a dict of registers")
@@ -627,9 +660,10 @@ def _plan(image, entry, segments, roms, ntsc, chips, inputs, drives, cartridge, 
         if entry is not None:
             idle = _idle(m, segments)
             _loop(m, idle)
-            start, calls = {"pc": idle}, [Call(entry)]
+            registers, calls = {"pc": idle}, [Call(entry)]
     prepare(m, inputs, drives)
-    return _Plan(m, start, idle, calls, drives, _buttons(m, tape, tape_play))
+    media(m, tape, tape_play, ())
+    return _Plan(m, registers, idle, calls, drives)
 
 
 def _candidates(plan, total, progress):

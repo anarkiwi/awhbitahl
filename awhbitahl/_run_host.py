@@ -16,19 +16,6 @@ def frame_cycles(ntsc=False):
     return v.lines * v.cycles_per_line
 
 
-def buttons(m, tape, tape_play):
-    """Insert media and convert run-relative frame numbers to machine cycles."""
-    if tape is not None:
-        m.insert_tape(tape)
-    events = []
-    for event in tape_play:
-        frame, pressed = event if isinstance(event, tuple) else (event, True)
-        if frame < 0:
-            raise ValueError("a tape button frame cannot be negative")
-        events.append((m.cycle + frame * frame_cycles(m.ntsc), pressed))
-    return tuple(sorted(events, key=lambda event: event[0]))
-
-
 class Host:
     """One pass: enters ``calls`` from the idle loop at ``idle``, then ``every`` cycles calls
     ``repeat``; with a ``tracer``, traces calls, and idle time unless there is a ``repeat``.
@@ -48,9 +35,6 @@ class Host:
         self.phased, self.hosted, self.tick, self.step = [], [], None, 0
         self.watch, self.drives, self.copies = None, {}, None
 
-    buttons = ()
-    button_index = 0
-
     def arm(self, sites=()):
         """Trap at ``sites`` and the idle loop."""
         self.sites = set(sites)
@@ -65,7 +49,6 @@ class Host:
         Host.__init__(
             h, m, self.start or None, self.idle, self.calls, self.repeat, self.every, rec, tracer
         )
-        h.buttons, h.button_index = self.buttons, self.button_index
         h.due, h.idling = self.due, self.idling
         return h
 
@@ -167,16 +150,6 @@ class Host:
             before = self.m.cycle
             due = self.due if self.due is not None and self.due > before else end
             limit = min(due, end, ticked + self.step) if self.step else min(due, end)
-            if self.button_index < len(self.buttons):
-                when, pressed = self.buttons[self.button_index]
-                if when <= before:
-                    if pressed:
-                        self.m.tape_play()
-                    else:
-                        self.m.tape_stop()
-                    self.button_index += 1
-                    continue
-                limit = min(limit, when)
             self.m.run(limit)
             self.m.stop = False
             if self.watch is not None:

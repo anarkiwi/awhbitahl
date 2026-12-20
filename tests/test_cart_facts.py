@@ -104,7 +104,7 @@ def test_cartridge_replay_and_resume():
 
 def test_switch_edge():
     first = bytes.fromhex("a9 01 8d 00 de")
-    second = bytes(5) + bytes.fromhex("ad 00 81 4c 11 80")
+    second = bytes.fromhex("00 00 4c 14 80 ad 00 81 4c 0b 80 4c 14 80")
     chips = (_chip(0, first, 0), _chip(1, second, 42))
     cart = crt.Cartridge(crt.MAGIC_DESK, 0, 1, "SWITCH", chips)
     facts = freerun.observe(Machine(roms=_RESET), _RESET, 100, cartridge=cart)
@@ -112,6 +112,9 @@ def test_switch_edge():
     edge = (0x800B, a, 0x800E, b)
     assert edge in facts.bank_edges
     assert edge in facts.for_bank(a).bank_edges
+    assert facts.for_bank(a).io_beams[0x800B, 0xDE00, "write"]
+    assert facts.for_bank(b).fetches[0x800B] == [0x4C]
+    assert not facts.for_bank(b).io_beams
     assert (0x800B, 0x800E) not in facts.for_bank(b).edges
     assert facts.for_bank(a).accesses == {(0x800B, True): [0xDE00]}
     assert facts.for_bank(b).accesses == {(0x800E, False): [0x8100]}

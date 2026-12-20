@@ -11,6 +11,7 @@ import numpy as np
 from vagrant_moses import memmap as mm
 from vagrant_moses import smc
 
+from ._run_host import frame_cycles
 from .trace import Facts
 
 __all__ = [
@@ -23,6 +24,7 @@ __all__ = [
     "drive_facts",
     "drive_states",
     "lift",
+    "media",
     "prepare",
     "schedule",
     "snapshot",
@@ -40,11 +42,15 @@ _NMI = smc.SOURCES.index("nmi") if "nmi" in smc.SOURCES else 0
 
 def schedule(m, inputs):
     """``m`` with the input events ``inputs`` scheduled, their cycles counted from its cycle now
+    except for freeze events, which count frames.
     (``ValueError``: an event before it, or one vagrant-moses does not take)."""
-    events = [tuple(e) for e in inputs]
-    if any(e[0] < 0 for e in events):
-        raise ValueError("an input's cycle counts from the run's start: it cannot be negative")
-    m.schedule_inputs([(m.cycle + int(e[0]),) + e[1:] for e in events])
+    events = []
+    for at, kind, *args in inputs:
+        if at < 0:
+            raise ValueError("an input's cycle counts from the run's start: it cannot be negative")
+        offset = int(at) * frame_cycles(m.ntsc) if kind == "freeze" else int(at)
+        events.append((m.cycle + offset, kind, *args))
+    m.schedule_inputs(events)
     return m
 
 
@@ -64,6 +70,19 @@ def prepare(m, inputs=(), drives=()):
     """``m`` with ``drives`` attached (:func:`attach`) and ``inputs`` scheduled
     (:func:`schedule`)."""
     return schedule(attach(m, drives), inputs)
+
+
+def media(m, tape, tape_play, inputs):
+    """Insert tape and schedule buttons and other inputs relative to the current cycle."""
+    if tape is not None:
+        m.insert_tape(tape)
+    events = list(inputs)
+    for event in tape_play:
+        frame, pressed = event if isinstance(event, tuple) else (event, True)
+        if frame < 0:
+            raise ValueError("a tape button frame cannot be negative")
+        events.append((frame * frame_cycles(m.ntsc), "tape", "play" if pressed else "stop"))
+    return prepare(m, events) if events else m
 
 
 def _kind(kinds):
