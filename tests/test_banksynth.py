@@ -44,6 +44,12 @@ def test_banked_witness():
     )
     assert src.record("bank_access", (0x809, False, 7, 0xA000))["origins"][0]["origin"] == "song"
     assert src.record("bank_pc", (0x809, 5))["joined"]
+    for b, index, origin in ((7, 5, "song"), (5, 2, "synthetic")):
+        key = (0x80D, False, b, 0, 0x3000 + index, 0x3000, index)
+        assert src.record("bank_base", key)["origins"][0]["origin"] == origin
+    store = (0x810, True, 5, 0, 0xD000, 0)
+    assert src.record("bank_value", store)["left_out"] == "unproven store"
+    assert store[:-1] not in synth.join(got.song, got).bank_values
     assert src.record("bank_fetch", (0x809, 5, 0xAD))["joined"]
     assert src.record("bank_access", (0x810, True, 5, 0xD000))["left_out"] == "unproven store"
     assert src.record("bank_access", (0x810, True, 7, 0xD000))["joined"]
@@ -89,3 +95,34 @@ def test_multi_root_relation():
     got = solve(state("a5fb 45fc 45fd 45fe 45ff d001 ea 60"))
     (run,) = got.runs
     assert run.changed == ((0xFB, 1, 1),)
+
+
+def test_two_mutable_roots():
+    image = state("a5fb 25fc d001 ea 60")
+    got = solve(image)
+    (run,) = got.runs
+    assert run.side == (0x804, 0x807)
+    assert [a for a, _, _ in run.changed] == [0xFB, 0xFC]
+    assert run.state[0xFB] & run.state[0xFC]
+    src = factsources.Sources(got)
+    for pc, addr in ((0x800, 0xFB), (0x802, 0xFC)):
+        key = (pc, False, 7, 0, addr, run.state[addr])
+        row = src.record("bank_value", key)
+        assert row["joined"] and row["origins"][0]["origin"] == "synthetic"
+        assert len(row["origins"][0]["changed"]) == 2
+    held = provenance.State("held", image, (), (0xFB,))
+    fixed = synth.synth([held], ENTRY, (), got.song, machine=MAP, quiet=True)
+    assert not fixed.runs and fixed.sides[0].outcome == "open"
+    assert "incompatible" in fixed.sides[0].why
+
+
+def test_joint_chain():
+    image = bytearray(state("a5fb 05fc 05fd f001 ea 60"))
+    image[0xFB:0xFE] = [24, 3, 129]
+    (run,) = solve(bytes(image)).runs
+    assert run.state[0xFB:0xFE] == bytes(3)
+
+
+def test_fixed_carry_reason():
+    got = solve(state("18 b001 ea 60"))
+    assert "no value roots" in got.sides[0].why

@@ -133,3 +133,26 @@ def test_measure_prefix_and_repeat():
     assert full.logs == [[(0x800 << 17) | 0xA000, (0x803 << 17) | 0x100FB]]
     with pytest.raises(runfacts.Unproven):
         banked.measure(ram, 0x800, machine, 1, max_cycles=1)
+
+
+def test_banked_slots():
+    ram = _state("a003 b1fb 91fb e6fb 60")
+    ram[0xFB:0xFD] = [0xFD, 0x20]
+    ram[0x2100] = 42
+    got = runfacts.certify([ram], 0x800, (), machine=banked.Map(), calls=1)
+    for pc, store in ((0x802, False), (0x804, True)):
+        assert got.bank_values[pc, False, 7, 0, 0xFB] == {0xFD}
+        assert got.bank_values[pc, False, 7, 1, 0xFC] == {0x20}
+        assert got.bank_values[pc, store, 7, 2, 0x2100] == {42}
+        assert got.bank_bases[pc, store, 7, 2, 0x2100] == {(0x20FD, 3)}
+    assert got.bank_values[0x806, False, 7, 0, 0xFB] == {0xFD}
+    assert got.bank_values[0x806, True, 7, 1, 0xFB] == {0xFE}
+
+
+def test_indexed_wrap_and_pointer_x():
+    ram = _state("a203 b5ff bdfeff a1f8 60")
+    ram[0xFB:0xFD] = [0x12, 0x34]
+    got = runfacts.certify([ram], 0x800, (), machine=banked.Map(), calls=1)
+    assert got.bank_bases[0x802, False, 7, 0, 2] == {(0xFF, 3)}
+    assert got.bank_bases[0x804, False, 7, 0, 1] == {(0xFFFE, 3)}
+    assert got.bank_bases[0x807, False, 7, 2, 0x3412] == {(0xFB, 0x3412)}
