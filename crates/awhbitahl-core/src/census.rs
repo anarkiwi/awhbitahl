@@ -195,7 +195,7 @@ impl Census {
     /// [`crate::Learn`] learns calls equal so alike.
     pub(crate) fn canonical(&self, class: u32, constant: impl Fn(u16) -> bool, out: &mut Vec<u32>) {
         out.clear();
-        let events = self.classes.events(class).iter();
+        let events = self.classes.events(class);
         out.extend(events.filter(|&&e| e >> 20 != ADDR).map(|&e| {
             let (kind, c) = (e >> 20 & 7, (e & 0xFFFFF) as i32 - 2);
             let read = e & INSTR == 0 && matches!(kind as u8, LOAD | STACK_LOAD | READ);
@@ -324,7 +324,9 @@ impl Census {
         out.init.clone_from(&self.init);
         out.class = self.class[..calls].to_vec();
         for c in 0..classes {
-            out.classes.intern(self.classes.events(c as u32));
+            out.cur.clear();
+            out.cur.extend(self.classes.events(c as u32));
+            out.classes.intern(&out.cur);
         }
         out.first = self.first[..classes].to_vec();
         out.regs = self.regs[..classes].to_vec();
@@ -360,14 +362,43 @@ impl Census {
 /// Distinct sequences of events, numbered in order of first sight.
 #[derive(Default)]
 pub(crate) struct Classes {
+    blocks: Sequences,
+    paths: Sequences,
+    path: Vec<u32>,
+}
+
+impl Classes {
+    pub(crate) fn len(&self) -> usize {
+        self.paths.len()
+    }
+
+    fn events(&self, class: u32) -> impl Iterator<Item = &u32> {
+        self.paths
+            .events(class)
+            .iter()
+            .flat_map(|&id| self.blocks.events(id))
+    }
+
+    /// Intern cache-line sized blocks, including the exact length of the last block.
+    /// Equal paths then encode equal events, including order and multiplicity.
+    pub(crate) fn intern(&mut self, ev: &[u32]) -> (u32, bool) {
+        self.path.clear();
+        self.path
+            .extend(ev.chunks(16).map(|block| self.blocks.intern(block).0));
+        self.paths.intern(&self.path)
+    }
+}
+
+#[derive(Default)]
+struct Sequences {
     index: FxMap<u64, u32>,
     chain: Vec<u32>,
     events: Vec<u32>,
     at: Vec<usize>,
 }
 
-impl Classes {
-    pub(crate) fn len(&self) -> usize {
+impl Sequences {
+    fn len(&self) -> usize {
         self.chain.len()
     }
 
@@ -413,4 +444,29 @@ fn digest(ev: &[u32]) -> u64 {
         h = (h ^ l).wrapping_mul(K).rotate_left(23);
     }
     h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Classes;
+
+    #[test]
+    fn shared_blocks_preserve_exact_class_identity() {
+        let mut classes = Classes::default();
+        let mut events: Vec<u32> = (0..259).collect();
+        for i in 0..1024 {
+            events[65] = i;
+            assert_eq!(classes.intern(&events), (i, true));
+        }
+        assert_eq!(classes.blocks.len(), 16 + 1024);
+        assert_eq!(classes.paths.events.len(), 17 * 1024);
+        for i in (0..1024).rev() {
+            events[65] = i;
+            assert_eq!(classes.intern(&events), (i, false));
+            assert!(classes.events(i).eq(&events));
+        }
+        assert_eq!(classes.intern(&events[..258]), (1024, true));
+        events.swap(0, 16);
+        assert_eq!(classes.intern(&events), (1025, true));
+    }
 }
