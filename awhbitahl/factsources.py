@@ -12,7 +12,7 @@ import pickle
 import sys
 from collections import defaultdict
 
-from .facts import KINDS, Facts, _keyed, elements
+from .facts import KINDS, MAPPED, Facts, _keyed, elements
 from .synth import Synthesized, join, unproven
 
 _NAMES = {
@@ -24,6 +24,9 @@ _NAMES = {
     "cell": ("addr", "value"),
     "fetch": ("addr", "value"),
     "scratch": ("addr",),
+    "bank_pc": ("pc", "bank"),
+    "bank_access": ("pc", "store", "bank", "addr"),
+    "bank_fetch": ("addr", "bank", "value"),
 }
 _FIELDS = ("pc", "store", "addr", "value", "to", "i", "base", "y")
 _CLAIMS = ("exact", "sampled", "upper-bound")
@@ -74,6 +77,9 @@ def _song(facts):
         mine = origins.setdefault(oid, {"origin": "song", "state": str(k % n), "entries": []})
         mine["entries"].append(_entry(rec))
         own = rec["own"]
+        for kind in MAPPED:
+            for row in own.get(kind, ()):
+                by[kind][tuple(row)].add(oid)
         if rec.get("entry") is not None:
             by["executed"][(rec["entry"],)].add(oid)
         for a, b in own["edges"]:
@@ -157,7 +163,12 @@ class Sources:
         for hold it, why the join leaves it out, and its origins' strongest claim."""
         ids = sorted(self.by[kind].get(key, ()), key=_order)
         left = None
-        if kind == "access" and key[1] and key[2] in self.left_out.get(key[0], ()):
+        if (
+            kind in ("access", "bank_access")
+            and key[1]
+            and key[-1] in self.left_out.get(key[0], ())
+            and key not in self.have[kind]
+        ):
             left = "unproven store"
         claims = {c for i in ids for c in _claims(self.origins[i])}
         return {
@@ -260,7 +271,7 @@ def _ask(src, args):
         pc = _num(args.pc)
         out = src.where("executed", lambda k: k[0] == pc)
         out += src.where("edge", lambda k: pc in k)
-        for kind in ("access", "slot", "base"):
+        for kind in ("access", "slot", "base", *MAPPED):
             out += src.where(kind, lambda k: k[0] == pc)
         return out
     if args.access is not None:
@@ -270,7 +281,11 @@ def _ask(src, args):
         if len(got) > 2 and stores is None:
             raise ValueError(f"an access is a load or a store, not {got[2]!r}")
         stores = stores or {False, True}
-        return src.where("access", lambda k: (k[0], k[2]) == (pc, addr) and k[1] in stores)
+        return [
+            row
+            for kind in ("access", "bank_access")
+            for row in src.where(kind, lambda k: (k[0], k[-1]) == (pc, addr) and k[1] in stores)
+        ]
     if args.edge is not None:
         a, b = (_num(x) for x in _parts(args.edge, 2))
         return src.where("edge", lambda k: k == (a, b))

@@ -24,6 +24,7 @@ from cloudchaymber.isa import (
 from jennings.memory import NativeMemory
 from tqdm import tqdm
 
+from awhbitahl import banked
 from awhbitahl import components as C
 from awhbitahl import facts as F
 from awhbitahl import planned as P
@@ -1554,6 +1555,8 @@ def unproven(song, synthesized):
     leaves out (docs/synth.md#the-join); ``synthesized`` a :class:`Synthesized` or its
     ``facts``, which name no volatile memory."""
     syn = _synthetic(synthesized)
+    if song.banks is not None:
+        return banked._group((pc, a) for pc, _, a in banked.omitted(song, syn))
     volatile = synthesized.volatile if isinstance(synthesized, Synthesized) else ()
     held = _stored(song) | _volatile_bytes(volatile)
     out = {}
@@ -1613,6 +1616,8 @@ def join(song, synthesized):
     certified call also makes are joined. A store only synthetic calls make
     (:func:`unproven`) is left out, so that it makes no byte variable."""
     syn = _synthetic(synthesized)
+    if song.banks is not None:
+        return banked.join(song, syn)
     bad = unproven(song, synthesized)
     every = frozenset().union(*bad.values())
     return _joined(song, syn, bad, _song_values(song, syn, "fetches", every))
@@ -1704,7 +1709,17 @@ def _closed(run):
 
 
 def synth(
-    states, pc, volatile, facts, *, objects=(), dispatch=(), tables=(), quiet=False
+    states,
+    pc,
+    volatile,
+    facts,
+    *,
+    objects=(),
+    dispatch=(),
+    tables=(),
+    quiet=False,
+    machine=None,
+    verify=None,
 ):  # pylint: disable=too-many-arguments
     """The :class:`Synthesized` facts of entry ``pc`` for the frontier of ``facts``, the
     certified facts (:func:`awhbitahl.planned.certify`) of the song set ``states`` with
@@ -1714,6 +1729,12 @@ def synth(
     the patched transfers' targets, the entries a run may read; ``tables`` each load's table
     bytes, the song data among them a run may read there (docs/synth.md, *Objects and
     dispatch tables*)."""
+    if facts.banks is not None or machine is not None:
+        from awhbitahl import banksynth  # pylint: disable=import-outside-toplevel,cyclic-import
+
+        if machine is None:
+            raise ValueError("mapped synthesis requires the certificate's machine")
+        return banksynth.solve(states, pc, tuple(volatile), facts, machine, verify, quiet)
     clock = _Clock()
     mems = [memory(s) for s in states]
     image = mems[0]
@@ -2023,4 +2044,6 @@ def explain(synthesized, pc, target):
     """The :class:`~awhbitahl.synthexplain.Explanation` of the frontier side from branch
     ``pc`` to ``target`` of ``synthesized``: why it ends as it does, its condition's operands
     with their domains and stores, and the certificates' call scope."""
+    if synthesized.song.banks is not None:
+        return synthesized.evidence.records[pc, target]
     return synthexplain.explain(synthesized, pc, target, _all(synthesized.song, synthesized.facts))
