@@ -166,7 +166,7 @@ NO_DRIVES = _Empty()
 class RunState(NamedTuple):
     """The machine at a point of a run, ``cycle`` cycles from its start, before the instruction
     at ``pc`` (with ``jammed``, the ``JAM`` the CPU stopped at): the CPU registers, the CPU
-    port's direction and data (``$00``/``$01``), the 64 KiB RAM, the colour RAM's nybbles,
+    port's direction and data (``$00``/``$01``), the full RAM, the colour RAM's nybbles,
     the VIC-II's and CIAs' registers as the machine holds them and the last value the run
     wrote to each SID register (none: 0), all ``uint8`` arrays; the raster ``line`` and
     ``line_cycle`` of the VIC-II's beam then (``vagrant_moses`` ``machine.beam``); and each
@@ -191,6 +191,8 @@ class RunState(NamedTuple):
     line: int = -1
     line_cycle: int = -1
     drives: Mapping = NO_DRIVES
+    cart_state: dict | None = None
+    tape_position: int | None = None
 
     def regs(self):
         """The registers as :func:`resume` takes them."""
@@ -228,4 +230,6 @@ def snapshot(m, t0=0, sid=None, drives=()):
         line=int(line),
         line_cycle=int(line_cycle),
         drives=drive_states(m, drives),
+        cart_state=m.cart_state(),
+        tape_position=m.tape_position,
     )

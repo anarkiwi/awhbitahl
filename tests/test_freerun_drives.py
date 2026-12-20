@@ -243,7 +243,7 @@ def test_the_end_state_holds_the_uploaded_drive_code(roms, drives):
     _, bare = freerun.run(img, 0xC000, 1, segments, roms, end=True)
     assert bare.drives == {} and bare.drives is peripherals.NO_DRIVES
     assert bare.drives.get(8) is None and len(bare.drives) == 0
-    assert repr(bare).endswith("drives={})")
+    assert repr(bare.drives) == "{}"
 
 
 def test_resume_and_play_give_their_end_states(roms, drives):

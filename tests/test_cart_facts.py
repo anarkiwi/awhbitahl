@@ -1,0 +1,100 @@
+"""Free-running cartridge code and data captured against an original reset ROM."""
+
+from progs import assemble
+from vagrant_moses import cartridge as crt
+from vagrant_moses.machine import Machine
+
+from awhbitahl import freerun
+from awhbitahl.trace import Facts
+
+_RESET = {0xE000: bytes(0x1FFC) + b"\x09\x80\x09\x80"}
+_ENTRY = 0x8009
+
+
+def _chip(bank, code, value, addr=0x8000):
+    rom = bytearray(8192)
+    rom[9 : 9 + len(code)] = code
+    rom[0x100] = value
+    return crt.Chip(crt.ROM, bank, addr, bytes(rom))
+
+
+def test_magic_desk():
+    switch, _ = assemble("""
+.org $8009
+  LDA $8100
+  STA $0400
+  LDA #$02
+  STA $DE00
+""")
+    second, _ = assemble("""
+.org $8009
+  LDA $8100
+  STA $0401
+idle:
+  JMP idle
+.org $8014
+  JMP $8009
+""")
+    chips = tuple(
+        _chip(bank, (second if bank == 2 else switch)[_ENTRY:0x8017], 0x30 + bank)
+        for bank in range(4)
+    )
+    cart = crt.Cartridge(crt.MAGIC_DESK, 0, 1, "BANKS", chips)
+    m = Machine(roms=_RESET)
+    facts = freerun.observe(m, _RESET, 200, cartridge=cart)
+    assert facts.writes[0x400] == [0x30] and facts.writes[0x401] == [0x32]
+    assert facts.banks[_ENTRY] == [0x4F, 0x14F]
+    assert facts.cart_reads == {(_ENTRY, 0): [0x8100], (_ENTRY, 2): [0x8100]}
+    assert not m.watchpoints()
+    assert Facts.loads(facts.dumps()) == facts
+    extended = facts.union(Facts(cart_reads={(_ENTRY, 2): [0x8101]}))
+    assert extended.cart_reads[(_ENTRY, 2)] == [0x8100, 0x8101]
+
+
+def test_normal_romh():
+    code = bytes.fromhex("ad 00 a1 8d 00 04 4c 0f 80")
+    cart = crt.Cartridge(crt.NORMAL, 0, 0, "HIGH", (_chip(0, code, 1), _chip(0, b"", 0x4D, 0xA000)))
+    facts = freerun.run(b"", None, 1, (), _RESET, cartridge=crt.write_crt(cart))
+    assert facts.writes[0x400] == [0x4D]
+    assert facts.banks[_ENTRY] == [0x5F]
+    assert facts.cart_reads == {(_ENTRY, 0): [0xA100]}
+
+
+def test_disabled_cartridge_reads_ram():
+    image, labels = assemble("""
+.org $C000
+  LDA #$80
+  STA $DE00
+read:
+  LDA $8100
+  STA $0400
+idle:
+  JMP idle
+""")
+    cart = crt.Cartridge(crt.MAGIC_DESK, 0, 1, "OFF", (_chip(0, b"\x4c\x00\xc0", 42),))
+    m = Machine(roms=_RESET)
+    m.ram[0x8100] = 0x11
+    m.ram[0xC000:0xC010] = bytes(image[0xC000:0xC010])
+    facts = freerun.observe(m, _RESET, 100, cartridge=cart)
+    assert facts.writes[0x400] == [0x11]
+    assert facts.banks[labels["read"]] == [0x47]
+    assert not facts.cart_reads
+
+
+def test_cartridge_replay_and_resume():
+    code = bytes.fromhex("ad 00 81 8d 00 04 4c 0f 80")
+    cart = crt.Cartridge(crt.NORMAL, 0, 1, "LOW", (_chip(0, code, 0x4D),))
+    opts = dict(roms=_RESET, cartridge=cart)
+    stages, end = freerun.stages(b"", None, 1, end=True, **opts)
+    assert stages[0].pc == _ENTRY and stages[0].facts.cart_reads == {(_ENTRY, 0): [0x8100]}
+    assert end.cart_state["mode"] == "8k"
+    assert 0x400 in freerun.where([end], 0x4D)[0]
+    writers = freerun.who_writes(b"", None, 1, 0x400, **opts)
+    assert writers.last[0x400]["pc"] == _ENTRY + 3
+    image = bytearray(65536)
+    image[0xC000:0xC009] = code
+    regs = {"pc": 0xC000}
+    facts = freerun.resume(image, regs, 1, **opts)
+    assert facts.cart_reads == {(0xC000, 0): [0x8100]}
+    (state,) = freerun.states(image, regs, 1, **opts)
+    assert state.ram[0x400] == 0x4D
