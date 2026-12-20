@@ -206,7 +206,7 @@ def _pointers(dispatch, tables):
 
 
 def domain(
-    states, facts, volatile, pc, objects=(), dispatch=(), tables=(), played=()
+    states, facts, volatile, pc, objects=(), dispatch=(), tables=(), played=(), solved=None
 ):  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     """The :class:`Domain` of the song set ``states`` (start states, the first the image)
     whose certified facts of entry ``pc`` are ``facts``; ``objects`` the memory objects
@@ -216,7 +216,8 @@ def domain(
     those of them that are song data loads there may read (docs/synth.md, *Objects and
     dispatch tables*), a dispatch's handler tables never song data nor varied; ``played`` bytes
     some run of play stores, certified or not, which are then neither song data nor an object's
-    varied bytes: where no certified call stores one, it holds the states' values."""
+    varied bytes: where no certified call stores one, it holds the states' values. ``solved``
+    keeps the stored bits per the stored and fixed bytes, for one song set's domains."""
     mems, played = [memory(s) for s in states], frozenset(played)
     loaded, written, code = footprint(facts, mems[0])
     vol = masks.mask(volatile)
@@ -247,15 +248,21 @@ def domain(
     fixed = frozenset(a for a in init_only if not differ[a])
     fixed |= frozenset(np.flatnonzero(pointers & keep & ~written & ~differ).tolist())
     targets, reads = dispatched(dispatch)
-    held = FR.stored_bits(
-        mems[0],
-        facts.executed,
-        facts.edges,
-        [pc],
-        **proof_args(mems, facts, volatile, stored | kept, fixed),
-        writes=accesses_of(facts, True),
-        targets=targets,
-    )
+    key = ("domain", frozenset(stored | kept), fixed)
+    if solved is None or key not in solved:
+        got = FR.stored_bits(
+            mems[0],
+            facts.executed,
+            facts.edges,
+            [pc],
+            **proof_args(mems, facts, volatile, stored | kept, fixed),
+            writes=accesses_of(facts, True),
+            targets=targets,
+        )
+        if solved is None:
+            solved = {}
+        solved[key] = got
+    held = dict(solved[key])
     for a, mine in mates.items():
         held[a] = held.get(a, 0) | functools.reduce(operator.or_, (held.get(b, 0) for b in mine))
     kept = {a: held.pop(a) for a in kept if a in held}

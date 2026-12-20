@@ -1683,7 +1683,9 @@ def synth(
     played, rounds, memo = frozenset(), 0, M.Memo()
     while True:
         with clock("frontier"):
-            dom = domain(states, facts, volatile, pc, objects, dispatch, tables, played)
+            dom = domain(
+                states, facts, volatile, pc, objects, dispatch, tables, played, memo.solved
+            )
         memo.begin(dom)
         done, runs, synthetic, more, explained = _rounds(
             _Context(
@@ -1747,20 +1749,31 @@ def _rounds(
             joined = _all(facts, _facts(pc, runs, synthetic))
             executed, edges, fetches = joined.executed, joined.edges, joined.fetches
             args = proof_args(mems, joined, volatile, dom.stored | set(dom.kept or ()), dom.fixed)
+            ran = (frozenset(executed), frozenset((a, tuple(v)) for a, v in fetches.items()))
+            proved = (*ran, frozenset(edges), frozenset(args["stored"]), args["fixed"])
             if len(synthetic) != held_for:
-                held = FR.stored_bits(
-                    image,
-                    executed,
-                    edges,
-                    [pc],
-                    **args,
-                    writes=accesses_of(joined, True),
-                    start=held,
-                    targets=dom.targets,
+                writes = accesses_of(joined, True)
+                held = memo.solve(
+                    (
+                        "held",
+                        *proved,
+                        frozenset(args["reads"].items()),
+                        frozenset(writes.items()),
+                        frozenset(held.items()),
+                    ),
+                    lambda held=held, writes=writes: FR.stored_bits(
+                        image,
+                        executed,
+                        edges,
+                        [pc],
+                        **args,
+                        writes=writes,
+                        start=held,
+                        targets=dom.targets,
+                    ),
                 )
                 held_for = len(synthetic)
             sides = FR.frontier(image, executed, edges, fetches, dom.targets)
-            ran = (frozenset(executed), frozenset((a, tuple(v)) for a, v in fetches.items()))
             todo = [f for f in sides if f[:2] not in done or done[f[:2]].outcome in OUTCOMES[2:]]
             proof = FR.unreachable(
                 image,
@@ -1773,8 +1786,11 @@ def _rounds(
                 targets=dom.targets,
             )
             if any(f.branch in dom.targets for f in todo):
-                bound = FR.stored_bits(
-                    image, executed, edges, [pc], **{**args, "reads": None}, targets=dom.targets
+                bound = memo.solve(
+                    ("bound", *proved),
+                    lambda: FR.stored_bits(
+                        image, executed, edges, [pc], **{**args, "reads": None}, targets=dom.targets
+                    ),
                 )
                 proof.update(_unheld(image, todo, bound, dom.targets))
         added = 0

@@ -175,11 +175,11 @@ class Runs:
 
 
 class Memo:
-    """Steps, needs, taints, runs and handlers' stores (:func:`awhbitahl.synth._stores_of`)
-    of one synth, kept from each pass for the next."""
+    """Steps, needs, taints, runs, handlers' stores (:func:`awhbitahl.synth._stores_of`) and
+    stored bits (``solved``, by their inputs) of one synth, kept from each pass for the next."""
 
     def __init__(self):
-        self.runs, self.handlers = Runs(), {}
+        self.runs, self.handlers, self.solved = Runs(), {}, {}
         self.steps, self.next, self.needs, self.taints = {}, {}, {}, {}
         self.dom, self.diff, self.at, self.chained, self.copies = None, None, {}, {}, {}
         self.variable, self.varied = None, None
@@ -204,6 +204,12 @@ class Memo:
         if key not in self.needs:
             self.needs[key] = compute()
         return self.needs[key]
+
+    def solve(self, key, compute):
+        """A copy of ``compute()``'s stored bits (a dict) for ``key``, solved once."""
+        if key not in self.solved:
+            self.solved[key] = compute()
+        return dict(self.solved[key])
 
     def copy(self, key, compute):
         """Whether closing ``key[0]`` is copied by side ``key[1]``, computed once."""

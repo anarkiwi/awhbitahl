@@ -251,3 +251,29 @@ def test_a_handler_s_stores_are_kept_per_pc_and_dropped_with_the_domain():
     memo.handlers[1] = got
     memo.begin(memo.dom._replace(written=~memo.dom.written))
     assert memo.handlers == {}
+
+
+def test_stored_bits_are_solved_once_per_their_inputs(monkeypatch):
+    """A domain of the same stored and fixed bytes takes its stored bits from ``solved``,
+    each one a copy; other stored bytes are solved again."""
+    img, lab = W.assemble(TWO, 0x1000)
+    states, pc = [bytes(img)], lab["play"]
+    facts = planned.certify(states, pc, [W.IO])
+    calls = []
+    real = synthdomain.FR.stored_bits
+
+    def counted(*a, **k):
+        calls.append(1)
+        return real(*a, **k)
+
+    monkeypatch.setattr(synthdomain.FR, "stored_bits", counted)
+    solved = {}
+    a = synthdomain.domain(states, facts, [W.IO], pc, solved=solved)
+    b = synthdomain.domain(states, facts, [W.IO], pc, solved=solved)
+    assert len(calls) == 1 and a.held == b.held and a.held is not b.held
+    synthdomain.domain(states, facts, [W.IO], pc, played=(lab["tab"],), solved=solved)
+    assert len(calls) == 2
+    memo = M.Memo()
+    got = memo.solve("k", lambda: {1: 2})
+    got[1] = 3
+    assert memo.solve("k", lambda: {}) == {1: 2}

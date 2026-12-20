@@ -322,6 +322,9 @@ situation (its source's signature and class), its registers, the changes, the en
 cycle budget, the least recently used dropped past `RUN_BYTES` of results.
 The stores of each handler the selector tier looks into (`_handler_stores`) are kept per
 handler, dropped with the image or `written`.
+Stored bits (`stored_bits` of the domain and of each round, and the bound of the dispatch
+proof) are solved once per their inputs: the executed code, edges and fetches, the stored and
+fixed bytes, the reads, writes and start where given (`Memo.solve`, `domain(solved=)`).
 
 ## The facts
 
