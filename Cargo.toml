@@ -12,7 +12,7 @@ repository = "https://github.com/anarkiwi/awhbitahl"
 [workspace.dependencies]
 jennings-core = { git = "https://github.com/anarkiwi/jennings", tag = "v0.51.1" }
 jennings-machine = { git = "https://github.com/anarkiwi/jennings", tag = "v0.51.1" }
-cloudchaymber-sem = { git = "https://github.com/anarkiwi/cloudchaymber", tag = "v0.6.0" }
+cloudchaymber-sem = { git = "https://github.com/anarkiwi/cloudchaymber", tag = "v0.13.0" }
 
 [profile.release]
 lto = "fat"
