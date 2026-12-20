@@ -325,14 +325,16 @@ _flat = flat
 
 
 # pylint: disable-next=too-many-arguments
-def certify(states, pc, volatile=(), values=False, *, limit=LIMIT, assumed=ASSUMED, calls=None):
+def certify(
+    states, pc, volatile=(), values=False, *, limit=LIMIT, assumed=ASSUMED, calls=None, workers=1
+):
     """The :class:`Facts` of entry `pc` from each of `states` (flat images, in order) as
     :func:`awhbitahl.runfacts.certify` gives them, of every call or of `calls`; of every call
-    without `values`, no field of values (docs/facts.md)."""
+    without `values`, no field of values. `workers` bounds concurrent state jobs (docs/facts.md)."""
     # pylint: disable-next=import-outside-toplevel,cyclic-import
     from awhbitahl import runfacts
 
-    got = runfacts.certify(states, pc, volatile, limit, calls=calls)
+    got = runfacts.certify(states, pc, volatile, limit, calls=calls, workers=workers)
     if calls is None and not values:
         got = dataclasses.replace(got, **{k: None for k in VALUE_FIELDS})
     return dataclasses.replace(got, assumed=tuple(assumed))
