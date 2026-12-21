@@ -69,7 +69,9 @@ it executes. A search works on the slices of the classes it reaches, never the w
   classes whose call executes the branch are used.
 - Situations are keyed on the needed bits at the side's value roots. Two are one where each
   value root is the same location (a load root's last address read), not stored in the call
-  and holding the same bits of `need`'s mask. A root the call stores before it reads keys
+  and holding the same bits of `need`'s mask. For multiple roots, the search evaluates
+  one row of the relation at a time with the remaining inputs fixed. No global mask is
+  available, so the key retains the full entry values. A root the call stores before it reads keys
   each class apart: its entry value decides nothing, and the store's own inputs (the path to
   it, the bytes it reads) differ from call to call.
 - A state accepted in an earlier round is a source of one situation: its one call.

@@ -102,4 +102,7 @@ def test_keys_take_one_class_s_accesses_not_the_log_s(span):
         (((tab, -1, 0), (buf, store, 3), (cnt, -1, 3)), 3),
         (((tab, -1, 0), (buf, store, 200), (cnt, -1, 8)), 200),
     ]
+    assert synth._keys(src, [200], roots, None) == [
+        (((tab, -1, 0), (buf, store, 200), (cnt, -1, 200)), 200)
+    ]
     assert peak < int(src.ends[-1])

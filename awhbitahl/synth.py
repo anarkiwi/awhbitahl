@@ -791,6 +791,13 @@ class _Search:
         values = [r for r in self.need.roots if "value" in r.uses]
         return [self._entry(self._loc(r, log), log) for r in values]
 
+    def _cover(self, values):
+        """First-root cubes for a concrete assignment of the remaining roots."""
+        try:
+            return self.need.relation[tuple(values)]
+        except KeyError:
+            return ()
+
     def _solved(self, mem, regs, log):
         """The first value root set to each cube of its cover, the others as they are."""
         locs = self._locs(log)
@@ -802,7 +809,7 @@ class _Search:
             return []
         else:
             cur = tuple(int(_value(mem, regs, loc)) for loc in locs[1:])
-            covers = self.need.relation.get(cur, ())
+            covers = self._cover(cur)
         return [c for m, b in covers for c in self._set(locs[0], mem, regs, m, b)]
 
     def _related(self, mem, regs, log):
@@ -817,7 +824,7 @@ class _Search:
             for (change,) in self._flips(locs[k], mem, regs, 0xFF, every=True):
                 key = list(cur[1:])
                 key[k - 1] = change[2]
-                cover = self.need.relation.get(tuple(key), ())
+                cover = self._cover(key)
                 if any(cur[0] & m == b for m, b in cover):
                     out.append((change,))
         return out
@@ -890,7 +897,7 @@ class _Search:
                 if any(e in writers for e in entries):
                     continue
                 vals = [int(mem[e]) for e in entries]
-                cover = self.need.relation.get(tuple(vals[1:]), ())
+                cover = self._cover(vals[1:])
                 if any(vals[0] & m == bits for m, bits in cover):
                     out.append(((at, 0xFF, i),))
         return out
@@ -1351,7 +1358,10 @@ def _keys(src, classes, values, needed):
     """``[(key, cls)]`` per class of ``classes``: per value root, its location (a load
     root's last address read), the instruction that last stores it in the call before it is
     first read and then the class itself, its entry value deciding nothing, and where none
-    does, its ``needed`` bits at entry."""
+    does, its ``needed`` bits at entry. Lazy relations have no global dependence mask,
+    so distinct entry values remain separate situations."""
+    if needed is None:
+        needed = (0xFF,) * len(values)
     out = []
     for cls in classes:
         s, e = src.starts[cls], src.ends[cls]
@@ -1873,7 +1883,7 @@ def _rounds(
             with clock("need", search.time):
                 search.need = memo.need(
                     (f, *ran, frozenset(edges)),
-                    lambda f=f: FR.need(image, executed, edges, f, fetches=fetches),
+                    lambda f=f: FR.need(image, executed, edges, f, fetches=fetches, rows=True),
                 )
             if key in proof:
                 done[key] = Side(*key, "unreachable", proof[key], {}, {})
@@ -1891,7 +1901,9 @@ def _rounds(
                     search, *done[key][2:4], image, _chain(image, search.need)
                 )
                 continue
-            kinds = tuple(ctx.dom.kind(loc) for loc, _, _ in run.changed)
+            kinds = tuple(
+                "register" if loc in REGISTERS else ctx.dom.kind(loc) for loc, _, _ in run.changed
+            )
             run = run._replace(
                 facts=got,
                 round=rounds,
