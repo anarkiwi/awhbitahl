@@ -1128,7 +1128,9 @@ def test_synth_side_traces_a_saved_song_set(tmp_path, capsys, monkeypatch):
     )
     out = tmp_path / "synth.pkl"
     side_arg = f"${lab['br']:04X}:${lab['arm']:04X}"
+    original = synth.FR.need, synth._Search.attempt
     assert synth_side.main([str(saved), side_arg, "--out", str(out)]) == 0
+    assert (synth.FR.need, synth._Search.attempt) == original
     text = capsys.readouterr().out
     assert f"${lab['br']:04X}->${lab['arm']:04X} need:" in text
     assert "accepted" in text and f"${lab['br']:04X}->${lab['arm']:04X} closed" in text

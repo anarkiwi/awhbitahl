@@ -11,7 +11,31 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  cargo-preflight:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      startsWith(github.head_ref, 'dependabot/cargo/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Check locked workspace and test targets
+        run: cargo check --workspace --all-targets --locked
+
   test:
+    needs: cargo-preflight
+    if: >-
+      !cancelled() &&
+      (needs.cargo-preflight.result == 'success' || needs.cargo-preflight.result == 'skipped')
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

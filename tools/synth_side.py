@@ -10,6 +10,8 @@ import argparse
 import pathlib
 import pickle
 import sys
+from collections.abc import Sized
+from contextlib import contextmanager
 
 import numpy as np
 from synth_report import load
@@ -32,7 +34,9 @@ def need_text(need):
     )
     path = " ".join(f"${q:04X}" for q in need.path)
     cubes = " ".join(f"{m:02X}:{b:02X}" for m, b in need.cubes or ())
-    rel = None if need.relation is None else len(need.relation)
+    rel = need.relation
+    if rel is not None:
+        rel = len(rel) if isinstance(rel, Sized) else "lazy"
     return (
         f"  path {path}\n  roots {roots}\n  mask {need.mask} cubes {cubes or '-'}"
         f" relation {rel} conditions {need.conditions}"
@@ -49,6 +53,7 @@ class Tracer:
         """Whether ``side`` is traced."""
         return any(b == side[0] and t in (None, side[1]) for b, t in self.wanted)
 
+    @contextmanager
     def install(self):
         """Patch synth's search so every traced side's need and candidates print."""
         need, attempt = synth.FR.need, synth._Search.attempt  # pylint: disable=protected-access
@@ -71,6 +76,12 @@ class Tracer:
 
         synth.FR.need = traced_need
         synth._Search.attempt = traced_attempt  # pylint: disable=protected-access
+
+        try:
+            yield
+        finally:
+            synth.FR.need = need
+            synth._Search.attempt = attempt  # pylint: disable=protected-access
 
     @staticmethod
     def show(search, mem, regs, changes, got):
@@ -97,8 +108,8 @@ def main(argv=None):
     args = p.parse_args(argv)
     states, play, volatile, facts, bounds = load(args.saved)
     tracer = Tracer(args.sides, args.most)
-    tracer.install()
-    got = synth.synth(states, play, volatile, facts, quiet=True, **bounds)
+    with tracer.install():
+        got = synth.synth(states, play, volatile, facts, quiet=True, **bounds)
     if args.out:
         args.out.write_bytes(pickle.dumps(got))
     for s in got.sides:
