@@ -12,6 +12,7 @@ import numpy as np
 from tqdm import tqdm
 from vagrant_moses import kernal
 from vagrant_moses import memmap as mm
+from vagrant_moses import raster
 from vagrant_moses import roms as vroms
 from vagrant_moses import smc, vsf
 from vagrant_moses.machine import Machine
@@ -21,7 +22,7 @@ from ._run_host import Host as _Host
 from ._run_host import frame_cycles
 from ._run_watch import NOWHERE
 from ._run_watch import Watched as _Watched
-from ._run_watch import beam_sets, phase_open
+from ._run_watch import beam_sets, listen, phase_open
 from .copies import Recorder as _Copies
 from .cuts import Cut, cut
 from .peripherals import (
@@ -45,6 +46,7 @@ __all__ = [
     "Stage",
     "WhoWrites",
     "boot",
+    "capture_frame",
     "cut",
     "frame_cycles",
     "mask",
@@ -671,6 +673,40 @@ def _plan(image, entry, segments, roms, ntsc, chips, inputs, drives, cartridge, 
     return _Plan(m, registers, idle, calls, drives)
 
 
+def capture_frame(
+    image,
+    entry,
+    frames,
+    segments=(),
+    roms=None,
+    ntsc=False,
+    progress=None,
+    chips=None,
+    inputs=(),
+    drives=(),
+    *,
+    cartridge=None,
+    tape=None,
+    tape_play=(),
+):
+    """Capture the last of ``frames`` complete VIC-II rasters from the launch used by
+    :func:`stages`. The returned ``vagrant_moses.raster.Raster`` retains setup writes.
+    Optional ``progress(completed, total)`` runs once per complete frame.
+    """
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    roms = real_roms() if roms is None else roms
+    plan = _plan(
+        image, entry, segments, roms, ntsc, chips, inputs, drives, cartridge, tape, tape_play
+    )
+    machine = plan.m
+    host = plan.host(machine)
+    host.arm()
+    try:
+        return raster.capture(machine, frames, roms[mm.CHARGEN_BASE], progress)
+    finally:
+        machine.set_trap(None, set())
+
+
 def _candidates(plan, total, progress):
     """``(starts, written)``: the instruction starts a run stores a byte other than the one it
     started with to, and the addresses it stores to as a mask."""
@@ -709,32 +745,16 @@ def _cuts(plan, total, cand, pcs, cycles, progress, wrote=None):
     return [c for c in host.cuts if c[1] < end], host.reached, decodes, end
 
 
-def _replay(plan, marks, forks, progress, bus=None):
+def _replay(plan, marks, forks, progress, bus=None, history=None):
     """``{cycle: (state, fork)}``: the run repeated to each cycle of ``marks`` (ascending),
     its :func:`snapshot` there and, at those in ``forks``, ``(machine, host)`` to continue."""
     m = plan.m.clone()
     host = plan.host(m)
     host.arm()
     t0, sid = m.cycle, np.zeros(mm.SID_STRIDE, np.uint8)
-    window = (mm.SID_BASE, mm.SID_LAST + 1)
-
-    def drain():
-        log, dropped = rec.writes(watch)
-        if dropped:
-            raise RuntimeError("incomplete stage bus trace")
-        bus(m, log)
-
-    def listen():
-        rec = smc.Recorder(m, bytes(m.ram), banked=True)
-        tr = smc.Tracer(rec, smc.trace_table(), NOWHERE, window, facts=False)
-        rec.begin()
-        tr.phase(smc.Tracer.CALL, m.mpu.sp)
-        if bus is None:
-            return rec, tr, None
-        host.tick, host.step = drain, frame_cycles(m.ntsc)
-        return rec, tr, rec.bus_watch(0, 65535, host.step + 2)
-
-    rec, tr, watch = listen()
+    if history is not None:
+        m.history_arm(frame_cycles(m.ntsc) + 2)
+    rec, tr = listen(m, host, bus, history)
     out = {}
     pbar = tqdm(
         total=max(marks, default=0),
@@ -745,8 +765,8 @@ def _replay(plan, marks, forks, progress, bus=None):
     )
     for c in marks:
         host.go(t0 + c, pbar=pbar)
-        if bus is not None:
-            drain()
+        if host.tick is not None:
+            host.tick()
         for addr, value, write in tr.snap()[0]:
             if write:
                 sid[(addr - mm.SID_BASE) % mm.SID_STRIDE] = value
@@ -755,7 +775,7 @@ def _replay(plan, marks, forks, progress, bus=None):
             rec.disarm()
             k = m.clone()
             fork = (k, host.fork(k))
-            rec, tr, watch = listen()
+            rec, tr = listen(m, host, bus, history)
         out[c] = (snapshot(m, t0, sid, plan.drives), fork)
     pbar.close()
     rec.disarm()
@@ -839,6 +859,7 @@ def stages(
     tape=None,
     tape_play=(),
     bus=None,
+    history=None,
 ):
     """The :class:`Stage` list of a run (as :func:`states` runs it): a stage starts at the run's
     start, then at each first execution of a byte the run wrote there since its start, or since
@@ -848,7 +869,11 @@ def stages(
     Optional ``bus(machine, writes)`` observes the unbroken stage replay. It receives
     the initial machine and an empty array, then batches of smc.bus_watch transfers
     with absolute cycle timestamps at most one frame apart through the final cut.
-    The machine is live and must be treated as read-only."""
+    Optional ``history(machine, instructions, writes)`` receives the same batches plus
+    native C64 instruction starts in cycle order, as a structured history array on
+    machines with ``history_array`` or a list of C64Instruction records otherwise.
+    Both callbacks may be supplied.
+    Treat the machine and write batches as read-only."""
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     roms = real_roms() if roms is None else roms
     plan = _plan(
@@ -861,7 +886,12 @@ def stages(
     pcs = [plan.calls[0].pc if plan.calls else first] + [p for p, _ in found]
     at = [0] + [c for _, c in found]
     got = _replay(
-        plan, sorted({*at, last} if end or bus is not None else at), set(at), progress, bus
+        plan,
+        sorted({*at, last} if end or bus is not None or history is not None else at),
+        set(at),
+        progress,
+        bus,
+        history,
     )
     out = []
     for k, (pc, c) in enumerate(zip(pcs, at)):

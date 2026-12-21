@@ -347,6 +347,27 @@ for s in freerun.stages(image, entry, frames, segments):           # [Stage]
 freerun.states(state.ram, state.regs(), frames)                     # go on from a state
 ```
 
+Pass `history=callback` to `stages` to receive `callback(machine, instructions, writes)`
+at the initial cut, subsequent stage cuts and at least once per frame through the end.
+The writes are the same mapped bus records as `bus(machine, writes)`. Treat both the
+machine and shared writes as read-only. Instructions arrive in native cycle order, as a
+structured array when the machine supplies `history_array` or a list of `C64Instruction`
+records otherwise. History can include the instruction already in progress at launch.
+An instruction and its stores may straddle batches, so correlate by absolute cycle.
+
+`capture_frame` launches with the same entry, inputs, drives and media as `stages`.
+It returns the last of N complete rasters. An initial partial raster contributes setup
+writes and does not count toward N. A stage run measures elapsed cycles, so compare
+the absolute beam frame and fetch cycles when matching pixels across runs.
+Pass `progress=callback` to receive `callback(completed, total)` after each complete frame.
+
+```python
+from vagrant_moses import video
+
+raster = freerun.capture_frame(image, entry, frames, segments)
+pixel = video.render(raster).pixel(16, 4)
+```
+
 A `RunState` is the machine before the instruction at its `pc`, `cycle` cycles from the
 run's start: the registers (`pc a x y sp p`), the CPU port (`port_dir`, `port_data`: `$00`
 and `$01`), and `uint8` arrays of the 64 KiB `ram`, the `colour` RAM's nybbles and the `vic`,

@@ -238,3 +238,66 @@ def test_stage_bus_streams_once_across_forks(roms):
     cycles = [int(w["cycle"]) for w in writes]
     assert cycles == sorted(set(cycles))
     assert all(b == a + 1 for a, b in zip(cycles[::2], cycles[1::2]))
+
+
+@pytest.mark.parametrize("ntsc", [False, True])
+def test_capture_frame_matches_stage_setup_and_scanout(roms, ntsc):
+    img, labels, segments = _program()
+    changes, progress = [], []
+
+    def take(_, writes):
+        changes.extend((int(w["cycle"]), int(w["value"])) for w in writes if w["addr"] == 0xD020)
+
+    def report(done, total):
+        progress.append((done, total))
+
+    freerun.stages(img, 0xC000, 4, segments, roms, ntsc, bus=take)
+    frame = freerun.capture_frame(img, 0xC000, 3, segments, roms, ntsc, progress=report)
+    assert progress == [(1, 3), (2, 3), (3, 3)]
+    stop = frame.start + freerun.frame_cycles(ntsc)
+    border = [w for w in frame.changes() if w["addr"] == 0xD020]
+    assert border[0]["cycle"] < frame.start <= border[-1]["cycle"]
+    assert all(w["pc"] == labels["irq"] for w in border)
+    assert [(w["cycle"], w["value"]) for w in border] == [
+        (cycle, value) for cycle, value in changes if cycle < stop
+    ]
+
+
+@pytest.mark.parametrize("with_bus", [False, True])
+def test_stage_history_follows_modified_code_across_forks(roms, with_bus):
+    img, labels, segments = _program()
+    batches, bus_batches = [], []
+
+    def history(machine, instructions, writes):
+        batches.append((machine.cycle, instructions, writes))
+
+    def bus(machine, writes):
+        bus_batches.append((machine.cycle, writes))
+
+    stages = freerun.stages(
+        img, 0xC000, 3, segments, roms, history=history, bus=bus if with_bus else None
+    )
+    start, initial, empty = batches[0]
+    assert len(initial) == len(empty) == 0
+    assert len(stages) > 1 and batches[-1][0] == start + stages[-1].end
+    if with_bus:
+        assert [(c, id(w)) for c, _, w in batches] == [(c, id(w)) for c, w in bus_batches]
+    rows = [
+        (
+            (row.cycle, row.pc, row.bytes[0])
+            if hasattr(row, "pc")
+            else (row["cycle"], row["pc"], row["bytes"][0])
+        )
+        for _, instructions, _ in batches
+        for row in instructions
+    ]
+    cycles = [cycle for cycle, _, _ in rows]
+    assert cycles == sorted(set(cycles))
+    flip = labels["flip"]
+    executed = [(cycle, op) for cycle, pc, op in rows if pc == flip]
+    stores = [
+        (w["cycle"], w["value"]) for _, _, writes in batches for w in writes if w["addr"] == flip
+    ]
+    assert {op for _, op in executed} == {0xCA, 0xEA}
+    assert len(executed) <= len(stores) <= len(executed) + 1
+    assert all(t < cycle and value == op for (t, value), (cycle, op) in zip(stores, executed))
