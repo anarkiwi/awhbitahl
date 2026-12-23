@@ -444,3 +444,32 @@ to the handler's mapping after vector selection. The full trace retains
 `bank_entry_beams[pc, mapping]`. These fields survive JSON
 round trips and unions. Older traces without mapping detail cannot
 recover it from address-only observations.
+
+## Caller-owned machines and access streams
+
+After `freerun.start`, use `freerun.FrameHost(machine, mark=callback)`
+and `host.run_frames(n)`. Each callback receives a one-based number and
+the absolute cycle at a completed video period. Pass `site=pc` to mark
+visits to a specific instruction instead. The caller can retain the
+machine's SID devices, input schedule and attached media.
+
+With `first=Call(...)`, supply the loaded `segments` to keep the idle
+loop out of the program. The host clears the last-load marker at init.
+With `repeat=Call(...)`, marks occur at play entries and a successful
+run completes n returns. Supply `every=kernal.jiffy` for CIA pacing and
+`budget=cycles` on run_frames for initialization and call overhead.
+For a custom trap, configure `idle=return_pc` and use `host.enter(call)`
+to enter a routine with the return address on the stack.
+
+`freerun.stages(..., accesses=callback)` streams instruction starts,
+CPU transfers and bus writes from the same replay. The callback receives
+the machine and three arrays, initially empty, then at most one video
+period apart. Keep the initial RAM and register values and apply writes
+in cycle order to interpret mapped accesses. Transfers include dummy
+cycles. Match their absolute start cycles to instruction history across
+batch boundaries. Overflow raises an error. Streaming avoids embedding
+a full bus trace in every serialized set of aggregate facts.
+
+Use the same `accesses` callback on `FrameHost.run_frames` to capture a
+caller-owned machine. Leave history and transfer recording unarmed.
+The host enables them for the pass and releases them on return.

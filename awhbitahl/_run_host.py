@@ -2,10 +2,13 @@
 
 from collections import defaultdict
 
+import numpy as np
 from tqdm import tqdm
 from vagrant_moses import kernal
 from vagrant_moses import memmap as mm
 from vagrant_moses import smc
+
+from ._run_watch import listen
 
 _I = 0x04
 
@@ -179,3 +182,131 @@ class Host:
                 pbar.update(self.played - done if counted else self.m.cycle - before)
         if own:
             pbar.close()
+
+
+def _idle(m, segments):
+    """Where the three-byte idle loop goes: the highest run of ``$00``/``$FF`` bytes (the
+    power-on fill) below the I/O page, above the stack and outside ``segments``."""
+    mem = np.frombuffer(bytes(m.ram), np.uint8)[: mm.IO_BASE]
+    free = (mem == 0) | (mem == 0xFF)
+    for lo, hi in segments:
+        free[lo : min(hi, mm.IO_BASE)] = False
+    ok = np.lib.stride_tricks.sliding_window_view(free, 3).all(1)
+    ok[:0x200] = False
+    at = np.flatnonzero(ok)
+    if not at.size:
+        raise RuntimeError("no free RAM for the idle loop")
+    return int(at[-1])
+
+
+def _loop(m, idle):
+    """Place the idle loop, a ``JMP`` to itself, at ``idle``."""
+    m.ram[idle : idle + 3] = bytes([0x4C, idle & 0xFF, idle >> 8])
+
+
+class FrameHost(Host):
+    """Schedule calls or free execution on a caller-owned, started machine.
+
+    `mark(number, cycle)` receives one-based repeat entries, visits to `site`,
+    or completed video periods. `init` is the initial call cycle or the
+    cycle at construction for free execution.
+    """
+
+    def __init__(
+        self,
+        machine,
+        *,
+        first=None,
+        segments=(),
+        repeat=None,
+        every=None,
+        site=None,
+        mark=None,
+        idle=None,
+        recorder=None,
+        tracer=None,
+    ):
+        if repeat is not None and (first is None or site is not None):
+            raise ValueError("repeat requires first and excludes site")
+        if first is not None:
+            idle = _idle(machine, segments)
+            _loop(machine, idle)
+        period = frame_cycles(machine.ntsc)
+        super().__init__(
+            machine,
+            {"pc": idle} if first else None,
+            idle,
+            [first] if first else [],
+            repeat,
+            every or period,
+            recorder,
+            tracer,
+        )
+        self.site, self.mark, self.number = site, mark, 0
+        self.init = machine.cycle
+        if repeat is None and site is None:
+            self.step, self.tick = period, self._mark
+
+    def _mark(self):
+        self.number += 1
+        if self.mark is not None:
+            self.mark(self.number, self.m.cycle)
+
+    def _site(self, mc, pc):
+        self._mark()
+
+    def _enter(self, mc, call):
+        if self.playing:
+            self._mark()
+        else:
+            self.init = mc.cycle
+            mc.clear_last_load()
+        super()._enter(mc, call)
+
+    def enter(self, call):
+        """Inject one call from a custom trap, returning through the configured idle PC."""
+        if self.idle is None:
+            raise ValueError("enter needs an idle return address")
+        super()._enter(self.m, call)
+        self.phased.clear()
+        self.hosted.clear()
+
+    def run_frames(self, frames, *, budget=None, desc=None, accesses=None):
+        """Run for video periods or completed repeats, with an optional cycle budget."""
+        if frames < 1:
+            raise ValueError("frames must be positive")
+        limit = frames * frame_cycles(self.m.ntsc) if budget is None else budget
+        goal = self.played + frames if self.repeat is not None else None
+        saved = self.tick, self.step
+        recorder = None
+        if accesses is not None:
+            if self.rec is not None or self.m.access_armed or self.m.history_armed:
+                raise ValueError("accesses needs an unarmed machine")
+            size = frame_cycles(self.m.ntsc) + 2
+            self.m.access_arm(size)
+            self.m.history_arm(size)
+            recorder, _ = listen(self.m, self, None, None, accesses)
+        try:
+            self.arm(() if self.site is None else (self.site,))
+            if recorder is not None:
+                drain = self.tick
+                drain()
+                if saved[0] is not None:
+
+                    def tick():
+                        drain()
+                        saved[0]()
+
+                    self.tick = tick
+            self.go(self.m.cycle + limit, desc, plays=goal)
+            if recorder is not None:
+                drain()
+        finally:
+            self.m.set_trap(None, set())
+            if recorder is not None:
+                recorder.disarm()
+                self.m.access_disarm()
+                self.m.history_disarm()
+                self.tick, self.step = saved
+        if goal is not None and self.played < goal:
+            raise ValueError(f"completed {self.played} of {goal} play calls")
