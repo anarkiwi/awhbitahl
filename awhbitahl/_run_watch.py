@@ -8,8 +8,6 @@ from cloudchaymber.opcodes import addresses
 from vagrant_moses import memmap as mm
 from vagrant_moses import smc
 
-from ._run_host import frame_cycles
-
 #: The trace's sentinel when there is no idle loop: an address the run is taken never to decode.
 NOWHERE = 0xFFFF
 _CHIPS = frozenset(smc.TARGETS) - {"ram"}
@@ -146,17 +144,17 @@ def beam_sets(out, banked):
     )
 
 
-def listen(m, host, bus, history):
+def listen(m, host, bus, history, accesses):
     """Record SID writes and stream optional instruction and bus batches until the next fork."""
     window = (mm.SID_BASE, mm.SID_LAST + 1)
     rec = smc.Recorder(m, bytes(m.ram), banked=True)
     tr = smc.Tracer(rec, smc.trace_table(), NOWHERE, window, facts=False)
     rec.begin()
     tr.phase(smc.Tracer.CALL, m.mpu.sp)
-    if bus is None and history is None:
+    if bus is None and history is None and accesses is None:
         return rec, tr
 
-    host.step = frame_cycles(m.ntsc)
+    host.step = mm.video(m.ntsc).cycles_per_frame
     watch = rec.bus_watch(0, 65535, host.step + 2)
 
     def drain():
@@ -165,9 +163,15 @@ def listen(m, host, bus, history):
             raise RuntimeError("incomplete stage bus trace")
         if bus is not None:
             bus(m, log)
-        if history is not None:
-            take = getattr(m, "history_array", m.history)
-            history(m, take(take=True), log)
+        if history is not None or accesses is not None:
+            rows = m.history_array(take=True)
+            if history is not None:
+                history(m, rows, log)
+            if accesses is not None:
+                transfers, lost = m.access_array()
+                if lost:
+                    raise RuntimeError("incomplete CPU access trace")
+                accesses(m, rows, transfers, log)
 
     host.tick = drain
     return rec, tr

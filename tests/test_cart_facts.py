@@ -147,3 +147,23 @@ idle:
     for trace in (facts, Facts.loads(facts.dumps()).union(facts)):
         assert trace.for_bank(0x4F).io_beams[site] == [first]
         assert trace.for_bank(0xCF).io_beams[site] == [second]
+
+
+def test_frame_host_cart():
+    cart = crt.Cartridge(
+        crt.NORMAL, 0, 1, "START", (_chip(0, bytes.fromhex("ee 00 04 4c 09 80"), 0),)
+    )
+    m = freerun.start(Machine(roms=_RESET), _RESET, cartridge=cart)
+    ref = m.clone()
+    marks = []
+    host = freerun.FrameHost(m, mark=lambda n, c: marks.append((n, c)))
+    batches = []
+    host.run_frames(2, accesses=lambda _, rows, events, log: batches.append(events))
+    assert any(0x400 in batch["addr"] for batch in batches)
+    assert not m.access_armed and not m.history_armed
+    old = freerun._Host(ref, None, None, [])
+    old.arm()
+    for n in (1, 2):
+        old.go(ref.cycle + freerun.frame_cycles())
+        assert marks[n - 1] == (n, ref.cycle)
+    assert ref.digest() == m.digest()

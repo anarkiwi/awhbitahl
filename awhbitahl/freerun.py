@@ -18,8 +18,9 @@ from vagrant_moses import smc, vsf
 from vagrant_moses.machine import Machine
 from vagrant_moses.program import Program
 
+from ._run_host import FrameHost
 from ._run_host import Host as _Host
-from ._run_host import frame_cycles
+from ._run_host import _idle, _loop, frame_cycles
 from ._run_watch import NOWHERE
 from ._run_watch import Watched as _Watched
 from ._run_watch import beam_sets, listen, phase_open
@@ -42,6 +43,7 @@ __all__ = [
     "BOOT_CYCLES",
     "Call",
     "Cut",
+    "FrameHost",
     "RunState",
     "Stage",
     "WhoWrites",
@@ -141,26 +143,6 @@ def _byte(m, roms, addr, bits):
     if kind in _BASES and _BASES[kind] in roms:
         return roms[_BASES[kind]][addr - _BASES[kind]]
     return m.ram[addr]
-
-
-def _idle(m, segments):
-    """Where the three-byte idle loop goes: the highest run of ``$00``/``$FF`` bytes (the
-    power-on fill) below the I/O page, above the stack and outside ``segments``."""
-    mem = np.frombuffer(bytes(m.ram), np.uint8)[: mm.IO_BASE]
-    free = (mem == 0) | (mem == 0xFF)
-    for lo, hi in segments:
-        free[lo : min(hi, mm.IO_BASE)] = False
-    ok = np.lib.stride_tricks.sliding_window_view(free, 3).all(1)
-    ok[:0x200] = False
-    at = np.flatnonzero(ok)
-    if not at.size:
-        raise RuntimeError("no free RAM for the idle loop")
-    return int(at[-1])
-
-
-def _loop(m, idle):
-    """Place the idle loop, a ``JMP`` to itself, at ``idle``."""
-    m.ram[idle : idle + 3] = bytes([0x4C, idle & 0xFF, idle >> 8])
 
 
 def observe(
@@ -745,16 +727,18 @@ def _cuts(plan, total, cand, pcs, cycles, progress, wrote=None):
     return [c for c in host.cuts if c[1] < end], host.reached, decodes, end
 
 
-def _replay(plan, marks, forks, progress, bus=None, history=None):
+def _replay(plan, marks, forks, progress, bus=None, history=None, accesses=None):
     """``{cycle: (state, fork)}``: the run repeated to each cycle of ``marks`` (ascending),
     its :func:`snapshot` there and, at those in ``forks``, ``(machine, host)`` to continue."""
     m = plan.m.clone()
     host = plan.host(m)
     host.arm()
     t0, sid = m.cycle, np.zeros(mm.SID_STRIDE, np.uint8)
-    if history is not None:
+    if accesses is not None:
+        m.access_arm(frame_cycles(m.ntsc) + 2)
+    if history is not None or accesses is not None:
         m.history_arm(frame_cycles(m.ntsc) + 2)
-    rec, tr = listen(m, host, bus, history)
+    rec, tr = listen(m, host, bus, history, accesses)
     out = {}
     pbar = tqdm(
         total=max(marks, default=0),
@@ -775,7 +759,7 @@ def _replay(plan, marks, forks, progress, bus=None, history=None):
             rec.disarm()
             k = m.clone()
             fork = (k, host.fork(k))
-            rec, tr = listen(m, host, bus, history)
+            rec, tr = listen(m, host, bus, history, accesses)
         out[c] = (snapshot(m, t0, sid, plan.drives), fork)
     pbar.close()
     rec.disarm()
@@ -860,6 +844,7 @@ def stages(
     tape_play=(),
     bus=None,
     history=None,
+    accesses=None,
 ):
     """The :class:`Stage` list of a run (as :func:`states` runs it): a stage starts at the run's
     start, then at each first execution of a byte the run wrote there since its start, or since
@@ -870,9 +855,11 @@ def stages(
     the initial machine and an empty array, then batches of smc.bus_watch transfers
     with absolute cycle timestamps at most one frame apart through the final cut.
     Optional ``history(machine, instructions, writes)`` receives the same batches plus
-    native C64 instruction starts in cycle order, as a structured history array on
-    machines with ``history_array`` or a list of C64Instruction records otherwise.
-    Both callbacks may be supplied.
+    native C64 instruction starts in cycle order, as a structured array.
+    Optional ``accesses(machine, instructions, transfers, writes)`` adds native
+    data transfers with cycle, instruction start, mapping, physical target,
+    direction, dummy flag and value. Join by instruction start across batches.
+    Callbacks can be combined.
     Treat the machine and write batches as read-only."""
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     roms = real_roms() if roms is None else roms
@@ -887,11 +874,12 @@ def stages(
     at = [0] + [c for _, c in found]
     got = _replay(
         plan,
-        sorted({*at, last} if end or bus is not None or history is not None else at),
+        sorted({*at, last} if end or any(x is not None for x in (bus, history, accesses)) else at),
         set(at),
         progress,
         bus,
         history,
+        accesses,
     )
     out = []
     for k, (pc, c) in enumerate(zip(pcs, at)):

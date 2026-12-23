@@ -301,3 +301,76 @@ def test_stage_history_follows_modified_code_across_forks(roms, with_bus):
     assert {op for _, op in executed} == {0xCA, 0xEA}
     assert len(executed) <= len(stores) <= len(executed) + 1
     assert all(t < cycle and value == op for (t, value), (cycle, op) in zip(stores, executed))
+
+
+def test_frame_host(roms):
+    m = freerun.boot(roms)
+    m.ram[0x1000:0x1005] = bytes.fromhex("60 EE 00 11 60")
+    ref = m.clone()
+    first, repeat = freerun.Call(0x1000), freerun.Call(0x1001)
+    marks = []
+    host = freerun.FrameHost(
+        m, first=first, repeat=repeat, every=kernal.jiffy, mark=lambda n, c: marks.append((n, c))
+    )
+    begin = m.cycle
+    writes = []
+    host.run_frames(
+        3,
+        accesses=lambda _, rows, events, log: writes.extend(
+            e for e in events if e["addr"] == 0x1100 and e["write"] and not e["dummy"]
+        ),
+    )
+    assert len(writes) == 3
+    idle = host.idle
+    freerun._loop(ref, idle)
+    entries = []
+
+    class Reference(freerun._Host):
+        def _enter(self, mc, call):
+            if call is repeat:
+                entries.append(mc.cycle)
+            super()._enter(mc, call)
+
+    old = Reference(ref, {"pc": idle}, idle, [first], repeat, kernal.jiffy)
+    old.arm()
+    old.go(begin + 3 * freerun.frame_cycles(), plays=3)
+    assert marks == list(enumerate(entries, 1))
+    assert host.init <= marks[0][1] and ref.digest() == m.digest()
+    with pytest.raises(ValueError, match="completed"):
+        host.run_frames(2, budget=1)
+
+
+def test_mark_site(roms):
+    m = freerun.boot(roms)
+    m.ram[0x1000:0x1002] = bytes.fromhex("EA 60")
+    marks = []
+    host = freerun.FrameHost(
+        m, first=freerun.Call(0x1000), site=0x1001, mark=lambda n, c: marks.append((n, c))
+    )
+    host.run_frames(1)
+    assert marks == [(1, host.init + 2)]
+    host.enter(freerun.Call(0x1200, 7))
+    assert m.mpu.pc == 0x1200 and m.mpu.a == 7
+    with pytest.raises(ValueError, match="requires first"):
+        freerun.FrameHost(m, repeat=freerun.Call(0x1000))
+    with pytest.raises(ValueError, match="positive"):
+        host.run_frames(0)
+    with pytest.raises(ValueError, match="idle"):
+        freerun.FrameHost(m).enter(freerun.Call(0x1000))
+
+
+def test_access_stream(roms):
+    img, labels, segments = _program()
+    batches = []
+
+    def take(machine, instructions, transfers, writes):
+        batches.append((machine.cycle, instructions, transfers, writes))
+
+    stages = freerun.stages(img, 0xC000, 4, segments, roms, accesses=take)
+    assert len(stages) > 1 and not len(batches[0][2])
+    assert batches[-1][0] == batches[0][0] + stages[-1].end
+    starts = {int(row["cycle"]): int(row["pc"]) for _, rows, _, _ in batches for row in rows}
+    events = [row for _, _, rows, _ in batches for row in rows if row["addr"] == 0xD020]
+    assert events and all(starts[int(e["start"])] == labels["irq"] for e in events)
+    assert [e["cycle"] for e in events] == sorted({e["cycle"] for e in events})
+    assert {bool(e["write"]) for e in events} == {False, True}
