@@ -7,6 +7,7 @@ import pytest
 
 from awhbitahl import planned, synth, synthdomain
 from awhbitahl import synthmemo as M
+from awhbitahl.native import REG, Engine, Learner, Situations
 
 #: Two song-data arms, each on its own table's bit.
 TWO = """
@@ -44,6 +45,7 @@ def passes(src, *played, alike=()):
         states.append(bytes(other))
     facts = planned.certify(states, pc, [W.IO])
     memo, clock, out = M.Memo(), synth._Clock(), []
+    engine = Engine(pc, synth.MAX_CYCLES)
     every = [
         synth._source(i, s, pc, c, [W.IO])
         for i, (s, c) in enumerate(zip(states, facts.certificates))
@@ -52,21 +54,39 @@ def passes(src, *played, alike=()):
         sources = every[: 1 if n == 0 else None]
         dom = synthdomain.domain(states, facts, [W.IO], pc, played=bytes_)
         memo.begin(dom)
-        ctx = synth._Context(states[0], pc, (W.IO,), dom, {}, dom.variable(), {}, ())
+        engine.vary(memo.variable.tobytes())
+        ctx = synth._Context(
+            states[0],
+            pc,
+            (W.IO,),
+            dom,
+            {},
+            dom.native(),
+            dom.bounds(states[0]),
+            engine,
+            {},
+            (),
+            memo.runs,
+        )
         done = synth._rounds(ctx, facts, states, list(sources), clock, True, memo)[0]
         out.append({k: (v.outcome, v.why) for k, v in done.items()})
     return memo, labels, out
 
 
 def test_a_byte_one_side_reads_changed_re_searches_that_side_only():
-    """A table byte only the second arm's search asks about turns played between passes:
-    that arm is searched again, the first arm's step reused, and both close alike."""
-    memo, lab, done = passes(TWO, (), (lab_of(TWO, "tab2") + 1,))
+    """A table byte the second arm's search asks about turns played between passes: that arm
+    is searched again, from the next situation, and the first arm's step reused. A byte of a
+    situation the search never came to re-searches nothing."""
+    tab2 = lab_of(TWO, "tab2")
+    memo, lab, done = passes(TWO, (), (tab2,), (tab2, tab2 + 2))
     first, second = (lab["br"], lab["br"] + 2), (lab["br2"], lab["br2"] + 2)
-    assert memo.searched == [{first, second}, {second}]
-    assert memo.reused == [set(), {first}]
-    assert memo.misses[1] == {f"values ${lab['tab2'] + 1:04X}": 1}
-    assert done[0] == done[1]
+    assert memo.searched == [{first, second}, {second}, set()]
+    assert memo.reused == [set(), {first}, {first, second}]
+    assert memo.misses[1] == {f"holds ${tab2:04X}": 1}
+    assert [d[first] for d in done] == [done[0][first]] * 3
+    assert [d[second] for d in done] == [
+        ("closed", f"0#{k}: ${tab2 + k:04X}&40=4{k + 1}") for k in (0, 1, 1)
+    ]
 
 
 def lab_of(src, name):
@@ -85,17 +105,30 @@ def test_a_byte_no_side_reads_changed_reuses_every_step():
     assert memo.searched[1] == set()
 
 
-def test_a_step_whose_side_s_taint_changed_is_not_reused():
-    """A step whose taint read a byte whose variability changed is reused only where its
-    side's branch's taint is unchanged, the situation's source still there."""
-    memo, lab, _ = passes(TWO, (), (lab_of(TWO, "tab2") + 1,))
-    after = synth._Search((lab["br"], lab["br"] + 2), None, None)
-    mine = {lab["tab"]: 0x80}
-    read = {(("source", 0), 0): (np.array([lab["tab2"] + 1]), mine)}
-    step = M.Step((), 0, (), True, None, {}, read, (None, None, None), after, {})
-    assert memo._asked(step, lambda s, c: {lab["br"]: mine, 0: {}}) == []
-    assert memo._asked(step, lambda s, c: {lab["br"]: {}}) == ["taint"]
-    assert memo._asked(step, lambda s, c: None) == ["taint"]
+def test_a_step_is_stale_where_its_side_s_taint_or_values_changed():
+    """What a step noted is stale where a byte its situations read turning still changes its
+    branch's taint, or a byte it asked about holds other values; not for a byte neither meets."""
+    memo, lab, _ = passes(SCRATCH, ())
+    side = (lab["br"], lab["side"])
+    image = bytes(W.assemble(SCRATCH, 0x1000)[0])
+    step = memo.next[side][0]
+    engine = Engine(lab["play"], synth.MAX_CYCLES)
+
+    def stale(still=(), dom=memo.dom):
+        mask = memo.variable.copy()
+        mask[list(still)] = False
+        engine.vary(mask.tobytes())
+        return step.noted.stale(engine, dom.native(), dom.bounds(image), side[0])
+
+    pad = range(lab["pad"], lab["pad"] + 8)
+    assert not stale() and memo.variable[pad].all() and not stale(pad)
+    assert stale([lab["st"]])
+    held = memo.dom.held
+    assert stale(dom=memo.dom._replace(held={**held, lab["st"]: 1 << 1}))
+    assert not stale(dom=memo.dom._replace(held={**held, lab["cnt"]: 1 << 1}))
+    asked = step._replace(asked={}, noted=1)
+    assert memo._asked(asked, lambda n: n == 1) == ["search"]
+    assert memo._asked(asked, lambda n: False) == []
 
 
 def test_a_changed_fixed_field_drops_every_step():
@@ -103,7 +136,7 @@ def test_a_changed_fixed_field_drops_every_step():
     dom = memo.dom._replace(code=~memo.dom.code)
     assert M.changed(memo.dom, dom) is None
     memo.begin(dom)
-    assert memo.steps == {} and memo.taints == {}
+    assert memo.steps == {}
 
 
 def test_changed_names_each_played_dependent_difference():
@@ -174,7 +207,7 @@ def test_a_side_left_open_is_searched_on_over_the_sources_it_has_not_seen():
     assert done[0][key][0] == done[1][key][0] == "open"
     assert memo.misses[1]["more sources"] == 1 and memo.searched[1] == {key}
     step = memo.next[key][0]
-    assert step.start == 0 and [w[1] for w in step.window] == [0, 1] and step.read
+    assert step.start == 0 and [w[0] for w in step.window] == [0, 1] and step.noted
     img = W.assemble(INIT_ONLY, 0x1000)[0]
     other = bytearray(img)
     other[lab["sel"]] = 2
@@ -195,7 +228,7 @@ def test_a_side_left_open_is_searched_on_over_the_sources_it_has_not_seen():
 def test_a_step_is_reused_only_over_the_sources_it_searched(every, window, sources, why):
     memo, _, _ = passes(TWO, ())
     memo.begin(memo.dom)
-    memo.steps = {"s": [M.Step((), 0, window, True, every, {}, {}, (1, 2, 3), "after", {})]}
+    memo.steps = {"s": [M.Step((), 0, window, True, every, {}, None, (1, 2, 3), "after", {})]}
     step, more = memo.reuse("s", (), sources, None)
     assert not more and memo.misses[-1] == ({why: 1} if why else {})
     assert (step is None) == (why is not None)
@@ -219,26 +252,39 @@ def test_runs_keep_results_read_only_dropping_the_least_recently_used():
     assert list(runs.kept) == [4, 1, 2] and runs.size == 48
 
 
-def test_a_search_runs_a_situation_s_changes_once():
-    """:meth:`awhbitahl.synth._Search.ran` keeps a run per situation and changes; a memory
-    no situation noted is run each time."""
-    img, lab = W.assemble(TWO, 0x1000)
+def context(src):
+    """``(context, source, labels)`` of ``src``'s one state, for a side's search."""
+    img, lab = W.assemble(src, 0x1000)
     states, pc = [bytes(img)], lab["play"]
     facts = planned.certify(states, pc, [W.IO])
-    src = synth._source(0, states[0], pc, facts.certificates[0], [W.IO])
     dom = synthdomain.domain(states, facts, [W.IO], pc)
-    runs = M.Runs()
-    ctx = synth._Context(states[0], pc, (W.IO,), dom, {}, dom.variable(), {}, (), runs)
-    search = synth._Search((lab["br"], lab["br"] + 2), None, ctx)
-    mem, regs = src.situation(0)
-    search.situated(src, 0, mem)
+    engine = Engine(pc, synth.MAX_CYCLES)
+    engine.vary(M.variable(dom).tobytes())
+    ctx = synth._Context(
+        states[0],
+        pc,
+        (W.IO,),
+        dom,
+        {},
+        dom.native(),
+        dom.bounds(states[0]),
+        engine,
+        {},
+        (),
+        M.Runs(),
+    )
+    return ctx, synth._source(0, states[0], pc, facts.certificates[0], [W.IO]), lab
+
+
+def test_a_search_runs_a_situation_s_changes_once():
+    """:meth:`awhbitahl.synth._Search.ran` keeps a run per situation and changes."""
+    ctx, src, lab = context(TWO)
+    search, runs = synth._Search((lab["br"], lab["br"] + 2), None, ctx), ctx.runs
     change = ((lab["tab"], 0x80, 0x81),)
-    first = search.ran(mem, regs, change)
-    assert search.ran(mem, regs, change) is first and (runs.hits, runs.misses) == (1, 1)
+    first = search.ran(src, 0, change)
+    assert search.ran(src, 0, change) is first and (runs.hits, runs.misses) == (1, 1)
     assert synth._takes(first[0], *search.side)
-    search.ran(bytearray(mem), regs, change)
-    assert (runs.hits, runs.misses) == (1, 1)
-    assert search.ran(mem, regs, ()) is not first and runs.misses == 2
+    assert search.ran(src, 0, ()) is not first and runs.misses == 2
 
 
 def test_a_handler_s_stores_are_kept_per_pc_and_dropped_with_the_domain():
@@ -299,10 +345,25 @@ tab:    .byte 1,2,3
 """
 
 
+REGS = """
+play:   LDX cur
+        LDA tab,X
+        PHP
+        PLA
+        AND #$01
+br:     BEQ out
+        STY cur
+out:    RTS
+cur:    .byte 0
+tab:    .byte 1,2,3
+"""
+
+
 @pytest.mark.parametrize(
     "src",
     [
         TWO,
+        REGS,
         HANGS.replace(".byte 1,2,3", ".byte $81,2,3"),
         "play: INC n\n BNE play\n INC m\n LDA m\n CMP #$03\n BNE play\n RTS\nn: .byte 0\nm: .byte 0",
         "play: INC n\n JMP play\nn: .byte 0",
@@ -311,16 +372,91 @@ tab:    .byte 1,2,3
     ],
 )
 def test_a_call_s_way_is_its_traced_run_s(src):
-    """:func:`awhbitahl.synth._way` gives the edges and return of :func:`awhbitahl.synth._run`,
-    whether the call returns, repeats its state, counts through memory or leaves its frame."""
+    """An engine's ways are those of :func:`awhbitahl.synth._run`, whether the call returns,
+    repeats its state, counts through memory or leaves its frame, and each call leaves the
+    situation as it was for the next."""
     img, lab = W.assemble(src, 0x1000)
-    regs = (1, 2, 0x30)
-    pcs, _, returned = synth._run(bytes(img), regs, lab["play"])
-    edges = set((pcs[:-1] << 16 | pcs[1:]).tolist())
-    assert synth._way(bytes(img), regs, lab["play"]) == (tuple(sorted(edges)), returned)
-    known = frozenset(sorted(edges)[::2])
-    got = synth._way(bytes(img), regs, lab["play"], known)
-    assert got == (tuple(sorted(edges - known)), returned)
+    pc, entry = lab["play"], (bytes(img), (1, 2, 0x30))
+    engine = Engine(pc, synth.MAX_CYCLES)
+    held = Situations.of_entries([(bytes(0x10000), (0, 0, 0x30)), entry], pc, 100)
+    for changes in ((), ((REG + 8, 1, 1),), ((pc + 0x40, 0xFF, 7), (REG + 2, 0xFF, 9)), ()):
+        pcs, _, returned = synth._run(*synth._apply(*entry, changes), pc)
+        edges = set(zip(pcs[:-1].tolist(), pcs[1:].tolist()))
+        for a, b in sorted(edges)[:40] + [(pc, pc + 0x99)]:
+            assert engine.way(held, 1, changes, (a, b)) == ((a, b) in edges, returned)
+        engine.way(held, 0, (), (pc, pc))
+
+
+#: Bits masked, shifted, carried, pushed, stored over, read through pointers and jumped by.
+MIXED = """
+play:   LDA a
+        PHA
+        AND #$0F
+        ORA b
+        STA c
+        ASL c
+        ROL a
+        PLA
+        LSR
+        BCC carry
+        PHP
+        INC b
+        PLP
+carry:  BVS over
+        LDA ($20),Y
+        ADC b
+        BMI over
+        TAX
+        EOR a
+        BIT c
+over:   BEQ zero
+        JSR sub
+        CMP b
+        BNE zero
+        JMP (vec)
+zero:   RTS
+sub:    LDA #$00
+        AND b
+        ORA c
+        STA b
+        RTS
+a:      .byte $5B
+b:      .byte $C4
+c:      .byte 0
+vec:    .word zero
+"""
+
+
+@pytest.mark.parametrize("src", [TWO, REGS, MIXED])
+def test_an_engine_finds_the_bits_a_learner_does(src):
+    """The bits an engine finds for an instruction's way, whatever the entry, are those a
+    learner of that call alone has for its control site."""
+    img, lab = W.assemble(src, 0x1000)
+    pc, rng = lab["play"], np.random.default_rng(3)
+    entries = []
+    for _ in range(12):
+        mem = np.frombuffer(bytes(img), np.uint8).copy()
+        data = [a for name, a in lab.items() if name in ("a", "b", "c", "cur", "tab", "tab2")]
+        mem[data] = rng.integers(0, 3 if "cur" in lab else 256, len(data))
+        mem[0x20:0x22] = lab.get("a", 0x2000) & 0xFF, lab.get("a", 0x2000) >> 8
+        entries.append((mem.tobytes(), (int(rng.integers(256)), int(rng.integers(3)), 0x30)))
+    held, engine, found = Situations.of_entries(entries, pc, synth.MAX_CYCLES), Engine(pc, 20000), 0
+    varied = np.zeros(0x10000, bool)
+    varied[data + [0x20]] = True
+    engine.vary(varied.tobytes())
+    vary = [range(a, a + 1) for a in np.flatnonzero(varied).tolist()] + [synth.C.STACK]
+    for k, entry in enumerate(entries):
+        learner = Learner({}, vary, bits=True)
+        synth._machine(*entry).learn(learner, pc, 0, synth.MAX_CYCLES, 1)
+        sites = np.frombuffer(learner.learned()["bit_sites"], np.uint64).astype(np.int64)
+        want = {}
+        for s in sites[sites >> 26 & 3 == 2].tolist():
+            at = want.setdefault(s >> 28, {})
+            at[s >> 8 & 0x3FFFF] = at.get(s >> 8 & 0x3FFFF, 0) | s & 0xFF
+        for q in range(pc, max(lab.values())):
+            assert engine.bits(held, k, q) == want.get(q, {}), hex(q)
+        found += len(want)
+    assert found > len(entries)
 
 
 def test_a_candidate_that_never_returns_is_refused_without_its_trace(monkeypatch):
@@ -344,37 +480,17 @@ def test_a_candidate_that_never_returns_is_refused_without_its_trace(monkeypatch
     assert traced and all(returned for _, _, returned in traced)
 
 
-def test_a_search_keeps_a_situation_s_way_and_traces_a_known_side():
-    """:meth:`awhbitahl.synth._Search.refusal` keeps the new edges per situation and changes,
-    whatever side asks; a side among the known edges is answered from the traced run."""
-    img, lab = W.assemble(HANGS, 0x1000)
-    states, pc = [bytes(img)], lab["play"]
-    facts = planned.certify(states, pc, [W.IO])
-    src = synth._source(0, states[0], pc, facts.certificates[0], [W.IO])
-    dom = synthdomain.domain(states, facts, [W.IO], pc)
-    runs, ways = M.Runs(), M.Runs(weigh=M.way_bytes)
-    known = frozenset(a << 16 | b for a, b in facts.edges)
-    ctx = synth._Context(
-        states[0], pc, (W.IO,), dom, {}, dom.variable(), {}, (), runs, None, ways, known
-    )
-    mem, regs = src.situation(0)
+def test_a_refusal_names_a_side_missed_and_a_call_that_hangs():
+    ctx, src, lab = context(HANGS)
     hang, arm = ((lab["tab"], 0x80, 0x81),), ((lab["tab"], 0x40, 0x41),)
     why = {}
     for side in ((lab["br"], lab["hang"]), (lab["br2"], lab["br2"] + 2), (lab["br"], lab["skip"])):
         search = synth._Search(side, None, ctx)
-        search.situated(src, 0, mem)
-        why[side[1]] = [search.refusal(mem, regs, c) for c in (hang, arm, ())]
+        why[side[1]] = [search.refusal(src, 0, c) for c in (hang, arm, ())]
     cycles, misses = "does not return within the cycle budget", "does not take the side"
     assert why[lab["hang"]] == [cycles, misses, misses]
     assert why[lab["br2"] + 2] == [misses, None, misses]
     assert why[lab["skip"]] == [misses, None, None]
-    assert (ways.hits, ways.misses) == (3, 3) and (runs.hits, runs.misses) == (0, 3)
-    key = next(k for k in ways.kept if k[2] == arm)
-    arm = lab["br2"] + 2
-    assert ways.kept[key] == ((lab["br2"] << 16 | arm, arm << 16 | lab["out"]), True)
-    assert ways.size == sum(M.way_bytes(k, v) for k, v in ways.kept.items()) > 0
-    assert synth._Search((lab["br"], lab["hang"]), None, ctx).refusal(mem, regs, hang) == cycles
-    assert ways.misses == 3
 
 
 #: A branch on a scratch byte play stores before a join it reads it after: eight calls apart in the entry of
@@ -409,21 +525,12 @@ pad:    .byte 0,0,0,0,0,0,0,0
 """
 
 
-def test_a_change_is_tried_once_per_value_of_the_bits_deciding_the_branch(monkeypatch):
+def test_a_change_is_tried_once_per_value_of_the_bits_deciding_the_branch():
     """The calls that hold one value in the bytes the branch depends on try each change
-    once between them, though its scratch byte keys every call apart, to the same end."""
+    once between them, though its scratch byte keys every call apart: two of the eight try."""
     img, lab = W.assemble(SCRATCH, 0x1000)
     facts = planned.certify([bytes(img)], lab["play"], [W.IO])
-
-    def side():
-        got = synth.synth([bytes(img)], lab["play"], [W.IO], facts, quiet=True)
-        return next(s for s in got.sides if s.branch == lab["br"])
-
-    once = side()
-    monkeypatch.setattr(synth, "DECIDING", ())
-    every = side()
-    assert once.outcome == every.outcome != "closed"
-    assert once.tried["keys"] == every.tried["keys"] == 8
-    assert every.tried["repeats"] == 0 < once.tried["repeats"]
-    assert every.tried["candidates"] == 4 * once.tried["candidates"] > 0
-    assert once.tried["repeats"] == every.tried["candidates"] - once.tried["candidates"]
+    got = synth.synth([bytes(img)], lab["play"], [W.IO], facts, quiet=True)
+    once = next(s for s in got.sides if s.branch == lab["br"])
+    assert once.outcome != "closed" and once.tried["keys"] == 8
+    assert once.tried["repeats"] == 3 * once.tried["candidates"] > 0

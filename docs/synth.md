@@ -91,14 +91,14 @@ In each situation, the needed bits come from two sources:
   cubes of the values that take the side. A `cell` or `operand` root is its address, a `load`
   root the address the call reads there, a `register` root the register at entry. A root the
   call stores before it reads is not changed at entry.
-- The data and address taint of the branch's way at call entry (`native.Learner`, with no
-  control dependences, by bits), over the variable bytes and the registers. Where the side's
+- The data and address taint of the branch's way at call entry (`native.Engine.bits`,
+  with no control dependences, by bits), over the variable bytes and the registers. Where the side's
   roots are all cells that the call stores before it reads, each only by instructions storing a
   constant or a value made from the cell itself (a mask set, then shifted once per voice), the
-  taint is empty and is not learned (`synthconstant`). The code shows which stores those are: a
+  taint is empty and is not looked for (`synthconstant`). The code shows which stores those are: a
   stored register is followed back over the one instruction run before each to where constants
   set it, and a join, a varying or patched byte or any other input leaves the taint to the
-  learner.
+  engine.
 
 Candidates are tried in this order, fewest bits first, after the changes carried from a closed
 side the side's chain is a copy of (*Copies*):
@@ -139,6 +139,13 @@ the candidates left out.
 
 Each set is bounded by the roots, the cubes and the song set's accesses. Nothing is
 enumerated past these sets.
+
+Candidates 1 to 5 are the native search's (`native.Search`, [native.md](native.md#search)):
+each situation's first is tried before any's second, and a situation's candidates and taint are
+made when its first is due, so a side that closes at an early situation costs nothing for the
+later ones. It refuses a candidate whose call loads a volatile address or, once `ARGUMENTS` misreads
+are kept for candidate 7, outside the song set's reads, and gives Python each other one whose
+call takes the side and returns; the rest of *Accepting a run* is decided there. Candidates 6 and 7 are Python's (`synth.LATE`).
 
 ### Selector bytes
 
@@ -218,8 +225,7 @@ The candidate's call is run once and checked in this order:
    stores are variable state; a store through an index or a pointer that no song makes
    stays refused.
 
-Checks 1 and 2 are made first, from the call's control edges alone (`synth._way`, over
-`native.MPU.call_edges`): no trace or access log is built for a call they refuse, and a call
+Checks 1 and 2 are made first, from the way the call goes alone (`native.Engine.way`): no trace or access log is built for a call they refuse, and a call
 whose registers and memory repeat, which can never return, is not run on to `MAX_CYCLES`. The
 answers are those of the traced call: the repeat's remaining periods are counted, so the call
 ends at the instruction the cycle budget ends it at. Only a call that takes the side and
@@ -355,25 +361,20 @@ only. The rounds end when one accepts nothing.
 A pass differs from the one before only in the domain's played-dependent answers (`stored`,
 `held`, `song`, `init`, `fixed`, `kept`). `synthmemo.Memo` keeps each side's steps (one carry
 and search per round), its needs (per side, executed code, edges and fetches; the covers of
-a relation shared by a side's needs of the same chain, roots and bytes) and taints (per
-situation and the variability of the bytes its call reads and fetches, the only ones the
-learner asks). A later pass reuses a side's step where every earlier step of the side was
+a relation shared by a side's needs of the same chain, roots and bytes). A later pass reuses a side's step where every earlier step of the side was
 reused and the step's inputs are unchanged: its need, the closings it carries from (those
 whose copy it is), the entry registers, and the sources it searched (all of them where it
-carried a closing). The step's domain reads go through `synthmemo.Watched`, which notes each
-answer it gives; each answer at an address whose fields changed is asked again, and each
-taint whose call read a byte whose variability changed is learned again for the side's
-branch. A step that found nothing over fewer sources is searched on over the new ones from its
+carried a closing). What the step asked is noted: the native search's questions of the values
+a byte may hold, the bytes left alone and the taints it took (`native.Noted`), Python's domain reads by
+`synthmemo.Watched`. Each answer is asked again, and each taint whose call reads or fetches a
+byte whose variability changed is found again. Situations a step never came to are no part
+of it. A step that found nothing over fewer sources is searched on over the new ones from its
 kept state. Any other domain field differing drops every step.
 `Synthesized` is the same with or without reuse.
 
 Runs are kept too (`synthmemo.Runs`): a search's run of changes on a situation by the
-situation (its source's signature and class), its registers, the changes, the entry and the
-cycle budget, the least recently used dropped past `RUN_BYTES` of results.
-The ways are kept beside them (`Memo.ways`): per the same key, the call's edges the song set
-never takes and whether it returned, which answer checks 1 and 2 of *Accepting a run* for any
-side. They are small, so a later pass or a sibling side asks few calls again; they are dropped
-the same way past `RUN_BYTES` of keys and edges (`synthmemo.way_bytes`).
+situation (its source's signature and class) and the changes, the least recently used dropped
+past `RUN_BYTES` of results.
 The stores of each handler the selector tier looks into (`_handler_stores`) are kept per
 handler, dropped with the image or `written`.
 Stored bits (`stored_bits` of the domain and of each round, and the bound of the dispatch
@@ -427,17 +428,17 @@ wherever a synthetic call reads the byte unbounded.
 ## Time
 
 `Synthesized.time` and each `Side.time` hold the seconds spent per phase: `need`,
-`situations`, `candidates` (taint and candidate sets), `runs`, `certification` and
+`situations`, `candidates` (the native search), `runs` (the calls of what it gives), `certification` and
 `frontier` (the domain, frontier, `stored_bits` and unreachability recomputed per round).
 `tools/synth_report.py` runs `synth` on saved song sets and prints each tune's frontier before
 and after, its outcome counts, its phases, and each side's reason and time.
 `tools/synth_side.py` runs it on one saved song set and prints, for the sides named, each
-round's need, every candidate with its refusal and the ways its call took at the branch, and
+round's need, every candidate whose call takes the side and returns with its refusal, and
 the outcome as `synth.explain` gives it; `--out` pickles the result for `tools/facts_where.py`.
 `tools/synth_profile.py` runs it once on a saved song set with the domain, frontier, proof,
-`stored_bits`, need, situations, taint, each tier, runs and certification timed and counted
+`stored_bits`, need, native search, later tiers, runs and certification timed and counted
 per fixpoint pass and round, the sides each pass searches that the one before had decided,
-what the runs and ways kept answered, and cProfile's top functions (`--dump` saves the stats).
+what the runs kept answered, and cProfile's top functions (`--dump` saves the stats).
 `tools/synth_cost.py` runs it on saved song sets and prints the calls it ran (traced plays,
 ways, based plays, taints and certifications) and each side's outcome, tries and seconds per
 phase, costliest first; `--out DIR` pickles each result and `--against DIR` compares it with

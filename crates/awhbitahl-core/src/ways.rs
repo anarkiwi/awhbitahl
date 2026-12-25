@@ -1,43 +1,52 @@
-//! The control edges of one call, a call that never returns ended where its state repeats.
+//! One call told instruction by instruction, a call that never returns ended where its state
+//! repeats, and its control edges.
 
 use crate::orbit::Keys;
 use jennings_core::bus::Bus;
 use jennings_core::cpu::Cpu;
 use jennings_core::run::{returned, Stop};
 
-/// The bytes written since a checkpoint, and how many differ from what they held at it.
-struct Journal<'a, B: Bus> {
-    inner: &'a mut B,
+/// The bytes written since a checkpoint, what they held at it and how many differ from that.
+struct Marks {
     base: Box<[u8; 0x10000]>,
     marked: Box<[bool; 0x10000]>,
     touched: Vec<u16>,
     differ: usize,
 }
 
-impl<B: Bus> Journal<'_, B> {
+/// `inner` with its writes kept in `marks`.
+struct Journal<'a, B: Bus> {
+    inner: &'a mut B,
+    marks: &'a mut Marks,
+}
+
+impl Marks {
     fn reset(&mut self) {
         for a in self.touched.drain(..) {
             self.marked[a as usize] = false;
         }
         self.differ = 0;
     }
+}
 
+impl<B: Bus> Journal<'_, B> {
     #[inline(always)]
     fn before(&mut self, addr: u16) -> u8 {
         let old = self.inner.peek(addr);
-        let a = addr as usize;
-        if !self.marked[a] {
-            self.marked[a] = true;
-            self.base[a] = old;
-            self.touched.push(addr);
+        let (a, m) = (addr as usize, &mut *self.marks);
+        if !m.marked[a] {
+            m.marked[a] = true;
+            m.base[a] = old;
+            m.touched.push(addr);
         }
         old
     }
 
     #[inline(always)]
     fn after(&mut self, addr: u16, old: u8) {
-        let (new, base) = (self.inner.peek(addr), self.base[addr as usize]);
-        self.differ = self.differ + (new != base) as usize - (old != base) as usize;
+        let (new, m) = (self.inner.peek(addr), &mut *self.marks);
+        let base = m.base[addr as usize];
+        m.differ = m.differ + (new != base) as usize - (old != base) as usize;
     }
 }
 
@@ -110,73 +119,112 @@ fn repeats(now: &Cpu, then: &Cpu) -> bool {
     same == *now
 }
 
-/// One call of `pc` with `A = acc` as [`jennings_core::run_to_rts`] runs it on a `bus` of
-/// plain memory, and the distinct `pc << 16 | next` of its consecutive instructions, ascending.
-///
-/// A call whose registers and memory repeat never returns: the periods left within
-/// `max_cycles` are counted, not run, so `cpu` and `bus` end as the whole call leaves them.
+/// Runs calls, its buffers kept from call to call.
+pub struct Caller {
+    marks: Marks,
+}
+
+impl Default for Caller {
+    fn default() -> Self {
+        Caller {
+            marks: Marks {
+                base: Box::new([0; 0x10000]),
+                marked: Box::new([false; 0x10000]),
+                touched: Vec::new(),
+                differ: 0,
+            },
+        }
+    }
+}
+
+impl Caller {
+    /// One call of `pc` with `A = acc` as [`jennings_core::run_to_rts`] runs it on a `bus` of
+    /// plain memory, `visit` told the PC of each instruction run.
+    ///
+    /// A call whose registers and memory repeat never returns: the periods left within
+    /// `max_cycles` are counted, not run, so `cpu` and `bus` end as the whole call leaves them
+    /// and `visit` is told one period of them.
+    #[allow(clippy::too_many_arguments)]
+    pub fn call<B: Bus>(
+        &mut self,
+        cpu: &mut Cpu,
+        bus: &mut B,
+        pc: u16,
+        acc: u8,
+        max_cycles: u64,
+        mut visit: impl FnMut(u16),
+        mut stopped: impl FnMut() -> bool,
+    ) -> Stop {
+        let start_sp = cpu.sp as i32;
+        self.marks.reset();
+        let mut bus = Journal {
+            inner: bus,
+            marks: &mut self.marks,
+        };
+        bus.inner.entry(cpu.cycles);
+        for byte in [0x00, 0x01] {
+            bus.inner.write(0x100 | cpu.sp as u16, byte);
+            cpu.sp = cpu.sp.wrapping_sub(1);
+        }
+        cpu.a = acc;
+        cpu.pc = pc;
+        let end = cpu.cycles.saturating_add(max_cycles).saturating_add(1);
+        let mut mark = (!cpu.lines.live).then(|| cpu.clone());
+        let (mut since, mut span) = (0u64, 1u64);
+        let stop = loop {
+            if cpu.sp as i32 > start_sp - 1 {
+                break returned(cpu, start_sp);
+            }
+            if cpu.cycles >= end {
+                break Stop::Cycles;
+            }
+            visit(cpu.pc);
+            cpu.step(&mut bus);
+            if stopped() {
+                break Stop::Stopped;
+            }
+            let Some(then) = mark.as_mut() else {
+                continue;
+            };
+            since += 1;
+            if bus.marks.differ == 0 && repeats(cpu, then) {
+                let period = cpu.cycles - then.cycles;
+                let whole = (end - 1).saturating_sub(cpu.cycles) / period.max(1);
+                cpu.cycles += whole * period;
+                cpu.steps += whole * (cpu.steps - then.steps);
+                cpu.jams += whole * (cpu.jams - then.jams);
+                mark = None;
+            } else if since == span {
+                *then = cpu.clone();
+                bus.marks.reset();
+                (since, span) = (0, span * 2);
+            }
+        };
+        if stop == Stop::Sp {
+            bus.inner.leave(cpu.cycles);
+        }
+        stop
+    }
+}
+
+/// [`Caller::call`], and the distinct `pc << 16 | next` of its consecutive instructions,
+/// ascending.
 pub fn call_edges<B: Bus>(
     cpu: &mut Cpu,
     bus: &mut B,
     pc: u16,
     acc: u8,
     max_cycles: u64,
-    mut stopped: impl FnMut() -> bool,
+    stopped: impl FnMut() -> bool,
 ) -> (Stop, Vec<u64>) {
-    let start_sp = cpu.sp as i32;
-    let mut bus = Journal {
-        inner: bus,
-        base: Box::new([0; 0x10000]),
-        marked: Box::new([false; 0x10000]),
-        touched: Vec::new(),
-        differ: 0,
-    };
-    bus.inner.entry(cpu.cycles);
-    for byte in [0x00, 0x01] {
-        bus.inner.write(0x100 | cpu.sp as u16, byte);
-        cpu.sp = cpu.sp.wrapping_sub(1);
-    }
-    cpu.a = acc;
-    cpu.pc = pc;
-    let end = cpu.cycles.saturating_add(max_cycles).saturating_add(1);
     let mut edges = Keys::new(1 << 16);
     let mut prev: Option<u16> = None;
-    let mut mark = (!cpu.lines.live).then(|| cpu.clone());
-    let (mut since, mut span) = (0u64, 1u64);
-    let stop = loop {
-        if cpu.sp as i32 > start_sp - 1 {
-            break returned(cpu, start_sp);
-        }
-        if cpu.cycles >= end {
-            break Stop::Cycles;
-        }
-        if let Some(p) = prev.replace(cpu.pc) {
-            edges.insert((p as u64) << 16 | cpu.pc as u64);
-        }
-        cpu.step(&mut bus);
-        if stopped() {
-            break Stop::Stopped;
-        }
-        let Some(then) = mark.as_mut() else {
-            continue;
-        };
-        since += 1;
-        if bus.differ == 0 && repeats(cpu, then) {
-            let period = cpu.cycles - then.cycles;
-            let whole = (end - 1).saturating_sub(cpu.cycles) / period.max(1);
-            cpu.cycles += whole * period;
-            cpu.steps += whole * (cpu.steps - then.steps);
-            cpu.jams += whole * (cpu.jams - then.jams);
-            mark = None;
-        } else if since == span {
-            *then = cpu.clone();
-            bus.reset();
-            (since, span) = (0, span * 2);
+    let visit = |pc: u16| {
+        if let Some(p) = prev.replace(pc) {
+            edges.insert((p as u64) << 16 | pc as u64);
         }
     };
-    if stop == Stop::Sp {
-        bus.inner.leave(cpu.cycles);
-    }
+    let stop = Caller::default().call(cpu, bus, pc, acc, max_cycles, visit, stopped);
     (stop, edges.sorted())
 }
 

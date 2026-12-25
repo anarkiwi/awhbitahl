@@ -132,6 +132,32 @@ through `RamBus`, its RAM without page checks, and on any other through its hook
 [coverage.md](coverage.md#the-learners-taint).
 
 
+### Search
+
+The search of [synth.md](synth.md#candidates) runs over these:
+
+- `Situations`: entry states of one routine's calls, each as the bytes in which it differs from
+  one base image and its registers, with the accesses and distinct instructions of its call.
+  `of_census(image, census, pc, max_cycles)` takes the first call of each class of a census,
+  `of_entries(entries, pc, max_cycles)` memories and registers given.
+- `Engine(pc, max_cycles)`: runs calls from situations with some bytes changed. One memory
+  serves every call: the bytes a call writes are put back after it, and going from one
+  situation to the next writes only the bytes they differ in. `way` tells whether a call goes
+  from one instruction to another and returns; a call whose registers and memory repeat ends
+  there. `bits` gives the entry bits a branch's way depends
+  on: what a `Learner` with bits and no control dependences has for that branch's control site
+  in that call, found for it alone. The bit rules compose, so the call is run once noting which
+  bits of each location depend on any entry bit (which settles the gates) and read backwards
+  from the branch (`awhbitahl_core::slice`). `lands` tells whether a call takes a side,
+  returns and reads within `Bounds` at given loads.
+- `Values`: per byte, the values an entry may hold there.
+- `Bounds`: where a call may load, per address and instruction: a candidate whose call takes
+  the side and returns but certainly loads outside is refused natively.
+- `Need`: a side's roots, cubes, relation and bases as the search reads them.
+- `Search(side)`: `begin` a step, `start` a source, then `next` until None: the next
+  candidate whose call takes the side and returns. `noted()` is what the step rests on, and
+  `Noted.stale` whether that has changed.
+
 ### Parallel projections
 
 `periods_of(rows, subsets, workers=1)` accepts a positive keyword-only worker count.

@@ -1547,7 +1547,7 @@ pub fn value<B>(cpu: &Cpu, bus: &mut B, peek: &mut impl FnMut(&mut B, u16) -> u8
 }
 
 /// The value of `PcodeVM` register index `r` in `cpu`; 0 for one the core does not hold.
-fn reg_value(cpu: &Cpu, r: u32) -> u8 {
+pub(crate) fn reg_value(cpu: &Cpu, r: u32) -> u8 {
     match r {
         0 => cpu.a,
         1 => cpu.x,
