@@ -150,7 +150,7 @@ The search of [synth.md](synth.md#candidates) runs over these:
   in that call, found for it alone. The bit rules compose, so the call is run once noting which
   bits of each location depend on any entry bit (which settles the gates) and read backwards
   from the branch (`awhbitahl_core::slice`). `lands` tells whether a call takes a side,
-  returns and reads within `Bounds` at given loads.
+  returns and reads within `Bounds` at given loads, the call ended at the first that does not.
 - `Values`: per byte, the values an entry may hold there.
 - `Bounds`: where a call may load, per address and instruction: a candidate whose call takes
   the side and returns but certainly loads outside is refused natively.

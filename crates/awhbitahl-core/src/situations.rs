@@ -9,6 +9,7 @@ use jennings_core::access::Accesses;
 use jennings_core::bus::Bus;
 use jennings_core::cpu::Cpu;
 use jennings_core::run::{run_to_rts, AddrSet, Trace};
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -282,6 +283,30 @@ impl Bus for Undo {
     }
 }
 
+/// `inner` with `load` told the address of each data load.
+struct Watched<'a, F: FnMut(u16)> {
+    inner: &'a mut Undo,
+    load: F,
+}
+
+impl<F: FnMut(u16)> Bus for Watched<'_, F> {
+    #[inline(always)]
+    fn read(&mut self, addr: u16) -> u8 {
+        self.inner.read(addr)
+    }
+
+    #[inline(always)]
+    fn write(&mut self, addr: u16, v: u8) {
+        self.inner.write(addr, v);
+    }
+
+    #[inline(always)]
+    fn load(&mut self, addr: u16) -> u8 {
+        (self.load)(addr);
+        self.inner.read(addr)
+    }
+}
+
 /// Where the calls of an entry may load, per address and instruction.
 pub struct Bounds {
     /// Per address, [`Bounds::VOLATILE`] and the other marks.
@@ -459,7 +484,8 @@ impl Engine {
     }
 
     /// Whether the call of the situation held with `changes` made takes `side`, returns, and
-    /// each of its loads at `pcs` reads where `bounds` has the instruction reach.
+    /// each of its loads at `pcs` reads where `bounds` has the instruction reach; the call is
+    /// run no further than the first that does not.
     pub fn lands(
         &mut self,
         changes: &[Change],
@@ -467,12 +493,29 @@ impl Engine {
         pcs: &[u16],
         bounds: &Bounds,
     ) -> bool {
-        let reach = |pc: u16, a: u16| bounds.of[pc as usize] != 0 && bounds.reaches(pc, a);
-        self.way(changes, side) == (true, true)
-            && self.logged(changes).iter().all(|&k| {
-                let pc = (k >> 17) as u16;
-                k >> 16 & 1 != 0 || !pcs.contains(&pc) || reach(pc, k as u16)
-            })
+        self.ways += 1;
+        let mut cpu = self.change(changes);
+        let (at, astray) = (Cell::new(0), Cell::new(false));
+        let (mut from, mut taken) = (false, false);
+        let visit = |pc: u16| {
+            taken |= from && pc == side.1;
+            from = pc == side.0;
+            at.set(pc);
+        };
+        let mut bus = Watched {
+            inner: &mut self.mem,
+            load: |a| {
+                let pc = at.get();
+                if pcs.contains(&pc) && (bounds.of[pc as usize] == 0 || !bounds.reaches(pc, a)) {
+                    astray.set(true);
+                }
+            },
+        };
+        let (pc, most) = (self.pc, self.max_cycles);
+        self.caller
+            .call(&mut cpu, &mut bus, pc, 0, most, visit, || astray.get());
+        self.mem.back();
+        taken && cpu.pc == 2 && !astray.get()
     }
 
     /// Whether the call of the situation held with `changes` made goes from `side.0` to

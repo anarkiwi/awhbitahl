@@ -1777,6 +1777,25 @@ def test_a_changed_byte_is_shifted_to_an_index_the_song_reads():
     assert run.changed == ((lab["notes"], 0xFF, 0),)
 
 
+def test_the_loads_before_an_access_are_the_last_first():
+    """The last load of a byte holding a value, and the nearest bytes loaded, before each
+    access, as the accesses read one by one give them."""
+    rng = np.random.default_rng(1)
+    mem = rng.integers(0, 6, 0x10000, np.uint8).tobytes()
+    for size in (1, 9, 60):
+        store = rng.integers(0, 2, size)
+        ea = rng.choice([0x20, 0x21, 0x101, 0x1FF, 0x200, 0x300, 0x301, 0x302], size)
+        loads = synth._Loads(store, ea, mem)  # pylint: disable=protected-access
+        ks = sorted(rng.choice(size, min(size, 3), replace=False).tolist())
+        prior = [[int(ea[j]) for j in range(k - 1, -1, -1) if not store[j]] for k in ks]
+        for k, before in zip(ks, prior):
+            for value in range(7):
+                want = next((a for a in before if mem[a] == value), None)
+                assert loads.held(value, k) == want
+        near = [a for a in dict.fromkeys(sum(prior, [])) if a >> 8 != 1 and a != 0x300]
+        assert loads.near(ks, {0x300}) == near[: synth.NEAR]
+
+
 #: A handler no song runs storing through an index into bytes no song reads.
 FREE_STORE = """
 play:   LDY pos

@@ -9,6 +9,7 @@ import functools
 import hashlib
 import time
 from contextlib import contextmanager
+from heapq import nsmallest
 from typing import NamedTuple
 
 import numpy as np
@@ -79,6 +80,8 @@ SELECTS = 3
 #: most indexes per misread it tries.
 ARGUMENTS = 32
 INDEXES = 8
+#: The values of an index register.
+INDEX = frozenset(range(0x100))
 #: The most calls the argument tier runs per side searching a byte's values, and the most
 #: bytes the call loaded before a misread it searches besides those a candidate changed.
 SEARCHES = 2048
@@ -183,6 +186,39 @@ def _based(mem, regs, pc):
     _, log, bases = _machine(mem, regs).run_to_rts_accesses(pc, 0, MAX_CYCLES, bases=True)
     at, store, ea = access_fields(np.asarray(log, np.int64))
     return at, store, ea, np.asarray(bases, np.int64)
+
+
+class _Loads:
+    """The loads of a call by the ``store`` flags and addresses ``ea`` of its accesses, and the
+    values memory ``mem`` holds where they read."""
+
+    def __init__(self, store, ea, mem):
+        self.at = np.flatnonzero(store == 0)
+        self.addr = ea[self.at]
+        self.value = np.frombuffer(mem, np.uint8, 0x10000)[self.addr]
+        self.of = {}
+
+    def held(self, value, k):
+        """The address of the last load before access ``k`` whose byte holds ``value``."""
+        if value not in self.of:
+            self.of[value] = np.flatnonzero(self.value == value)
+        of = self.of[value]
+        i = int(self.at[of].searchsorted(k)) if of.size else 0
+        return int(self.addr[of[i - 1]]) if i else None
+
+    def near(self, ks, skip):
+        """The first :data:`NEAR` bytes off the stack page and not in ``skip`` that the
+        loads read before each of the accesses ``ks``, ascending: the last before the first of
+        them first, the next's where it has fewer."""
+        out, seen = {}, 0
+        for end in self.at.searchsorted(ks).tolist():
+            for a in self.addr[seen:end][::-1].tolist():
+                if a not in skip and a not in C.STACK:
+                    out[a] = None
+                    if len(out) == NEAR:
+                        return list(out)
+            seen = end
+        return list(out)
 
 
 def certify_call(state, pc, volatile, regs=(0, 0, 0)):  # pylint: disable=too-many-locals
@@ -505,6 +541,8 @@ class _Search:
         self.seeds, self.site_pcs = set(), {}
         self.proposed, self.overwritten, self.last = {}, set(), None
         self.misread, self.misreads, self.searches, self.admitted = (), {}, 0, ()
+        #: The last candidate's call by its bases (:func:`_based`), where a check took them.
+        self.based = None
         self.overreads = ()
         self.native = Search(side)
 
@@ -679,7 +717,7 @@ class _Search:
         ``src``, which takes the side and returns, loads no volatile byte and reads and stores
         only where the song set does, its one call then certified; else None, the refusal
         noted."""
-        self.misread = ()
+        self.misread, self.based = (), None
         with clock("runs", self.time):
             mem, regs = _apply(*src.situation(cls), changes)
             ok = self._checked(*self.ran(src, cls, changes), changes, (mem, regs))
@@ -707,7 +745,7 @@ class _Search:
         (:func:`_based`) and the indexed loads it misread, for :meth:`arguments`, at most
         :data:`ARGUMENTS` per side."""
         if self.keeps():
-            based = _based(mem, regs, self.ctx.pc)
+            based = self.based or _based(mem, regs, self.ctx.pc)
             self.misreads.setdefault(cls, []).append((changes, mem, based, self.misread[3]))
 
     def arguments(self, src, cls):
@@ -721,32 +759,29 @@ class _Search:
         for changes, changed, (_, store, ea, bases), misread in self.misreads.get(cls, ()):
             done = {loc: (m, v) for loc, m, v in changes}
             pcs = {q for (q, _), _ in misread}
-            got, near = {}, []
+            loads = _Loads(store, ea, changed)
+            moved, wanted = {}, {}
             for (q, a), k in misread:
-                index = (a - int(bases[k])) & 0xFFFF
-                want = sorted(
-                    {(r - int(bases[k])) & 0xFFFF for r in dom.reach.get(base_key(image, q), ())}
-                    & set(range(0x100)),
-                    key=lambda w, i=index: abs(w - i),
-                )[:INDEXES]
-                prior = np.flatnonzero((store[:k] == 0) & (ea[:k] < REG))[::-1].tolist()
-                near += [int(ea[j]) for j in prior]
+                base = int(bases[k])
+                index = (a - base) & 0xFFFF
                 if index >= 0x100:
                     continue
-                held = [int(ea[j]) for j in prior if changed[int(ea[j])] == index]
-                srcs = [(byte, 0) for byte in held[:1] if not C.STACK.start <= byte < C.STACK.stop]
+                if (q, base) not in wanted:
+                    reach = dom.reach.get(base_key(image, q), ())
+                    wanted[q, base] = {(r - base) & 0xFFFF for r in reach} & INDEX
+                want = nsmallest(INDEXES, wanted[q, base], lambda w, i=index: (abs(w - i), w))
+                byte = loads.held(index, k)
+                srcs = [] if byte is None or byte in C.STACK else [(byte, 0)]
                 srcs += [(loc, changed[loc] - index) for loc in done if loc < REG]
-                for byte, shift in srcs:
-                    m, v0 = done.get(byte, (0, 0))
-                    rest = tuple(c for c in changes if c[0] != byte)
-                    for w in want:
-                        v = (w + shift) & 0xFF
-                        if (v ^ v0) & m == 0 and self._admits(byte, v):
-                            got[rest + ((byte, 0xFF, v),)] = None
+                moved.update(dict.fromkeys((b, (w + by) & 0xFF) for b, by in srcs for w in want))
+            got = []
+            for byte, v in moved:
+                m, v0 = done.get(byte, (0, 0))
+                if (v ^ v0) & m == 0 and self._admits(byte, v):
+                    got.append((*(c for c in changes if c[0] != byte), (byte, 0xFF, v)))
             got = [c for c in got if self._lands(src, cls, c, pcs)]
             if not got:
-                near = [a for a in dict.fromkeys(near) if a not in done]
-                near = [a for a in near if not C.STACK.start <= a < C.STACK.stop][:NEAR]
+                near = loads.near([k for _, k in misread], done)
                 got = self._searched((src, cls), changes, changed, pcs, near)
             out.update(dict.fromkeys(got))
         self.tried["arguments"] += len(out)
@@ -844,7 +879,7 @@ class _Search:
         if state is None or any(a in mine or not _left_alone(dom, image, state[0], a) for a in bad):
             return ()
         at, ea, loads = log
-        based = _based(*state, self.ctx.pc)
+        based = self.based = _based(*state, self.ctx.pc)
         if not (np.array_equal(based[0], at) and np.array_equal(based[2], ea)):
             return ()
         out = set()
