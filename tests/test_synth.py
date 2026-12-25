@@ -1257,7 +1257,7 @@ def test_synth_cost_counts_the_calls_and_compares_results(tmp_path, capsys, monk
     assert synth._way is way
     out = capsys.readouterr().out.splitlines()
     assert out[0] == "=== nested" and " ways 2," in out[1] and out[1].endswith("certified 2")
-    assert out[3].split()[:8] == ["side", "outcome", *synth_cost.TRIED]
+    assert out[3].split()[: 2 + len(synth_cost.TRIED)] == ["side", "outcome", *synth_cost.TRIED]
     assert [line.split()[1] for line in out[4:6]] == ["closed", "closed"]
     args = [str(saved), "--against", str(tmp_path / "a"), "--json"]
     assert synth_cost.main(args) == 0

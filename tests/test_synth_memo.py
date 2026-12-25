@@ -375,3 +375,55 @@ def test_a_search_keeps_a_situation_s_way_and_traces_a_known_side():
     assert ways.size == sum(M.way_bytes(k, v) for k, v in ways.kept.items()) > 0
     assert synth._Search((lab["br"], lab["hang"]), None, ctx).refusal(mem, regs, hang) == cycles
     assert ways.misses == 3
+
+
+#: A branch on a scratch byte play stores before a join it reads it after: eight calls apart in the entry of
+#: ``pad`` they read, two values of ``st`` among them. Its side reads at a base no song uses.
+SCRATCH = """
+play:   LDX cnt
+        LDA pad,X
+        INX
+        TXA
+        AND #7
+        STA cnt
+        LDX st
+        LDA next,X
+        STA st
+        STA scr
+        LDA cnt
+        AND #1
+        BEQ on
+        NOP
+on:     LDA scr
+        CMP #3
+br:     BEQ side
+        RTS
+side:   LDA $3000,X
+        STA $C001
+        RTS
+cnt:    .byte 0
+st:     .byte 1
+scr:    .byte 0
+next:   .byte 0,2,1
+pad:    .byte 0,0,0,0,0,0,0,0
+"""
+
+
+def test_a_change_is_tried_once_per_value_of_the_bits_deciding_the_branch(monkeypatch):
+    """The calls that hold one value in the bytes the branch depends on try each change
+    once between them, though its scratch byte keys every call apart, to the same end."""
+    img, lab = W.assemble(SCRATCH, 0x1000)
+    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
+
+    def side():
+        got = synth.synth([bytes(img)], lab["play"], [W.IO], facts, quiet=True)
+        return next(s for s in got.sides if s.branch == lab["br"])
+
+    once = side()
+    monkeypatch.setattr(synth, "DECIDING", ())
+    every = side()
+    assert once.outcome == every.outcome != "closed"
+    assert once.tried["keys"] == every.tried["keys"] == 8
+    assert every.tried["repeats"] == 0 < once.tried["repeats"]
+    assert every.tried["candidates"] == 4 * once.tried["candidates"] > 0
+    assert once.tried["repeats"] == every.tried["candidates"] - once.tried["candidates"]
