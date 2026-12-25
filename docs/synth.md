@@ -348,10 +348,14 @@ addresses marked volatile.
 
 ## Fixpoint
 
-After each round, the frontier, `stored_bits` and the unreachability proof are recomputed over
-`join` of the song facts and the synthetic ones so far; `stored_bits` only when a round
-accepted a run, starting from its last result (`start`), since added code only adds stores;
-the proof only of the sides still tried (`only`).
+After each round, the frontier, `stored_bits` and the unreachability proof are computed over
+the song facts with every synthetic one so far, to which a round adds the runs the one before
+accepted (`synthjoin.Joined`); `stored_bits` only when a round accepted a run, starting from its
+last result (`start`), since added code only adds stores; the proof only of the sides still
+tried (`only`), and the bound of a dispatch's operand bytes only where a side needs a value there
+that the image does not hold. A side's need is worked out from what `need` reads of the joined
+code alone (`Joined.needing`): the edges into its chain, the instructions holding a byte the
+chain names or setting the decimal flag, and the values fetched there.
 The domain's bounds are that first result. Accepted states
 become situations. Sides still `unread` or `open` are tried again from the new situations
 only. The rounds end when one accepts nothing.
@@ -360,8 +364,9 @@ only. The rounds end when one accepts nothing.
 
 A pass differs from the one before only in the domain's played-dependent answers (`stored`,
 `held`, `song`, `init`, `fixed`, `kept`). `synthmemo.Memo` keeps each side's steps (one carry
-and search per round), its needs (per side, executed code, edges and fetches; the covers of
-a relation shared by a side's needs of the same chain, roots and bytes). A later pass reuses a side's step where every earlier step of the side was
+and search per round), its needs (per side and what of the code it reads; the covers of
+a relation shared by a side's needs of the same chain, roots and bytes). A later pass reuses
+a side's step where every earlier step of the side was
 reused and the step's inputs are unchanged: its need, the closings it carries from (those
 whose copy it is), the entry registers, and the sources it searched (all of them where it
 carried a closing). What the step asked is noted: the native search's questions of the values
@@ -378,8 +383,9 @@ past `RUN_BYTES` of results.
 The stores of each handler the selector tier looks into (`_handler_stores`) are kept per
 handler, dropped with the image or `written`.
 Stored bits (`stored_bits` of the domain and of each round, and the bound of the dispatch
-proof) are solved once per their inputs: the executed code, edges and fetches, the stored and
-fixed bytes, the reads, writes and start where given (`Memo.solve`, `domain(solved=)`).
+proof) and the unreachability proof are solved once per their inputs: the executed code, edges
+and fetches, the stored and fixed bytes, the reads, writes, start, stored bits and sides asked
+where given (`Memo.solve`, `domain(solved=)`).
 
 ## The facts
 
