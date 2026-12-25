@@ -198,14 +198,16 @@ class Runs:
 
 class Memo:
     """Steps, needs, taints, runs, ways (:func:`awhbitahl.synth._way`), handlers' stores
-    (:func:`awhbitahl.synth._stores_of`) and stored bits (``solved``, by their inputs) of one
-    synth, kept from each pass for the next."""
+    (:func:`awhbitahl.synth._stores_of`), stored bits (``solved``, by their inputs) and the
+    ``covers`` of needs alike (:func:`awhbitahl.synth._need`) of one synth, kept from each pass
+    for the next."""
 
     def __init__(self):
         self.runs, self.handlers, self.solved = Runs(), {}, {}
         self.ways = Runs(weigh=way_bytes)
         self.steps, self.next, self.needs, self.taints = {}, {}, {}, {}
         self.dom, self.diff, self.at, self.chained, self.copies = None, None, {}, {}, {}
+        self.covers = {}
         self.variable, self.varied = None, None
         self.reused, self.searched, self.misses = [], [], []
 

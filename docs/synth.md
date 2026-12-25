@@ -92,7 +92,13 @@ In each situation, the needed bits come from two sources:
   root the address the call reads there, a `register` root the register at entry. A root the
   call stores before it reads is not changed at entry.
 - The data and address taint of the branch's way at call entry (`native.Learner`, with no
-  control dependences, by bits), over the variable bytes and the registers.
+  control dependences, by bits), over the variable bytes and the registers. Where the side's
+  roots are all cells that the call stores before it reads, each only by instructions storing a
+  constant or a value made from the cell itself (a mask set, then shifted once per voice), the
+  taint is empty and is not learned (`synthconstant`). The code shows which stores those are: a
+  stored register is followed back over the one instruction run before each to where constants
+  set it, and a join, a varying or patched byte or any other input leaves the taint to the
+  learner.
 
 Candidates are tried in this order, fewest bits first, after the changes carried from a closed
 side the side's chain is a copy of (*Copies*):
@@ -348,7 +354,8 @@ only. The rounds end when one accepts nothing.
 
 A pass differs from the one before only in the domain's played-dependent answers (`stored`,
 `held`, `song`, `init`, `fixed`, `kept`). `synthmemo.Memo` keeps each side's steps (one carry
-and search per round), its needs (per side, executed code, edges and fetches) and taints (per
+and search per round), its needs (per side, executed code, edges and fetches; the covers of
+a relation shared by a side's needs of the same chain, roots and bytes) and taints (per
 situation and the variability of the bytes its call reads and fetches, the only ones the
 learner asks). A later pass reuses a side's step where every earlier step of the side was
 reused and the step's inputs are unchanged: its need, the closings it carries from (those
