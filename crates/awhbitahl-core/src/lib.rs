@@ -21,6 +21,7 @@ pub mod search;
 pub mod situations;
 pub mod slice;
 pub mod taint;
+pub mod watch;
 pub mod ways;
 
 pub use census::Census;

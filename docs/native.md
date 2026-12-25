@@ -27,6 +27,7 @@ drive at a time; another, from a thread or a callback, raises `RuntimeError`. Ev
 | `crates/awhbitahl-core/src/planned.rs` | `Observation`: one run of the calls cut into segments, its columns and classes, and units closed over it ([planned.md](planned.md)). |
 | `crates/awhbitahl-core/src/compose.rs` | the segment runner `planned.rs` runs a unit's segments by, and what the runs note. |
 | `crates/awhbitahl-core/src/ways.rs` | `call_edges`: one call's control edges, a call whose state repeats ended without running its budget out. |
+| `crates/awhbitahl-core/src/watch.rs` | `Watch`: the fold of a free run's instruction and access rings; `Groups`: distinct members by group, in order of first sight. |
 | `crates/awhbitahl-core/src/flow.rs` | Per-opcode data flow for the drivers: cloudchaymber's `cloudchaymber-sem` table. |
 | `crates/awhbitahl-core/examples/calls.rs` | calls per second plain, by census and by a census-driven `Learn`. |
 | `crates/awhbitahl-py` | PyO3 extension `awhbitahl._native`: `Core` and the classes below. |
@@ -163,3 +164,20 @@ The search of [synth.md](synth.md#candidates) runs over these:
 `periods_of(rows, subsets, workers=1)` accepts a positive keyword-only worker count.
 Independent batches share read-only columns and return results in input order. Use
 multiple workers for large batches. Each worker needs its own repeat lookup table.
+
+## Watching a free run
+
+`Watch(table, devices, cart, sid, sentinel, frame)` folds the records of vagrant-moses'
+instruction and access rings ([trace.md](trace.md#free-running)) for `awhbitahl._run_watch`.
+`take(rows, bus, marks, origin, last)` reads each record of a batch once. An instruction is
+observed where the last of `marks`, `(cycle, open)`, at or before its start is open and it is
+not at `sentinel`; an access belongs to the instruction it started in, and those of the batch's
+last instruction wait for the next take unless it is the `last`. `rows()` gives the distinct
+`edges`, `fetches`, `accesses`, `cart_reads` and `io` rows, each packed in a uint64, ascending,
+`entered()` the first instruction after each interrupt vector read and `sid()` the last value
+written to each SID register.
+
+`Copies(fields, memory, cart, loaders, kernal)` folds the copy log for `awhbitahl.copies`:
+`read(log)` gives the cycles of the copies from memory to RAM, `keep(mappings)` keeps those
+whose mapping is not -1, and `pairs()` gives the distinct pairs per store and per cartridge
+load. Both classes raise `ValueError` for records whose fields are not where they read them.
