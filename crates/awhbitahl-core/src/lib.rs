@@ -5,7 +5,7 @@
 //! [`period`] finds where a trajectory repeats; [`planned`] observes the calls once and proves
 //! the model it chooses, running unit segments by [`compose`]'s runner; [`facts`] replays
 //! calls for the facts of cells and slots; [`graph`] condenses a dependence graph to its
-//! strongly connected components.
+//! strongly connected components; [`ways`] gives one call's control edges.
 
 pub mod census;
 pub mod compose;
@@ -16,6 +16,7 @@ pub mod orbit;
 pub mod period;
 pub mod planned;
 pub mod taint;
+pub mod ways;
 
 pub use census::Census;
 pub use facts::{
@@ -28,3 +29,4 @@ pub use period::{periods, Period};
 pub use taint::{
     cells_digest, learn, trajectory, CellSpans, Learn, Learned, CONST, REG, STATE_REGS,
 };
+pub use ways::call_edges;

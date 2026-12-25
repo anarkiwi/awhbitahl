@@ -16,8 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use awhbitahl_core::{
-    cells_digest, orbit, periods, slot_calls, stored_calls, trajectory, value_calls, CellSpans,
-    Census, End, Graph, Learn, Opcodes, Placed, Slots, Stored, Valued, CONST, REG,
+    call_edges, cells_digest, orbit, periods, slot_calls, stored_calls, trajectory, value_calls,
+    CellSpans, Census, End, Graph, Learn, Opcodes, Placed, Slots, Stored, Valued, CONST, REG,
 };
 use jennings_core::flat::{Access, Hooks, WATCHES};
 use jennings_core::{
@@ -605,6 +605,27 @@ impl Core {
             ))
         })?;
         Ok(reason(r))
+    }
+
+    /// One call of `pc` with `acc` (as `run_to_rts`) on plain memory: `(stop, edges)`, `stop`
+    /// "sp" unless it ended otherwise and `edges` the distinct `pc << 16 | next` of its
+    /// consecutive instructions, ascending little-endian uint64. A call whose registers and
+    /// memory repeat is not run on to `max_cycles`; it ends as if it were
+    /// (`awhbitahl_core::call_edges`).
+    fn call_edges<'py>(
+        &self,
+        py: Python<'py>,
+        pc: u16,
+        acc: i64,
+        max_cycles: u64,
+    ) -> PyResult<(&'static str, Bound<'py, PyBytes>)> {
+        let got = self.drive(py, true, |cpu, bus, stop| {
+            let stopped = || stop.load(Ordering::Relaxed) && stop.swap(false, Ordering::Relaxed);
+            RamBus::of(bus.mem)
+                .map(|mut ram| call_edges(cpu, &mut ram, pc, acc as u8, max_cycles, stopped))
+        })?;
+        let (stop, edges) = got.ok_or_else(plain)?;
+        Ok((reason(stop), PyBytes::new(py, &le(&edges))))
     }
 
     /// Calls of `pc` with `acc` (each as `run_to_rts`) repeated until the state a call starts

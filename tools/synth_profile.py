@@ -29,6 +29,7 @@ TIMED = (
     (FR, "need", "need"),
     (synth, "_taint", "taint"),
     (synth, "_run", "run"),
+    (synth, "_way", "way"),
     (synth, "_based", "based"),
     (synth, "certify_call", "certify"),
     (synth._Search, "situations", "situations"),
@@ -153,8 +154,9 @@ def main(argv=None):
     prof.disable()
     took = time.perf_counter() - start
     print(f"synth {took:.1f}s phases {got.time}")
-    runs = probe.memo.runs
-    print(f"runs kept: {runs.hits} hits, {runs.misses} misses, {len(runs.kept)} kept")
+    for name in ("runs", "ways"):
+        kept = getattr(probe.memo, name)
+        print(f"{name} kept: {kept.hits} hits, {kept.misses} misses, {len(kept.kept)} kept")
     for p, (reused, missed) in enumerate(zip(probe.memo.reused, probe.memo.misses), 1):
         print(f"pass {p}: {len(reused)} sides' steps reused; not reused {dict(missed)}")
     probe.report(sys.stdout)

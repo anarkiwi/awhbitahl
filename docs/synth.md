@@ -205,6 +205,13 @@ The candidate's call is run once and checked in this order:
    stores are variable state; a store through an index or a pointer that no song makes
    stays refused.
 
+Checks 1 and 2 are made first, from the call's control edges alone (`synth._way`, over
+`native.MPU.call_edges`): no trace or access log is built for a call they refuse, and a call
+whose registers and memory repeat, which can never return, is not run on to `MAX_CYCLES`. The
+answers are those of the traced call: the repeat's remaining periods are counted, so the call
+ends at the instruction the cycle budget ends it at. Only a call that takes the side and
+returns is traced for checks 3 to 5.
+
 Only then is the call certified (`synth.certify_call`): run again from the stored state and
 seen alike, event for event. A refused candidate is never certified.
 
@@ -349,6 +356,10 @@ kept state. Any other domain field differing drops every step.
 Runs are kept too (`synthmemo.Runs`): a search's run of changes on a situation by the
 situation (its source's signature and class), its registers, the changes, the entry and the
 cycle budget, the least recently used dropped past `RUN_BYTES` of results.
+The ways are kept beside them (`Memo.ways`): per the same key, the call's edges the song set
+never takes and whether it returned, which answer checks 1 and 2 of *Accepting a run* for any
+side. They are small, so a later pass or a sibling side asks few calls again; they are dropped
+the same way past `RUN_BYTES` of keys and edges (`synthmemo.way_bytes`).
 The stores of each handler the selector tier looks into (`_handler_stores`) are kept per
 handler, dropped with the image or `written`.
 Stored bits (`stored_bits` of the domain and of each round, and the bound of the dispatch
@@ -412,7 +423,12 @@ the outcome as `synth.explain` gives it; `--out` pickles the result for `tools/f
 `tools/synth_profile.py` runs it once on a saved song set with the domain, frontier, proof,
 `stored_bits`, need, situations, taint, each tier, runs and certification timed and counted
 per fixpoint pass and round, the sides each pass searches that the one before had decided,
-and cProfile's top functions (`--dump` saves the stats).
+what the runs and ways kept answered, and cProfile's top functions (`--dump` saves the stats).
+`tools/synth_cost.py` runs it on saved song sets and prints the calls it ran (traced plays,
+ways, based plays, taints and certifications) and each side's outcome, tries and seconds per
+phase, costliest first; `--out DIR` pickles each result and `--against DIR` compares it with
+one pickled before, timings apart (sides, runs, facts, their join, rounds and evidence), naming
+what differs with exit code 1.
 `tools/synth_sets.py` saves synth's arguments where a caller such as a lift runs it
 (`capture`), in the form `synth_report.load` reads, and prints every side's explain record of
 saved sets.

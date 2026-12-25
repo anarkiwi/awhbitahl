@@ -95,7 +95,7 @@ def machine_of(machine):
 def mpu_of(state=None):
     """An :class:`MPU` over ``state``: an :class:`MPU` as it is, a ``NativeMPU`` wrapped, a
     new ``NativeMPU`` on a :class:`~jennings.memory.NativeMemory` itself, or on a copy of
-    ``state`` (64 KiB of RAM, zeros where None)."""
+    ``state`` (the whole RAM, zeros where None)."""
     if isinstance(state, MPU):
         return state
     if isinstance(state, NativeMPU):
@@ -157,6 +157,13 @@ class MPU:
         )
         cost.ran(self, "orbit", min(states, limit))
         return end, states, memoryview(acc_log).cast("Q"), memoryview(edges).cast("Q")
+
+    def call_edges(self, pc, acc, max_cycles):
+        """``(stop, edges)``: one call of ``pc`` with ``acc`` (as ``run_to_rts``) on plain
+        memory, ``stop`` ``"sp"`` unless it ended otherwise and ``edges`` the distinct ``pc <<
+        16 | next`` of its consecutive instructions, ascending little-endian uint64 bytes. A
+        call whose registers and memory repeat ends as at ``max_cycles`` without running on."""
+        return self._core.call_edges(pc, acc, max_cycles)
 
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments
     def trajectory(self, pc, acc, max_cycles, calls, cells, remap=None):
