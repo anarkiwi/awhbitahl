@@ -35,6 +35,7 @@ first = runfacts.certify(mems, play, volatile, calls=4096)   # the first 4,096 c
 | `awhbitahl.planned`, `awhbitahl.observe` | one observation of the calls, a model of what it shows and the one proof it chooses ([docs/planned.md](docs/planned.md)) |
 | `awhbitahl.synth` | synthetic facts: the frontier sides the song set leaves unrun, each closed by a certified run from a state with only its needed bits changed, proven unreachable by the code alone, needing an unread byte, or open ([docs/synth.md](docs/synth.md)) |
 | `awhbitahl.synthdomain` | what a synthetic state may change and where its runs may load and store: the song set's footprint, stored values and memory-model bounds ([docs/synth.md](docs/synth.md)) |
+| `awhbitahl.synthjoin` | the song facts joined with synth's accepted runs, each added once, and the proofs over them ([docs/synth.md](docs/synth.md#fixpoint)) |
 | `awhbitahl.synthcopies` | copies of a closed side's chain at other addresses and the locations its changes map to there ([docs/synth.md](docs/synth.md#copies)) |
 | `awhbitahl.factsources` | which start states and synthetic runs give each fact, what one origin alone gives, why synth may vary a byte, and two facts compared; `tools/facts_where.py`, `tools/facts_diff.py` ([docs/factsources.md](docs/factsources.md)) |
 | `awhbitahl.cost` | deterministic counts of a certification's work per state: calls observed, situations run and discarded, refinements; `tools/facts_cost.py` ([docs/cost.md](docs/cost.md)) |

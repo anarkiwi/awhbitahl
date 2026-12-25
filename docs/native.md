@@ -27,6 +27,7 @@ drive at a time; another, from a thread or a callback, raises `RuntimeError`. Ev
 | `crates/awhbitahl-core/src/planned.rs` | `Observation`: one run of the calls cut into segments, its columns and classes, and units closed over it ([planned.md](planned.md)). |
 | `crates/awhbitahl-core/src/compose.rs` | the segment runner `planned.rs` runs a unit's segments by, and what the runs note. |
 | `crates/awhbitahl-core/src/ways.rs` | `call_edges`: one call's control edges, a call whose state repeats ended without running its budget out. |
+| `crates/awhbitahl-core/src/watch.rs` | `Watch`: the fold of a free run's instruction and access rings; `Groups`: distinct members by group, in order of first sight. |
 | `crates/awhbitahl-core/src/flow.rs` | Per-opcode data flow for the drivers: cloudchaymber's `cloudchaymber-sem` table. |
 | `crates/awhbitahl-core/examples/calls.rs` | calls per second plain, by census and by a census-driven `Learn`. |
 | `crates/awhbitahl-py` | PyO3 extension `awhbitahl._native`: `Core` and the classes below. |
@@ -132,8 +133,51 @@ through `RamBus`, its RAM without page checks, and on any other through its hook
 [coverage.md](coverage.md#the-learners-taint).
 
 
+### Search
+
+The search of [synth.md](synth.md#candidates) runs over these:
+
+- `Situations`: entry states of one routine's calls, each as the bytes in which it differs from
+  one base image and its registers, with the accesses and distinct instructions of its call.
+  `of_census(image, census, pc, max_cycles)` takes the first call of each class of a census,
+  `of_entries(entries, pc, max_cycles)` memories and registers given.
+- `Engine(pc, max_cycles)`: runs calls from situations with some bytes changed. One memory
+  serves every call: the bytes a call writes are put back after it, and going from one
+  situation to the next writes only the bytes they differ in. `way` tells whether a call goes
+  from one instruction to another and returns; a call whose registers and memory repeat ends
+  there. `bits` gives the entry bits a branch's way depends
+  on: what a `Learner` with bits and no control dependences has for that branch's control site
+  in that call, found for it alone. The bit rules compose, so the call is run once noting which
+  bits of each location depend on any entry bit (which settles the gates) and read backwards
+  from the branch (`awhbitahl_core::slice`). `lands` tells whether a call takes a side,
+  returns and reads within `Bounds` at given loads.
+- `Values`: per byte, the values an entry may hold there.
+- `Bounds`: where a call may load, per address and instruction: a candidate whose call takes
+  the side and returns but certainly loads outside is refused natively.
+- `Need`: a side's roots, cubes, relation and bases as the search reads them.
+- `Search(side)`: `begin` a step, `start` a source, then `next` until None: the next
+  candidate whose call takes the side and returns. `noted()` is what the step rests on, and
+  `Noted.stale` whether that has changed.
+
 ### Parallel projections
 
 `periods_of(rows, subsets, workers=1)` accepts a positive keyword-only worker count.
 Independent batches share read-only columns and return results in input order. Use
 multiple workers for large batches. Each worker needs its own repeat lookup table.
+
+## Watching a free run
+
+`Watch(table, devices, cart, sid, sentinel, frame)` folds the records of vagrant-moses'
+instruction and access rings ([trace.md](trace.md#free-running)) for `awhbitahl._run_watch`.
+`take(rows, bus, marks, origin, last)` reads each record of a batch once. An instruction is
+observed where the last of `marks`, `(cycle, open)`, at or before its start is open and it is
+not at `sentinel`; an access belongs to the instruction it started in, and those of the batch's
+last instruction wait for the next take unless it is the `last`. `rows()` gives the distinct
+`edges`, `fetches`, `accesses`, `cart_reads` and `io` rows, each packed in a uint64, ascending,
+`entered()` the first instruction after each interrupt vector read and `sid()` the last value
+written to each SID register.
+
+`Copies(fields, memory, cart, loaders, kernal)` folds the copy log for `awhbitahl.copies`:
+`read(log)` gives the cycles of the copies from memory to RAM, `keep(mappings)` keeps those
+whose mapping is not -1, and `pairs()` gives the distinct pairs per store and per cartridge
+load. Both classes raise `ValueError` for records whose fields are not where they read them.

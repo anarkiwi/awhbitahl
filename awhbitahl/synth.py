@@ -5,6 +5,7 @@ Every frontier side ends closed, unreachable, needing a byte no state reads, or 
 (docs/synth.md)."""
 
 import dataclasses
+import functools
 import hashlib
 import time
 from contextlib import contextmanager
@@ -31,14 +32,14 @@ from awhbitahl import planned as P
 from awhbitahl import runfacts as R
 from awhbitahl import synthconstant as K
 from awhbitahl import synthexplain
+from awhbitahl import synthjoin as J
 from awhbitahl import synthmemo as M
 from awhbitahl.facts import MAX_CYCLES, Facts, Unproven, footprint, kept_scratch, merge
 from awhbitahl.layout import NO_DATA, ROOT_REGS, TAINT_REGS, access_fields, bitsets, flat
-from awhbitahl.native import REG, Learner, Valued, mpu_of
+from awhbitahl.native import REG, Bounds, Engine, Need, Search, Situations, Valued, Values, mpu_of
 from awhbitahl.synthcopies import Closing, copy_of, mapped
 from awhbitahl.synthdomain import (
     Domain,
-    accesses_of,
     base_key,
     dispatched,
     domain,
@@ -46,7 +47,7 @@ from awhbitahl.synthdomain import (
     proof_args,
     selected,
 )
-from awhbitahl.synthexplain import GROUPS, Evidence
+from awhbitahl.synthexplain import Evidence
 
 __all__ = [
     "ASSUMED",
@@ -70,9 +71,8 @@ ASSUMED = R.ASSUMED + (
 )
 #: Per register location of the taint that a state may change, ``(register, bit of P)``.
 REGISTERS = TAINT_REGS
-TIERS = 6
-#: The tiers whose changes are to what decides the side's way: a situation repeats another's.
-DECIDING = (1, 2, 3)
+#: The tiers after the native search's, 4 and on, each a method of :class:`_Search`.
+LATE = ("selected", "arguments")
 #: The most selector bytes in a row the selector tier sets.
 SELECTS = 3
 #: The most candidates refused for their reads a side keeps for the argument tier, and the
@@ -89,10 +89,13 @@ _DIRECT = {"zp": 2, "abs": 3}
 _NAMED = np.array([OPCODES[o][1] in _DIRECT if o in OPCODES else False for o in range(256)])
 #: The phases :func:`synth` times.
 PHASES = ("need", "situations", "candidates", "runs", "certification", "frontier")
+_VOLATILE = "loads a volatile address"
 _READS = "reads outside the song set"
 _MISSES = "does not take the side"
 _STORES = "stores outside play's stores and objects"
 _CYCLES = "does not return within the cycle budget"
+#: The native search's counts of the candidates it refused, by what refused them.
+_NATIVE = {"misses": _MISSES, "cycles": _CYCLES, "volatile": _VOLATILE, "reads": _READS}
 #: The mnemonics that end straight-line code besides the branches.
 _ENDS = frozenset(("BRK", "JAM", "JMP", "JSR", "RTI", "RTS"))
 
@@ -174,37 +177,12 @@ def _run(mem, regs, pc):
     return np.asarray(trace.pc, np.int64), np.asarray(log, np.int64), m.pc == 2
 
 
-def _way(mem, regs, pc, known=frozenset()):
-    """``(edges, returned)`` of one call of ``pc`` from ``mem`` and ``regs``, as :func:`_run`
-    runs it: the ``pc << 16 | next`` of its consecutive instructions that are not in ``known``,
-    ascending, and whether it returned. A call whose state repeats is not run to its budget."""
-    m = _machine(mem, regs)
-    edges = np.frombuffer(m.call_edges(pc, 0, MAX_CYCLES)[1], np.uint64).tolist()
-    return tuple(e for e in edges if e not in known), m.pc == 2
-
-
 def _based(mem, regs, pc):
     """``(pc, store, addr, base)`` per data access of one call of ``pc`` from ``mem`` and
     ``regs``: ``base`` an indexed mode's operand, ``(zp),Y``'s pointer word, else ``addr``."""
     _, log, bases = _machine(mem, regs).run_to_rts_accesses(pc, 0, MAX_CYCLES, bases=True)
     at, store, ea = access_fields(np.asarray(log, np.int64))
     return at, store, ea, np.asarray(bases, np.int64)
-
-
-def _taint(mem, regs, pc, variable):
-    """``{branch: {loc: bits}}``: the entry bits of the ``variable`` bytes and the registers
-    each branch's way depends on in the call from ``mem`` and ``regs``, by data and address."""
-    learner = Learner({}, list(variable) + [C.STACK], bits=True)
-    _machine(mem, regs).learn(learner, pc, 0, MAX_CYCLES, 1)
-    sites = np.frombuffer(learner.learned()["bit_sites"], np.uint64).astype(np.int64)
-    sites = sites[sites >> 26 & 3 == 2]
-    out = {}
-    for b, loc, bits in zip(
-        (sites >> 28).tolist(), (sites >> 8 & 0x3FFFF).tolist(), (sites & 0xFF).tolist()
-    ):
-        mine = out.setdefault(b, {})
-        mine[loc] = mine.get(loc, 0) | bits
-    return out
 
 
 def certify_call(state, pc, volatile, regs=(0, 0, 0)):  # pylint: disable=too-many-locals
@@ -324,161 +302,66 @@ class _Clock:
                 side[phase] = side.get(phase, 0.0) + took
 
 
-def _paged(counts):
-    """``(starts, ends)`` of a log of calls' accesses, ``counts`` per call."""
-    counts = np.asarray(counts, np.int64)
-    ends = np.cumsum(counts)
-    return ends - counts, ends
-
-
-def _fields(log):
-    """``(pc, store, addr)`` of an access log (:func:`~awhbitahl.layout.access_key`), as
-    uint16, bool and uint16, taken from its little-endian 16-bit words."""
-    words = np.ascontiguousarray(log).view(np.uint16).reshape(-1, 4)
-    pcs = words[:, 1] >> 1
-    pcs |= words[:, 2] << 15
-    return pcs, (words[:, 1] & 1).astype(bool), words[:, 0].copy()
-
-
-def _traced(m, pc):
-    """``(pcs, log)``: the instruction trace and access log of one call of ``pc`` on ``m``."""
-    trace, log = m.run_to_rts_accesses(pc, 0, MAX_CYCLES)
-    return trace.pc, log
-
-
 def _owners(ends, at):
     """The classes, ascending, holding positions ``at`` of a log paged at ``ends``."""
     return np.unique(np.searchsorted(ends, at, side="right")).tolist()
 
 
-class _Log:
-    """Calls' accesses as uint16 pc, bool store and uint16 addr arrays, paged by call, with
-    each call's distinct instructions; gathered call by call, joined in blocks, then kind by
-    kind."""
-
-    BLOCK = 4096
-    KINDS = (np.uint16, bool, np.uint16, np.uint16)
-
-    def __init__(self):
-        self.calls, self.blocks, self.counts = [], tuple([] for _ in self.KINDS), ([], [])
-
-    def add(self, trace, log):
-        """Add one call's instruction ``trace`` and access ``log``."""
-        pcs, store, addr = _fields(np.asarray(log))
-        ran = np.unique(np.asarray(trace)).astype(np.uint16, copy=False)
-        self.calls.append((pcs, store, addr, ran))
-        self.counts[0].append(pcs.size)
-        self.counts[1].append(ran.size)
-        if len(self.calls) == self.BLOCK:
-            self._block()
-
-    def _block(self):
-        for k, parts in enumerate(self.blocks):
-            if self.calls:
-                parts.append(np.concatenate([c[k] for c in self.calls]))
-        self.calls = []
-
-    def done(self):
-        """``(pcs, store, addr, starts, ends, traced)``: the calls' accesses as fields, where
-        each call's start and end, and ``(instructions, ends)`` of their traces."""
-        self._block()
-        pcs, store, addr, ran = (self._joined(k) for k in range(len(self.KINDS)))
-        return pcs, store, addr, *_paged(self.counts[0]), (ran, _paged(self.counts[1])[1])
-
-    def _joined(self, k):
-        """The blocks of kind ``k`` joined, then let go."""
-        parts = self.blocks[k]
-        out = np.concatenate(parts) if parts else np.zeros(0, self.KINDS[k])
-        parts.clear()
-        return out
-
-
 class _Source:
-    """A start state's certified calls as situations: the census of its certificate's calls
-    holds each class's first call's entry state, restored on demand, and its accesses and
-    instructions, run class by class; also the registers calls are entered with."""
+    """The entry states of certified calls as situations (:class:`~awhbitahl.native.Situations`),
+    each with its call's accesses and instructions, and the values calls are entered with per
+    register location. ``signature`` tells two sources apart: the label and, for a synthetic
+    call, its state."""
 
-    def __init__(self, label, mem, pc, calls):
-        self.label, self.pc = label, pc
-        ran = C.Calls(mem, pc, list(REGISTERS), max_cycles=MAX_CYCLES).run(max(calls, 1))
-        self.census, self.m = ran.census, C.machine(mem)
-        rows = ran.rows()
-        self.regs = {loc: set(rows[:, k].tolist()) for k, loc in enumerate(REGISTERS)}
-        log = _Log()
-        for cls in tqdm(range(self.census.classes), desc="classes", unit="class", leave=False):
-            self.m.restore(self.census, cls)
-            log.add(*_traced(self.m, pc))
-        self.pcs, self.store, self.addr, self.starts, self.ends, self.traced = log.done()
-        self.peeked, self.branches = {}, {}
+    def __init__(self, label, situations, regs, state=()):
+        self.label, self.situations, self.regs = label, situations, regs
+        self.signature = (label, *state)
+
+    @functools.cached_property
+    def _log(self):
+        pcs, store, addr, ends = self.situations.accesses()
+        return (
+            np.frombuffer(pcs, np.uint16),
+            np.frombuffer(store, bool),
+            np.frombuffer(addr, np.uint16),
+            np.frombuffer(ends, np.uint64).astype(np.int64),
+        )
+
+    pcs = property(lambda self: self._log[0])
+    store = property(lambda self: self._log[1])
+    addr = property(lambda self: self._log[2])
+    ends = property(lambda self: self._log[3])
+
+    def call(self, cls):
+        """``(pcs, store, addr)`` of situation ``cls``'s call."""
+        at = slice(int(self.ends[cls - 1]) if cls else 0, int(self.ends[cls]))
+        return self.pcs[at], self.store[at], self.addr[at]
 
     def accesses(self, cls):
-        """The access log of class ``cls``'s first call."""
-        at = slice(self.starts[cls], self.ends[cls])
-        pcs, store, addr = (f[at].astype(np.int64) for f in (self.pcs, self.store, self.addr))
+        """The access log of situation ``cls``'s call."""
+        pcs, store, addr = (f.astype(np.int64) for f in self.call(cls))
         return pcs << 17 | store << 16 | addr
 
-    def reaching(self, pcs, branch):
-        """The classes whose call makes a data access at one of ``pcs``, or with none given,
-        executes ``branch``."""
-        if pcs:
-            hit = np.zeros(0x10000, bool)
-            hit[sorted(pcs)] = True
-            return _owners(self.ends, np.flatnonzero(hit[self.pcs]))
-        if branch not in self.branches:
-            ran, ends = self.traced
-            self.branches[branch] = _owners(ends, np.flatnonzero(ran == branch))
-        return self.branches[branch]
-
-    def _entry(self, cls):
-        """The machine's memory and ``(x, y, p)`` restored to class ``cls``'s entry."""
-        self.m.restore(self.census, cls)
-        return self.m.mpu.memory, (self.m.mpu.x, self.m.mpu.y, self.m.mpu.p)
-
-    def peek(self, cls, locs):
-        """The values of ``locs`` (addresses and register locations) at class ``cls``'s
-        entry, each restored once."""
-        got = self.peeked.setdefault(cls, {})
-        miss = [loc for loc in locs if loc not in got]
-        if miss:
-            mem, regs = self._entry(cls)
-            got.update((loc, _value(mem, regs, loc)) for loc in miss)
-        return [got[loc] for loc in locs]
-
     def situation(self, cls):
-        """``(mem, (x, y, p))`` at the entry of class ``cls``'s first call."""
-        mem, regs = self._entry(cls)
-        return flat(mem), regs
+        """``(mem, (x, y, p))`` of situation ``cls``."""
+        return self.situations.memory(cls), self.situations.regs(cls)
 
 
-class _Units(_Source):
-    """A start state certified with a closed unit, as situations taken from the classes of run
-    its one observation and closures met: each class's first run's feed laid on the image as a
-    call's entry, entered with that run's registers where it starts a call. No call is replayed."""
+def _censused(label, mem, pc, calls):
+    """A start state's certified calls as situations: the first call of each class of its
+    certificate's calls."""
+    ran = C.Calls(mem, pc, list(REGISTERS), max_cycles=MAX_CYCLES).run(max(calls, 1))
+    rows = ran.rows()
+    regs = {loc: set(rows[:, k].tolist()) for k, loc in enumerate(REGISTERS)}
+    return _Source(label, Situations.of_census(mem, ran.census, pc, MAX_CYCLES), regs)
 
-    # pylint: disable-next=super-init-not-called
-    def __init__(self, label, mem, pc, volatile):
-        self.label, self.pc = label, pc
-        seen = P._one(mem, pc, volatile, P.LIMIT)[1]  # pylint: disable=protected-access
-        self.entries, log, at = [], _Log(), {}
-        for got in tqdm(_entries(seen), desc="situations", unit="situation", leave=False):
-            if got in at:
-                continue
-            at[got] = len(self.entries)
-            log.add(*_traced(_machine(*got), pc))
-            self.entries.append(got)
-        self.regs = {}
-        for _, regs in self.entries:
-            for loc, (r, bit) in REGISTERS.items():
-                v = regs["xyp".index(r)]
-                self.regs.setdefault(loc, set()).add(v if bit is None else v >> bit & 1)
-        self.pcs, self.store, self.addr, self.starts, self.ends, self.traced = log.done()
-        self.peeked, self.branches = {}, {}
 
-    def _entry(self, cls):
-        return self.entries[cls]
-
-    def situation(self, cls):
-        return self.entries[cls]
+def _entered(label, entries, pc, state=()):
+    """The ``entries`` ``(mem, (x, y, p))`` as situations."""
+    regs = {
+        loc: {_value(None, at, loc) for at in {regs for _, regs in entries}} for loc in REGISTERS
+    }
+    return _Source(label, Situations.of_entries(entries, pc, MAX_CYCLES), regs, state)
 
 
 def _xyp(regs):
@@ -506,42 +389,14 @@ def _entries(seen):
     return out
 
 
-class _Call:
-    """An accepted synthetic state as a source: its one certified call."""
-
-    def __init__(self, label, mem, regs, pc):
-        self.label, self.mem, self.state_regs = label, mem, regs
-        pcs, self.log, _ = _run(mem, regs, pc)
-        self.pcs, self.store, self.addr = _fields(self.log)
-        self.starts, self.ends = _paged([self.log.size])
-        self.executed = set(pcs.tolist())
-        names = {"x": regs[0], "y": regs[1], "p": regs[2]}
-        self.regs = {
-            loc: {names[r] if bit is None else names[r] >> bit & 1}
-            for loc, (r, bit) in REGISTERS.items()
-        }
-
-    def accesses(self, cls):  # pylint: disable=unused-argument
-        return self.log
-
-    def reaching(self, pcs, branch):
-        if pcs:
-            return [0] if np.isin(self.pcs, sorted(pcs)).any() else []
-        return [0] if branch in self.executed else []
-
-    def peek(self, cls, locs):  # pylint: disable=unused-argument
-        return [_value(self.mem, self.state_regs, loc) for loc in locs]
-
-    def situation(self, cls):  # pylint: disable=unused-argument
-        return self.mem, self.state_regs
-
-
 def _source(label, mem, pc, record, volatile):
-    """The situations of a start state from its certificate ``record``: taken from the units
-    where a closed unit certified it, else from its certified calls."""
+    """The situations of a start state from its certificate ``record``: where a closed unit
+    certified it, each distinct entry of the classes of run its one observation and closures
+    met (:func:`_entries`), no call replayed; else its certified calls."""
     if record.get("closed"):
-        return _Units(label, mem, pc, volatile)
-    return _Source(label, mem, pc, record["calls"])
+        seen = P._one(mem, pc, volatile, P.LIMIT)[1]  # pylint: disable=protected-access
+        return _entered(label, list(dict.fromkeys(_entries(seen))), pc)
+    return _censused(label, mem, pc, record["calls"])
 
 
 class _Covers:
@@ -583,13 +438,13 @@ class _Context(NamedTuple):
     volatile: tuple
     dom: Domain
     entry_regs: dict
-    variable: list
+    values: Values
+    bounds: Bounds
+    engine: Engine
     bases: dict
     dispatch: tuple = ()
     runs: object = None
     handlers: dict = None
-    ways: object = None
-    known: frozenset = frozenset()
 
 
 def _apply(mem, regs, changes):
@@ -645,52 +500,45 @@ class _Search:
             ),
             0,
         )
-        self.refused, self.unread, self.keys, self.sources = {}, set(), set(), 0
+        self.refused, self.unread, self.sources = {}, set(), 0
         self.time, self.carried = {}, set()
         self.seeds, self.site_pcs = set(), {}
-        self.groups, self.proposed, self.overwritten, self.last = {}, {}, set(), None
+        self.proposed, self.overwritten, self.last = {}, set(), None
         self.misread, self.misreads, self.searches, self.admitted = (), {}, 0, ()
         self.overreads = ()
-        self.where = {}
+        self.native = Search(side)
 
-    def situated(self, src, cls, mem):
-        """Note ``mem`` as the memory of situation ``cls`` of ``src``, for :meth:`ran`."""
-        self.where[id(mem)] = (mem, (_signature(src), cls))
+    @property
+    def groups(self):
+        """``{(changed locations, refusal): [count, first changes]}``, at most
+        :data:`~awhbitahl.synthexplain.GROUPS` of the refused candidates' groups."""
+        return {(locs, why): [n, first] for locs, why, n, first in self.native.groups}
 
-    def ran(self, mem, regs, changes):
-        """:func:`_run` of ``changes`` on situation ``mem`` and ``regs``: kept by the context's
-        :class:`.synthmemo.Runs` per situation, registers, changes, entry and cycle budget
-        where :meth:`situated` noted ``mem``."""
-        where = self.where.get(id(mem))
+    def absorb(self):
+        """Add what the native search counted since."""
+        counts, proposed, overwritten = self.native.take()
+        for name, why in _NATIVE.items():
+            if n := counts.pop(name):
+                self.refused[why] = self.refused.get(why, 0) + n
+        for name, n in counts.items():
+            self.tried[name] += n
+        for k, n in proposed.items():
+            self.proposed[k] = self.proposed.get(k, 0) + n
+        self.overwritten.update(overwritten)
+        self.unread.update(self.native.unread)
 
-        def run():
-            return _run(*_apply(mem, regs, changes), self.ctx.pc)
+    def ran(self, src, cls, changes):
+        """:func:`_run` of ``changes`` on situation ``cls`` of ``src``, kept by the context's
+        :class:`.synthmemo.Runs`."""
+        key = (src.signature, cls, tuple(changes))
+        return self.ctx.runs.get(
+            key, lambda: _run(*_apply(*src.situation(cls), changes), self.ctx.pc)
+        )
 
-        if where is None or where[0] is not mem or self.ctx.runs is None:
-            return run()
-        key = (where[1], tuple(regs), tuple(changes), self.ctx.pc, MAX_CYCLES)
-        return self.ctx.runs.get(key, run)
-
-    def refusal(self, mem, regs, changes):
-        """Why the call of ``changes`` on situation ``mem`` and ``regs`` is refused before its
-        accesses are looked at: it does not take the side, or does not return; else None. Its
-        new edges (:func:`_way`) are kept by the context's ways as :meth:`ran` keeps runs."""
-        code, known = self.side[0] << 16 | self.side[1], self.ctx.known
-        if code in known:
-            pcs, _, returned = self.ran(mem, regs, changes)
-            taken = _takes(pcs, *self.side)
-        else:
-            where = self.where.get(id(mem))
-
-            def run():
-                return _way(*_apply(mem, regs, changes), self.ctx.pc, known)
-
-            if where is None or where[0] is not mem or self.ctx.ways is None:
-                new, returned = run()
-            else:
-                key = (where[1], tuple(regs), tuple(changes), self.ctx.pc, MAX_CYCLES)
-                new, returned = self.ctx.ways.get(key, run)
-            taken = code in new
+    def refusal(self, src, cls, changes):
+        """Why the call of ``changes`` on situation ``cls`` of ``src`` is refused before its
+        accesses are looked at: it does not take the side, or does not return; else None."""
+        taken, returned = self.ctx.engine.way(src.situations, cls, changes, self.side)
         if not taken:
             return _MISSES
         return None if returned else _CYCLES
@@ -701,71 +549,16 @@ class _Search:
         self.last = f"{why} ({detail})" if detail else why
 
     def _note(self, changes):
-        """Count a refused candidate under its changed locations and refusal, at most
-        :data:`~awhbitahl.synthexplain.GROUPS` groups kept."""
-        key = (tuple(loc for loc, _, _ in changes), self.last)
-        if key in self.groups:
-            self.groups[key][0] += 1
-        elif len(self.groups) < GROUPS:
-            self.groups[key] = [1, tuple(changes)]
-
-    def overwrites(self, log, chain):
-        """Note the bytes of ``chain`` the call of ``log`` stores before it reads them."""
-        self.overwritten.update(a for a in chain if _writer(log, a) is not None)
-
-    def situations(self, src):
-        """``[cls]``: one class of ``src`` per situation not seen before, keyed on the needed
-        bits at the value roots (:func:`_keys`)."""
-        values = [r for r in self.need.roots if "value" in r.uses]
-        reach = src.reaching(_reach_pcs(self.ctx.image, self.need), self.side[0])
-        self.tried["situations"] += len(reach)
-        out = []
-        for key, cls in _keys(src, reach, values, self.need.mask):
-            if key not in self.keys:
-                self.keys.add(key)
-                out.append(cls)
-        self.tried["keys"] += len(out)
-        return out
-
-    def tier(self, k, mem, regs, log, taint):
-        """Tier ``k`` of the changes to try from a situation, fewest bits first: 0, the side's
-        value roots set to their covers (:meth:`_solved`) and a load root's index and entry
-        together (:meth:`_indexed`); 1, each location ``taint()`` gives with its tainted bits
-        flipped one at a time and together; 2, a relation's other roots over their values; 3,
-        each tainted location with a cube's bits where its tainted bits hold the cube's mask;
-        4, selector bytes of a resolved dispatch to a handler storing a byte the side's chain
-        reads (:meth:`_selected`); 5, an earlier candidate's misread index set by its argument
-        (:meth:`_arguments`)."""
-        if k == 0:
-            return self._solved(mem, regs, log) + self._indexed(mem, regs, log)
-        if k == 1:
-            bits = taint().get(self.side[0], {})
-            if not bits:
-                self.tried["untainted"] += 1
-            return [c for loc, b in sorted(bits.items()) for c in self._flips(loc, mem, regs, b)]
-        if k == 2:
-            return self._related(mem, regs, log)
-        if k == 4:
-            return self._selected(mem, regs, log)
-        if k == 5:
-            return self._arguments(mem, regs)
-        return self._passed_cubes(mem, regs, taint().get(self.side[0], {}))
-
-    def unlike(self, changes, mem, regs, bits, alike):
-        """The ``changes`` of situation ``mem`` and ``regs`` no situation in ``alike`` has
-        where the entry bits ``bits`` (``{loc: bits}``) the side's branch depends on hold what
-        they hold here, added to it: by data and address, such a call goes the same way there."""
-        held = tuple((loc, int(_value(mem, regs, loc)) & b) for loc, b in sorted(bits.items()))
-        out = [c for c in changes if (held, c) not in alike]
-        alike.update((held, c) for c in out)
-        self.tried["repeats"] += len(changes) - len(out)
-        return out
+        """Count a refused candidate under its changed locations and refusal."""
+        self.native.refused(changes, self.last)
 
     def _handlers(self, mem):
         """``[(loads, entries)]``: per resolved dispatch, its loads and the entries giving its
         handlers where ``mem``'s tables hold them: of the side's own dispatch, its target; of
         another, those whose straight-line code stores a byte the side's chain reads by name,
         not song data (:func:`_named_reads`)."""
+        if not self.ctx.dispatch:
+            return []
         dom, image = self.ctx.dom, self.ctx.image
         cells = {
             r.at for r in self.need.roots if "value" in r.uses and r.kind in ("cell", "operand")
@@ -787,44 +580,41 @@ class _Search:
                 out.append((loads, values))
         return out
 
-    def _selected(self, mem, regs, log):
+    def selected(self, src, cls):
         """Per dispatch of :meth:`_handlers`, each entry giving a handler set at each selector
         byte of the call (:meth:`_sites`) and the next ones its load reads
         (:meth:`_selects`)."""
         out = {}
+        mem = src.situations.memory(cls) if self.ctx.dispatch else b""
         for loads, values in self._handlers(mem):
-            for site, a in sorted(_sites(mem, log, loads)):
+            for site, a in sorted(_sites(mem, src.accesses(cls), loads)):
                 for s in values:
-                    out.update(dict.fromkeys(self._selects(mem, regs, site, a, s)))
+                    out.update(dict.fromkeys(self._selects(src, cls, site, a, s)))
         self.tried["selectors"] += len(out)
         return list(out)
 
     def seeded(self, src):
-        """``[(cls, mem, regs, log)]``: for the selector tier, the classes of ``src`` whose call
+        """``[cls]``: for the selector tier, the situations of ``src`` whose call
         reads a selector byte before a dispatch of :meth:`_handlers`, one per selector load and
         byte not seen before; the selector loads are those of the first class dispatching."""
         out = {}
         for loads, _ in self._handlers(self.ctx.image):
             q = loads[0][0]
-            hits = np.flatnonzero((src.pcs == q) & ~src.store.astype(bool))
+            hits = np.flatnonzero((src.pcs == q) & ~src.store)
             if not hits.size:
                 continue
             classes = _owners(src.ends, hits)
             if q not in self.site_pcs:
-                mem, _ = src.situation(classes[0])
-                log = src.accesses(classes[0])
+                mem, log = src.situations.memory(classes[0]), src.accesses(classes[0])
                 self.site_pcs[q] = sorted({pc for pc, _ in _sites(mem, log, loads)})
             for cls in classes:
                 for key in _selector_reads(src, cls, q, self.site_pcs[q]):
                     if key not in self.seeds:
                         self.seeds.add(key)
                         out.setdefault(cls, None)
-        got = [(cls, *src.situation(cls), src.accesses(cls)) for cls in out]
-        for cls, mem, _, _ in got:
-            self.situated(src, cls, mem)
-        return got
+        return list(out)
 
-    def _selects(self, mem, regs, site, a, s):
+    def _selects(self, src, cls, site, a, s):
         """The byte ``a`` load ``site`` reads set to ``s``, then with the call rerun so changed,
         the next byte it reads after ``a`` set too, and so on: one candidate per run length up to
         :data:`SELECTS`, each change one the domain allows, or any value of a byte only init
@@ -833,12 +623,12 @@ class _Search:
         for _ in range(SELECTS):
             if any(loc == a for loc, _, _ in changes):
                 break
-            if mem[a] != s:
+            if src.situations.peek(cls, [a]) != [s]:
                 if not self._admits(a, s):
                     break
                 changes += ((a, 0xFF, s),)
                 out.append(changes)
-            _, log, _ = self.ran(mem, regs, changes)
+            _, log, _ = self.ran(src, cls, changes)
             ea = log & 0xFFFF
             reads = _data_reads(self.ctx.image, log, site)
             mine = reads[ea[reads] == a]
@@ -854,200 +644,13 @@ class _Search:
         to any command."""
         return a in self.ctx.dom.init or self.ctx.dom.holds(a, v)
 
-    def _passed_cubes(self, mem, regs, bits):
-        """Each tainted location set to each cube of a single value root whose mask its
-        tainted bits hold: a value the call passes to the root unchanged, such as a table
-        entry it stores to a patched operand."""
-        if self.need.relation is not None:
-            return []
-        cubes = self.need.cubes or ()
-        return [
-            c
-            for loc, b in sorted(bits.items())
-            for m, v in cubes
-            if m and b & m == m
-            for c in self._set(loc, mem, regs, m, v)
-        ]
-
-    def _locs(self, log):
-        """The value roots' entry locations in this situation (:meth:`_entry`)."""
-        values = [r for r in self.need.roots if "value" in r.uses]
-        return [self._entry(self._loc(r, log), log) for r in values]
-
-    def _cover(self, values):
-        """First-root cubes for a concrete assignment of the remaining roots."""
-        try:
-            return self.need.relation[tuple(values)]
-        except KeyError:
-            return ()
-
-    def _solved(self, mem, regs, log):
-        """The first value root set to each cube of its cover, the others as they are."""
-        locs = self._locs(log)
-        if not locs or locs[0] is None:
-            return []
-        if self.need.relation is None:
-            covers = self.need.cubes or ()
-        elif None in locs:
-            return []
-        else:
-            cur = tuple(int(_value(mem, regs, loc)) for loc in locs[1:])
-            covers = self._cover(cur)
-        return [c for m, b in covers for c in self._set(locs[0], mem, regs, m, b)]
-
-    def _related(self, mem, regs, log):
-        """Each other value root of a relation over the values of its kind where the first,
-        as it is, is in the cover they give."""
-        locs = self._locs(log)
-        if self.need.relation is None or len(locs) < 2 or None in locs:
-            return []
-        cur = [int(_value(mem, regs, loc)) for loc in locs]
-        out = []
-        for k in range(1, len(locs)):
-            for (change,) in self._flips(locs[k], mem, regs, 0xFF, every=True):
-                key = list(cur[1:])
-                key[k - 1] = change[2]
-                cover = self._cover(key)
-                if any(cur[0] & m == b for m, b in cover):
-                    out.append((change,))
-        return out
-
-    def _indexed(self, mem, regs, log):
-        """For a single load root, each index the song set reads its table at set at an
-        address root, with the entry it reaches set to a cube of the cover where it is not
-        in it already: one change per song-read entry, address root and cube."""
-        values = [r for r in self.need.roots if "value" in r.uses]
-        if len(values) > 1 and self.need.relation is not None:
-            return self._indexed_alike(mem, regs, log, values)
-        if len(values) != 1 or values[0].kind != "load" or not self.need.cubes:
-            return []
-        root = values[0]
-        here, pairs = self._loc(root, log), self.ctx.bases.get(root.pc, ())
-        wrap = 0xFF if OPCODES[self.ctx.image[root.pc]][1] in ("zpx", "zpy") else 0xFFFF
-        now = {b for b, i in pairs if (b + i) & wrap == here}
-        out, writers = [], None
-        for ar in (r for r in self.need.roots if "address" in r.uses):
-            at = self._entry(self._loc(ar, log), log)
-            if at is None:
-                continue
-            cur = int(_value(mem, regs, at))
-            for b, i in sorted(pairs):
-                entry = (b + i) & wrap
-                if b not in now or entry == here or not self._may(at, cur, i, regs):
-                    continue
-                if writers is None:
-                    writers = _writers(log)
-                if entry in writers:
-                    continue
-                index = () if i == cur else ((at, 0xFF, i),)
-                held = int(mem[entry])
-                if any(held & m == bits for m, bits in self.need.cubes):
-                    out.append(index)
-                    continue
-                for m, bits in self.need.cubes:
-                    v = held & ~m | bits
-                    if v != held and self.ctx.dom.holds(entry, v):
-                        out.append(index + ((entry, m, v),))
-        return [c for c in out if c]
-
-    def _indexed_alike(self, mem, regs, log, values):
-        """For load roots of one index (a dispatch table's low and high bytes), each index
-        the song set reads every one's table at, set at an address root, where the entries
-        it reaches are in the relation's cover; the entries are never changed."""
-        tables = []
-        for root in values:
-            here = self._loc(root, log) if root.kind == "load" else None
-            if here is None:
-                return []
-            pairs = self.ctx.bases.get(root.pc, ())
-            wrap = 0xFF if OPCODES[self.ctx.image[root.pc]][1] in ("zpx", "zpy") else 0xFFFF
-            now = {b for b, i in pairs if (b + i) & wrap == here}
-            if len(now) != 1:
-                return []
-            (b,) = now
-            tables.append((b, wrap, {i for c, i in pairs if c == b}))
-        common = set.intersection(*(ix for _, _, ix in tables))
-        out, writers = [], _writers(log)
-        for ar in (r for r in self.need.roots if "address" in r.uses):
-            at = self._entry(self._loc(ar, log), log)
-            if at is None:
-                continue
-            cur = int(_value(mem, regs, at))
-            for i in sorted(common):
-                if i == cur or not self._may(at, cur, i, regs):
-                    continue
-                entries = [(b + i) & wrap for b, wrap, _ in tables]
-                if any(e in writers for e in entries):
-                    continue
-                vals = [int(mem[e]) for e in entries]
-                cover = self._cover(vals[1:])
-                if any(vals[0] & m == bits for m, bits in cover):
-                    out.append(((at, 0xFF, i),))
-        return out
-
-    @staticmethod
-    def _entry(loc, log):
-        """``loc`` where the call reads its entry value, else None: a change at entry sets
-        it only where no instruction of the call stores it before."""
-        if loc is None or loc >= REG or _writer(log, loc) is None:
-            return loc
-        return None
-
-    def _may(self, at, cur, v, regs):
-        """Whether location ``at``, holding ``cur``, may be set to ``v``."""
-        if v == cur:
-            return True
-        if at >= REG:
-            return any(c[0][2] == v for c in self._reg(at, regs, lambda x: x == v))
-        return self.ctx.dom.holds(at, v)
-
-    def _loc(self, root, log):
-        """The entry location a value root holds in this situation, None for a stack item."""
-        if root.kind in ("cell", "operand"):
-            return root.at
-        if root.kind == "load":
-            mine = log[(log >> 17 == root.pc) & (log >> 16 & 1 == 0)] & 0xFFFF
-            return int(mine[-1]) if mine.size else None
-        return ROOT_REGS.get(root.at) if root.kind == "register" else None
-
-    def _set(self, loc, mem, regs, mask, bits):
-        """The change setting ``loc``'s ``mask`` bits to ``bits`` where its domain allows."""
-        if loc >= REG:
-            return self._reg(loc, regs, lambda v: v & mask == bits)
-        cur = int(mem[loc])
-        v = cur & ~mask | bits
-        return [((loc, mask, v),)] if v in self.ctx.dom.values(loc, cur, mask) else []
-
-    def _flips(self, loc, mem, regs, bits, every=False):
-        """Each tainted bit of ``loc`` flipped alone, then all of them, where its domain
-        allows; with ``every``, each value its domain allows."""
-        if loc >= REG:
-            return self._reg(loc, regs, lambda v: True)
-        cur = int(mem[loc])
-        allowed = self.ctx.dom.values(loc, cur, bits)
-        if every:
-            return [((loc, bits, v),) for v in allowed]
-        allowed = set(allowed)
-        flips = [1 << i for i in range(8) if bits >> i & 1] + [bits]
-        return [((loc, f, cur ^ f),) for f in dict.fromkeys(flips) if cur ^ f in allowed]
-
-    def _reg(self, loc, regs, ok):
-        """Changes of register location ``loc`` to the values calls are entered with."""
-        if loc not in REGISTERS:
-            return []
-        r, bit = REGISTERS[loc]
-        cur = regs["xyp".index(r)]
-        cur = cur if bit is None else cur >> bit & 1
-        vals = sorted(v for v in self.ctx.entry_regs.get(loc, ()) if v != cur and ok(v))
-        return [((loc, 0xFF if bit is None else 1, v),) for v in vals]
-
-    def carried_changes(self, template, mem, regs):
-        """``template``'s changes (``(loc, mask, value)``) made on this situation: each
+    def carried_changes(self, template, src, cls):
+        """``template``'s changes (``(loc, mask, value)``) made on a situation: each
         location's ``mask`` bits set to ``value``'s, where its values allow; None where one
         does not, or none changes anything."""
         out = []
-        for loc, mask, value in template:
-            cur = int(_value(mem, regs, loc))
+        held = src.situations.peek(cls, [loc for loc, _, _ in template])
+        for (loc, mask, value), cur in zip(template, held):
             v = cur & ~mask | value & mask
             if v == cur:
                 continue
@@ -1059,25 +662,31 @@ class _Search:
             out.append((loc, mask, v))
         return tuple(out) or None
 
-    def attempt(self, mem, regs, changes, clock):
-        """``(state, regs, facts)`` where ``changes`` on the situation give a call that takes
-        the side, returns, loads no volatile byte and reads and stores only where the song set
-        does, its one call then certified; else None, the refusal noted."""
+    def attempt(self, src, cls, changes, clock):
+        """:meth:`accept` of ``changes`` on situation ``cls`` of ``src`` where their call takes
+        the side and returns; else None, the refusal noted."""
         self.tried["candidates"] += 1
-        base, self.misread = mem, ()
         with clock("runs", self.time):
-            why = self.refusal(mem, regs, changes)
-            if why is None:
-                pcs, log, returned = self.ran(mem, regs, changes)
-                mem, regs = _apply(mem, regs, changes)
-                ok = self._checked(pcs, log, returned, changes, (mem, regs))
-            else:
-                self.refuse(why)
-                ok = False
+            why = self.refusal(src, cls, changes)
+        if why is None:
+            return self.accept(src, cls, changes, clock)
+        self.refuse(why)
+        self._note(changes)
+        return None
+
+    def accept(self, src, cls, changes, clock):
+        """``(state, regs, facts)`` where the call of ``changes`` on situation ``cls`` of
+        ``src``, which takes the side and returns, loads no volatile byte and reads and stores
+        only where the song set does, its one call then certified; else None, the refusal
+        noted."""
+        self.misread = ()
+        with clock("runs", self.time):
+            mem, regs = _apply(*src.situation(cls), changes)
+            ok = self._checked(*self.ran(src, cls, changes), changes, (mem, regs))
         if not ok:
             self._note(changes)
             if self.last == _READS and self.misread:
-                self._keep_misread(base, changes, mem, regs)
+                self._keep_misread(cls, changes, mem, regs)
             return None
         self.tried["certified"] += 1
         with clock("certification", self.time):
@@ -1089,25 +698,27 @@ class _Search:
                 return None
         return mem, regs, facts
 
-    def _keep_misread(self, situation, changes, mem, regs):
-        """Keep a candidate refused for its reads, with its call's accesses and their bases
-        (:func:`_based`) and the indexed loads it misread, for :meth:`_arguments`, at most
-        :data:`ARGUMENTS` per side."""
-        if sum(len(v) for v in self.misreads.values()) < ARGUMENTS:
-            based = _based(mem, regs, self.ctx.pc)
-            self.misreads.setdefault(id(situation), []).append(
-                (changes, mem, regs, based, self.misread[3])
-            )
+    def keeps(self):
+        """Whether a candidate refused for its reads is still kept for :meth:`arguments`."""
+        return sum(map(len, self.misreads.values())) < ARGUMENTS
 
-    def _arguments(self, mem, regs):
-        """Each candidate of situation ``mem`` refused for an indexed or indirect load outside
-        the song set's, with its index (address less base) moved to those the song set reads
-        at that base (at most :data:`INDEXES`): by the byte the call last loaded holding it or
-        a byte the candidate changed shifted as far, else by a byte searched
+    def _keep_misread(self, cls, changes, mem, regs):
+        """Keep a candidate refused for its reads, with its call's accesses and their bases
+        (:func:`_based`) and the indexed loads it misread, for :meth:`arguments`, at most
+        :data:`ARGUMENTS` per side."""
+        if self.keeps():
+            based = _based(mem, regs, self.ctx.pc)
+            self.misreads.setdefault(cls, []).append((changes, mem, based, self.misread[3]))
+
+    def arguments(self, src, cls):
+        """Each candidate of situation ``cls`` of ``src`` refused for an indexed or indirect
+        load outside the song set's, with its index (address less base) moved to those the song set
+        reads at that base (at most :data:`INDEXES`): by the byte the call last loaded holding it
+        or a byte the candidate changed shifted as far, else by a byte searched
         (:meth:`_searched`); each kept where its call then reads there (:meth:`_lands`)."""
         out = {}
         image, dom = self.ctx.image, self.ctx.dom
-        for changes, changed, _, (_, store, ea, bases), misread in self.misreads.get(id(mem), ()):
+        for changes, changed, (_, store, ea, bases), misread in self.misreads.get(cls, ()):
             done = {loc: (m, v) for loc, m, v in changes}
             pcs = {q for (q, _), _ in misread}
             got, near = {}, []
@@ -1123,45 +734,39 @@ class _Search:
                 if index >= 0x100:
                     continue
                 held = [int(ea[j]) for j in prior if changed[int(ea[j])] == index]
-                srcs = [(src, 0) for src in held[:1] if not C.STACK.start <= src < C.STACK.stop]
+                srcs = [(byte, 0) for byte in held[:1] if not C.STACK.start <= byte < C.STACK.stop]
                 srcs += [(loc, changed[loc] - index) for loc in done if loc < REG]
-                for src, shift in srcs:
-                    m, v0 = done.get(src, (0, 0))
-                    rest = tuple(c for c in changes if c[0] != src)
+                for byte, shift in srcs:
+                    m, v0 = done.get(byte, (0, 0))
+                    rest = tuple(c for c in changes if c[0] != byte)
                     for w in want:
                         v = (w + shift) & 0xFF
-                        if (v ^ v0) & m == 0 and self._admits(src, v):
-                            got[rest + ((src, 0xFF, v),)] = None
-            got = [c for c in got if self._lands(mem, regs, c, pcs)]
+                        if (v ^ v0) & m == 0 and self._admits(byte, v):
+                            got[rest + ((byte, 0xFF, v),)] = None
+            got = [c for c in got if self._lands(src, cls, c, pcs)]
             if not got:
                 near = [a for a in dict.fromkeys(near) if a not in done]
                 near = [a for a in near if not C.STACK.start <= a < C.STACK.stop][:NEAR]
-                got = self._searched(mem, regs, changes, changed, pcs, near)
+                got = self._searched((src, cls), changes, changed, pcs, near)
             out.update(dict.fromkeys(got))
         self.tried["arguments"] += len(out)
         return list(out)
 
-    def _lands(self, mem, regs, changes, pcs):
-        """Whether ``changes`` on situation ``mem`` give a call taking the side whose loads at
-        ``pcs`` all read where the song set does at their bases, one call run of at most
+    def _lands(self, src, cls, changes, pcs):
+        """Whether ``changes`` on situation ``cls`` of ``src`` give a call taking the side whose
+        loads at ``pcs`` all read where the song set does at their bases, one call run of at most
         :data:`SEARCHES` per side."""
         if self.searches >= SEARCHES:
             return False
         self.searches += 1
-        if self.refusal(mem, regs, changes) is not None:
-            return False
-        image, dom = self.ctx.image, self.ctx.dom
-        at, store, ea = access_fields(self.ran(mem, regs, changes)[1])
-        return all(
-            a in dom.reach.get(base_key(image, q), ())
-            for q, a in set(zip(at[store == 0].tolist(), ea[store == 0].tolist()))
-            if q in pcs
+        return self.ctx.engine.lands(
+            src.situations, cls, changes, self.side, sorted(pcs), self.ctx.bounds
         )
 
-    def _searched(self, mem, regs, changes, changed, pcs, near):
-        """The candidates with a byte of ``near`` the call loaded before its misreads, or one
-        ``changes`` changed (its changed bits kept), set to a value that :meth:`_lands`: at
-        most :data:`INDEXES`."""
+    def _searched(self, at, changes, changed, pcs, near):
+        """The candidates of situation ``at`` with a byte of ``near`` the call loaded before its
+        misreads, or one ``changes`` changed (its changed bits kept), set to a value that
+        :meth:`_lands`: at most :data:`INDEXES`."""
         out = []
         for loc, m, v0 in [(a, 0, 0) for a in near] + [c for c in changes if c[0] < REG]:
             rest = tuple(c for c in changes if c[0] != loc)
@@ -1171,7 +776,7 @@ class _Search:
                 if v == changed[loc] or (v ^ v0) & m or not self._admits(loc, v):
                     continue
                 cand = rest + ((loc, 0xFF, v),)
-                if self._lands(mem, regs, cand, pcs):
+                if self._lands(*at, cand, pcs):
                     out.append(cand)
         return out
 
@@ -1194,7 +799,7 @@ class _Search:
         stack = (ea >= C.STACK.start) & (ea < C.STACK.stop)
         loads = (store == 0) & ~stack
         if dom.volatile[ea[loads]].any():
-            self.refuse("loads a volatile address")
+            self.refuse(_VOLATILE)
             return False
         free = dom.storable | dom.constant
         free[[loc for loc, _, _ in changes if loc < REG and not dom.storable[loc]]] = False
@@ -1361,9 +966,8 @@ def _outside(stores, dom):
 def _selector_reads(src, cls, q, sites):
     """``{(pc, address)}``: per load at ``q`` in class ``cls``'s call of ``src``, the latest load
     before it by one of ``sites`` and the address it read."""
-    at = slice(src.starts[cls], src.ends[cls])
-    pcs, addr = src.pcs[at], src.addr[at]
-    loads = ~src.store[at].astype(bool)
+    pcs, store, addr = src.call(cls)
+    loads = ~store
     reads = np.flatnonzero(np.isin(pcs, sites) & loads)
     prev = np.searchsorted(reads, np.flatnonzero((pcs == q) & loads)) - 1
     picked = reads[prev[prev >= 0]]
@@ -1409,17 +1013,6 @@ def _sites(mem, log, loads):
     return out
 
 
-def _writer(log, loc):
-    """The instruction that last stores ``loc`` in the call before its first load, else
-    None."""
-    mine = np.flatnonzero(log & 0xFFFF == loc)
-    store = log[mine] >> 16 & 1
-    reads = mine[store == 0]
-    first = reads[0] if reads.size else len(log)
-    wrote = mine[(store == 1) & (mine < first)]
-    return int(log[wrote[-1]] >> 17) if wrote.size else None
-
-
 def _stored_before(ea, store):
     """Per access of a call, whether an earlier access of it stored its address."""
     pos = np.arange(ea.size)
@@ -1428,120 +1021,103 @@ def _stored_before(ea, store):
     return first[ea] < pos
 
 
-def _writers(log):
-    """``{loc: pc}``: :func:`_writer` of every location the call stores before its first
-    load of it."""
-    addr, store = log & 0xFFFF, (log >> 16 & 1).astype(bool)
-    pos = np.arange(log.size)
-    first = np.full(0x10000, log.size, np.int64)
-    loaded, at = np.unique(addr[~store], return_index=True)
-    first[loaded] = pos[~store][at]
-    before = np.flatnonzero(store & (pos < first[addr]))[::-1]
-    locs, last = np.unique(addr[before], return_index=True)
-    return dict(zip(locs.tolist(), (log[before[last]] >> 17).tolist()))
+def _native_need(need, ctx):
+    """``need`` for the native search (:class:`~awhbitahl.native.Need`), each load of a value
+    root with the bases and indexes the song set reads it at."""
+    roots, bases = [], {}
+    for r in need.roots:
+        kind, at, wrap = "stack", None, 0
+        if r.kind in ("cell", "operand"):
+            kind, at = "cell", r.at
+        elif r.kind == "load":
+            kind, at = "load", r.pc
+            wrap = 0xFF if OPCODES[ctx.image[r.pc]][1] in ("zpx", "zpy") else 0xFFFF
+            bases[r.pc] = sorted(ctx.bases.get(r.pc, ()))
+        elif r.kind == "register":
+            kind, at = "register", ROOT_REGS.get(r.at)
+        roots.append((kind, at, wrap, "value" in r.uses, "address" in r.uses))
+    return Need(roots, list(need.cubes or ()), need.relation, need.mask, bases)
 
 
-def _keys(src, classes, values, needed):
-    """``[(key, cls)]`` per class of ``classes``: per value root, its location (a load
-    root's last address read), the instruction that last stores it in the call before it is
-    first read and then the class itself, its entry value deciding nothing, and where none
-    does, its ``needed`` bits at entry. Lazy relations have no global dependence mask,
-    so distinct entry values remain separate situations."""
-    if needed is None:
-        needed = (0xFF,) * len(values)
-    out = []
-    for cls in classes:
-        s, e = src.starts[cls], src.ends[cls]
-        call = src.pcs[s:e], src.store[s:e], src.addr[s:e]
-        cols = [_root_key(*call, root) for root in values]
-        peek = [k for k, (loc, w) in enumerate(cols) if w < 0 <= loc]
-        got = dict(zip(peek, src.peek(cls, [cols[k][0] for k in peek]) if peek else ()))
-        key = tuple(
-            (loc, w, int(got[k]) & m if k in got else cls if w >= 0 else None)
-            for k, ((loc, w), m) in enumerate(zip(cols, needed))
-        )
-        out.append((key, cls))
-    return out
-
-
-def _root_key(pcs, store, addr, root):
-    """``(loc, writer)`` of value root ``root`` in one call's accesses: its location (-1
-    where none) and the instruction that last stores it before the call first loads it
-    (-1 where none does)."""
-    loc = -1
-    if root.kind in ("cell", "operand"):
-        loc = root.at
-    elif root.kind == "load":
-        mine = np.flatnonzero((pcs == root.pc) & ~store)
-        loc = int(addr[mine[-1]]) if mine.size else -1
-    elif root.kind == "register":
-        loc = ROOT_REGS.get(root.at, -1)
-    if not 0 <= loc < REG:
-        return loc, -1
-    hit = addr == loc
-    loads = np.flatnonzero(hit & ~store)
-    wrote = np.flatnonzero(hit & store)
-    wrote = wrote[wrote < (loads[0] if loads.size else addr.size)]
-    return loc, int(pcs[wrote[-1]]) if wrote.size else -1
-
-
-def _search(search, sources, ctx, taints, clock):
+def _search(search, sources, code, noted, clock):
     """``(run, facts)``: the first run ``search`` accepts from the situations of the
-    ``sources`` it has not tried, else ``(None, None)``. Source by source and tier by tier
-    (:meth:`_Search.tier`), each situation's first change is tried before any's second, and
-    a change to what decides the side's way once per value of the bits deciding it
-    (:meth:`_Search.unlike`)."""
-    fixed = K.constants(search.need, ctx.image, ctx.pc, *taints[-1])
-    for src in sources[search.sources :]:
-        search.misreads = {}
-        still = None if fixed is None else K.settled(src, fixed)
+    ``sources`` it has not tried, else ``(None, None)``. Source by source and tier by tier,
+    each situation's first change is tried before any's second: tiers 0 to 3 by the native
+    search (docs/native.md), which gives each change whose call takes the side and returns,
+    then :func:`_late`. ``noted`` is what the steps this one goes on from rest on."""
+    ctx, need, native = search.ctx, search.need, search.native
+    fixed = K.constants(need, ctx.image, ctx.pc, *code)
+    pcs, chain = sorted(_reach_pcs(ctx.image, need)), sorted(_chain(ctx.image, need))
+    native.begin(ctx.engine, _native_need(need, ctx), ctx.values, ctx.bounds, noted)
+    for k, src in enumerate(sources[search.sources :], search.sources + 1):
+        search.misreads, search.sources = {}, k
+        _enter(ctx, src)
         with clock("situations", search.time):
-            reps = search.situations(src)
-        for loc, v in src.regs.items():
-            ctx.entry_regs.setdefault(loc, set()).update(v)
-        sits = []
-        chain = _chain(ctx.image, search.need)
-        for cls in reps:
-            with clock("situations", search.time):
-                sits.append((cls, *src.situation(cls), src.accesses(cls)))
-                search.situated(src, cls, sits[-1][1])
-                search.overwrites(sits[-1][3], chain)
-        seen, alike = set(), set()
-        for k in range(TIERS):
-            tries = []
-            if k == 4:
-                with clock("situations", search.time):
-                    have = {s[0] for s in sits}
-                    sits += [s for s in search.seeded(src) if s[0] not in have]
-            for cls, mem, regs, log in sits:
-                if still is not None and still[cls]:
-                    taint = _untainted(src, cls, fixed, taints)
-                else:
-                    taint = _tainted(search, src, cls, mem, regs, ctx, taints)
-                with clock("candidates", search.time):
-                    cands = search.tier(k, mem, regs, log, taint)
-                    fresh = [c for c in cands if (cls, c) not in seen]
-                    if fresh and k in DECIDING:
-                        bits = taint().get(search.side[0], {})
-                        fresh = search.unlike(fresh, mem, regs, bits, alike)
-                tries.append((cls, mem, regs, fresh))
-                search.proposed[k] = search.proposed.get(k, 0) + len(tries[-1][3])
-                seen.update((cls, c) for c in cands)
-            got = _attempts(search, tries, clock)
-            if got is not None:
-                cls, ch, (state, after, facts) = got
-                search.sources = sources.index(src) + 1
-                return Run(search.side, src.label, cls, after, ch, state), facts
-    search.sources = len(sources)
+            still = None
+            if fixed is not None:
+                still = fixed.reads.tolist(), K.settled(src, fixed).tobytes()
+            regs = {loc: bytes(sorted(v)) for loc, v in ctx.entry_regs.items()}
+            native.start(src.situations, pcs, chain, still, regs)
+        got = _early(search, src, clock) or _late(search, src, clock)
+        search.absorb()
+        if got is not None:
+            cls, changes, (state, after, facts) = got
+            return Run(search.side, src.label, cls, after, changes, state), facts
     return None, None
 
 
-def _carry(search, closings, sources, ctx, clock):
+def _enter(ctx, src):
+    """Add the values ``src``'s calls are entered with to the context's."""
+    for loc, v in src.regs.items():
+        ctx.entry_regs.setdefault(loc, set()).update(v)
+
+
+def _early(search, src, clock):
+    """``(cls, changes, accepted)``: the first of the native search's changes that ``search``
+    accepts, else None."""
+    while True:
+        with clock("candidates", search.time):
+            got = search.native.next(search.ctx.engine, search.keeps())
+        if got is None:
+            return None
+        accepted = search.accept(src, *got, clock)
+        if accepted is not None:
+            return *got, accepted
+
+
+def _late(search, src, clock):
+    """As :func:`_early` for the tiers after the native search's: 4, selector bytes of a
+    resolved dispatch to a handler storing a byte the side's chain reads
+    (:meth:`_Search.selected`), at the situations searched and those of
+    :meth:`_Search.seeded`; 5, an earlier candidate's misread index set by its argument
+    (:meth:`_Search.arguments`)."""
+    with clock("situations", search.time):
+        calls = list(dict.fromkeys(search.native.calls + search.seeded(src)))
+    seen = set()
+    for tier, name in enumerate(LATE, 4):
+        tries = []
+        for cls in calls:
+            with clock("candidates", search.time):
+                got = [(cls, c) for c in getattr(search, name)(src, cls)]
+                fresh = [c for c in got if c not in seen and not search.native.tried(*c)]
+            tries.append(fresh)
+            seen.update(got)
+            search.proposed[tier] = search.proposed.get(tier, 0) + len(fresh)
+        for rank in range(max(map(len, tries), default=0)):
+            for cls, changes in (t[rank] for t in tries if rank < len(t)):
+                accepted = search.attempt(src, cls, changes, clock)
+                if accepted is not None:
+                    return cls, changes, accepted
+    return None
+
+
+def _carry(search, closings, sources, clock):
     """``(run, facts, closing)``: the first run taking ``search``'s side from the changes
     of a closed side whose chain it ends a copy of (:func:`.synthcopies.copy_of`), mapped
     to the copy (:func:`.synthcopies.mapped`), each within its location's values, tried at
     each situation of the side's sources distinct on the side's needed bits and the changed
     locations; else ``(None, None, None)``. Each closing is tried once per side."""
+    ctx = search.ctx
     for closing in closings:
         if closing.side in search.carried:
             continue
@@ -1551,76 +1127,27 @@ def _carry(search, closings, sources, ctx, clock):
             continue
         template = [(mapped(loc, *copy), m, v) for loc, m, v in closing.changed]
         locs = [loc for loc, _, _ in template]
+        need = _native_need(search.need, ctx)
+        pcs = sorted(_reach_pcs(ctx.image, search.need))
         for src in sources:
-            for loc, v in src.regs.items():
-                ctx.entry_regs.setdefault(loc, set()).update(v)
-            values = [r for r in search.need.roots if "value" in r.uses]
+            _enter(ctx, src)
             with clock("situations", search.time):
-                reach = src.reaching(_reach_pcs(ctx.image, search.need), search.side[0])
-                keys = _keys(src, reach, values, search.need.mask)
+                reach = src.situations.reaching(pcs, search.side[0])
+                keys = src.situations.keys(need, reach)
             seen = set()
-            for key, cls in keys:
-                here = tuple(int(v) for v in src.peek(cls, locs))
+            for key, cls in zip(keys, reach):
+                here = tuple(src.situations.peek(cls, locs))
                 if (key, here) in seen:
                     continue
                 seen.add((key, here))
-                with clock("situations", search.time):
-                    mem, regs = src.situation(cls)
-                    search.situated(src, cls, mem)
-                changes = search.carried_changes(template, mem, regs)
+                changes = search.carried_changes(template, src, cls)
                 if changes is None:
                     continue
-                got = search.attempt(mem, regs, changes, clock)
+                got = search.attempt(src, cls, changes, clock)
                 if got is not None:
                     state, after, facts = got
                     return Run(search.side, src.label, cls, after, changes, state), facts, closing
     return None, None, None
-
-
-def _attempts(search, tries, clock):
-    """``(cls, change, accepted)``: the first change of ``tries`` ``search`` accepts, each
-    situation's first before any's second, else None."""
-    for rank in range(max((len(t[3]) for t in tries), default=0)):
-        for cls, mem, regs, cands in tries:
-            if rank < len(cands):
-                got = search.attempt(mem, regs, cands[rank], clock)
-                if got is not None:
-                    return cls, cands[rank], got
-    return None
-
-
-def _tainted(search, src, cls, mem, regs, ctx, taints):
-    """A thunk of the taint of the side's branch way at situation ``cls`` of ``src``,
-    computed once per situation and its variable bytes; the bytes it reads and the side's
-    branch's taint noted in ``read``."""
-    taints, variable, memo, read, _ = taints
-
-    def get():
-        if (src.label, cls) not in taints:
-            taints[(src.label, cls)] = _situation_taint(src, cls, (mem, regs), ctx, variable, memo)
-        got, reads = taints[(src.label, cls)]
-        read[(_signature(src), cls)] = (reads, got.get(search.side[0], {}))
-        return got
-
-    return get
-
-
-def _untainted(src, cls, fixed, taints):
-    """As :func:`_tainted` where the call sets all the branch reads from constants (``fixed``,
-    :func:`.synthconstant.constants`): the empty taint, the bytes that rests on ``read``."""
-    taints[3][(_signature(src), cls)] = (fixed.reads, {})
-    return dict
-
-
-def _situation_taint(src, cls, at, ctx, variable, memo):
-    """``(taint, reads)``: :func:`_taint` of situation ``cls`` of ``src`` (``at`` its memory
-    and registers), kept by ``memo`` per the ``variable`` bytes among ``reads``, the bytes
-    its call reads and fetches: the learner asks only those whether they vary."""
-    key = ((_signature(src), cls), tuple(at[1]), (), ctx.pc, MAX_CYCLES)
-    pcs, log, _ = ctx.runs.get(key, lambda: _run(*at, ctx.pc)) if ctx.runs else _run(*at, ctx.pc)
-    reads = np.unique(np.concatenate([log & 0xFFFF, pcs, (pcs + 1) & 0xFFFF, (pcs + 2) & 0xFFFF]))
-    key = (_signature(src), cls, reads[variable[reads]].tobytes())
-    return memo.taint(key, lambda: _taint(*at, ctx.pc, ctx.variable)), reads
 
 
 def _value(mem, regs, loc):
@@ -1864,12 +1391,14 @@ def synth(
     for q, (base, entries) in dispatched(dispatch)[1].items():
         bases.setdefault(q, set()).update((base, i) for i in entries)
     played, rounds, memo = frozenset(), 0, M.Memo()
+    engine = Engine(pc, MAX_CYCLES)
     while True:
         with clock("frontier"):
             dom = domain(
                 states, facts, volatile, pc, objects, dispatch, tables, played, memo.solved
             )
         memo.begin(dom)
+        engine.vary(memo.variable.tobytes())
         done, runs, synthetic, more, explained, held = _rounds(
             _Context(
                 image,
@@ -1877,13 +1406,13 @@ def synth(
                 tuple(volatile),
                 dom,
                 {},
-                dom.variable(),
+                dom.native(),
+                dom.bounds(image),
+                engine,
                 bases,
                 tuple(dispatch),
                 memo.runs,
                 memo.handlers,
-                memo.ways,
-                frozenset(a << 16 | b for a, b in facts.edges),
             ),
             facts,
             mems,
@@ -1893,8 +1422,8 @@ def synth(
             memo,
         )
         rounds += more
-        stores = accesses_of(_facts(pc, runs, synthetic), True).values()
-        song = frozenset(a for addrs in stores for a in addrs if _varied_unstored(dom, a)) - played
+        stores = frozenset().union(*map(_stored, synthetic)) - played
+        song = frozenset(a for a in stores if _varied_unstored(dom, a))
         if not song:
             break
         played |= song
@@ -1923,61 +1452,24 @@ def _rounds(
     rounds, explained, held)``, each side's :class:`Side`, the accepted runs, their facts, the
     rounds, each side not closed's :func:`~awhbitahl.synthexplain.record` and the stored bits."""
     image, pc, volatile, dom = mems[0], ctx.pc, ctx.volatile, ctx.dom
-    done, runs, synthetic, taints, searches, rounds = {}, [], [], {}, {}, 0
+    done, runs, synthetic, searches, rounds = {}, [], [], {}, 0
     explained, memo = {}, memo or _fresh(dom)
     variable = memo.variable
     closings = []
     held, held_for = {**dom.held, **(dom.kept or {})}, 0
+    joined = J.Joined(facts, image)
     while True:
         rounds += 1
         with clock("frontier"):
-            joined = _all(facts, _facts(pc, runs, synthetic))
-            executed, edges, fetches = joined.executed, joined.edges, joined.fetches
+            joined.add(synthetic)
+            fetches = joined.fetches
             args = proof_args(mems, joined, volatile, dom.stored | set(dom.kept or ()), dom.fixed)
-            ran = (frozenset(executed), frozenset((a, tuple(v)) for a, v in fetches.items()))
-            proved = (*ran, frozenset(edges), frozenset(args["stored"]), args["fixed"])
             if len(synthetic) != held_for:
-                writes = accesses_of(joined, True)
-                held = memo.solve(
-                    (
-                        "held",
-                        *proved,
-                        frozenset(args["reads"].items()),
-                        frozenset(writes.items()),
-                        frozenset(held.items()),
-                    ),
-                    lambda held=held, writes=writes: FR.stored_bits(
-                        image,
-                        executed,
-                        edges,
-                        [pc],
-                        **args,
-                        writes=writes,
-                        start=held,
-                        targets=dom.targets,
-                    ),
-                )
+                held = J.held(joined, pc, args, held, dom.targets, memo)
                 held_for = len(synthetic)
-            sides = FR.frontier(image, executed, edges, fetches, dom.targets)
+            sides = FR.frontier(image, joined.executed, joined.edges, fetches, dom.targets)
             todo = [f for f in sides if f[:2] not in done or done[f[:2]].outcome in OUTCOMES[2:]]
-            proof = FR.unreachable(
-                image,
-                executed,
-                edges,
-                [pc],
-                held=held,
-                **args,
-                only={f[:2] for f in todo},
-                targets=dom.targets,
-            )
-            if any(f.branch in dom.targets for f in todo):
-                bound = memo.solve(
-                    ("bound", *proved),
-                    lambda: FR.stored_bits(
-                        image, executed, edges, [pc], **{**args, "reads": None}, targets=dom.targets
-                    ),
-                )
-                proof.update(_unheld(image, todo, bound, dom.targets))
+            proof = J.unreachable(joined, pc, args, held, todo, dom.targets, memo)
         added, into = 0, K.preceding(joined.edges)
         varying = variable.copy()
         varying[list(fetches)] = True
@@ -1985,13 +1477,14 @@ def _rounds(
         for f in sides_bar:
             key = (f.branch, f.target)
             sides_bar.set_postfix_str(f"${f.branch:04X}->${f.target:04X}")
-            if key in edges:
+            if key in joined.edges:
                 continue
             search = searches.setdefault(key, _Search(key, None, ctx))
             with clock("need", search.time):
+                ran, edges, fetched = joined.needing(f)
                 search.need = memo.need(
-                    (f, *ran, frozenset(edges)),
-                    lambda f=f: _need(image, executed, edges, f, fetches, memo.covers),
+                    (f[:3], ran, edges, tuple(fetched.items())),
+                    lambda f=f, at=(ran, edges): _need(image, *at, f, fetches, memo.covers),
                 )
             if key in proof:
                 done[key] = Side(*key, "unreachable", proof[key], {}, {})
@@ -2000,7 +1493,7 @@ def _rounds(
                 )
                 continue
             search, (run, got, closing) = _step(
-                search, (closings, sources, ctx, taints, variable, (into, varying)), memo, clock
+                search, (closings, sources, ctx, (into, varying)), memo, clock
             )
             searches[key] = search
             if run is None:
@@ -2029,11 +1522,12 @@ def _rounds(
                 why += f", carried from ${closing.side[0]:04X}->${closing.side[1]:04X}"
             done[key] = Side(*key, "closed", why, dict(search.tried), dict(search.time))
             explained.pop(key, None)
-            sources.append(_Call(("synthetic", len(runs) - 1), run.state, run.regs, pc))
+            state = run.state, run.regs
+            sources.append(_entered(("synthetic", len(runs) - 1), [state], pc, state))
             for other in sides:
                 okey = (other.branch, other.target)
-                if okey != key and okey in got.edges and okey not in edges:
-                    edges = edges | {okey}
+                if okey != key and okey in got.edges and okey not in joined.edges:
+                    joined.take({okey})
                     done[okey] = Side(
                         *okey, "closed", f"by the run closing ${f.branch:04X}", {}, {}
                     )
@@ -2051,22 +1545,25 @@ def _fresh(dom):
 
 def _step(search, at, memo, clock):
     """``(search, (run, facts, closing))``: ``search``'s side carried (:func:`_carry`) else
-    searched (:func:`_search`) from ``at`` (the closings, sources, context, taints, variable
-    mask, and the :func:`.synthconstant.preceding` code with the bytes that vary in it), or the
-    step an earlier pass took where :class:`.synthmemo.Memo` finds nothing it read changed,
-    searched on over the sources it had not seen."""
-    closings, sources, ctx, taints, variable, code = at
+    searched (:func:`_search`) from ``at`` (the closings, sources, context and the
+    :func:`.synthconstant.preceding` code with the bytes that vary in it), or the step an
+    earlier pass took where :class:`.synthmemo.Memo` finds nothing it read changed, searched
+    on over the sources it had not seen."""
+    closings, sources, ctx, code = at
     copies = tuple(
         c
         for c in closings
         if memo.copy((c, search.side), lambda c=c: copy_of(ctx.image, c, search.side) is not None)
     )
     inputs = (search.need, copies, M.frozen(ctx.entry_regs))
-    sigs = tuple(_signature(s) for s in sources)
+    sigs = tuple(s.signature for s in sources)
     step, more = memo.reuse(
-        search.side, inputs, sigs, lambda sig, cls: _retaint(sources, sig, cls, ctx, memo)
+        search.side,
+        inputs,
+        sigs,
+        lambda n: n.stale(ctx.engine, ctx.values, ctx.bounds, search.side[0]),
     )
-    asked, read, start = {}, {}, search.sources
+    asked, noted, start = {}, None, search.sources
     if step is not None:
         search = M.snapshot(step.after)
         search.ctx = ctx
@@ -2075,20 +1572,15 @@ def _step(search, at, memo, clock):
         if not more:
             return search, step.found
         asked.update(step.asked)
-        read.update(step.read)
-        start = step.start
-    watched = ctx._replace(dom=M.Watched(ctx.dom, asked))
-    search.ctx = watched
-    try:
-        run, got, closing = (
-            (None, None, None) if more else _carry(search, closings, sources, watched, clock)
-        )
-        if run is None:
-            run, got = _search(
-                search, sources, watched, (taints, variable, memo, read, code), clock
-            )
-    finally:
-        search.ctx, search.where = ctx, {}
+        noted, start = step.noted, step.start
+    search.ctx = ctx._replace(dom=M.Watched(ctx.dom, asked))
+    run = got = closing = None
+    if not more:
+        run, got, closing = _carry(search, closings, sources, clock)
+    if run is None:
+        run, got = _search(search, sources, code, noted, clock)
+        noted = search.native.noted()
+    search.ctx = ctx
     regs = {k: frozenset(v) for k, v in ctx.entry_regs.items()}
     memo.keep(
         search.side,
@@ -2099,44 +1591,13 @@ def _step(search, at, memo, clock):
             run is not None,
             sigs if copies else None,
             asked,
-            read,
+            noted,
             (run, got, closing),
             M.snapshot(search),
             regs,
         ),
     )
     return search, (run, got, closing)
-
-
-def _retaint(sources, sig, cls, ctx, memo):
-    """The taint now of class ``cls`` of the source with signature ``sig``, or None."""
-    src = next((s for s in sources if _signature(s) == sig), None)
-    if src is None:
-        return None
-    return _situation_taint(src, cls, src.situation(cls), ctx, memo.variable, memo)[0]
-
-
-def _signature(src):
-    if not hasattr(src, "signature"):
-        src.signature = M.signature(src)
-    return src.signature
-
-
-def _unheld(image, sides, held, targets):
-    """``{(branch, target): why}``: the sides of ``sides`` a patched ``JMP`` or ``JSR`` of
-    ``targets`` would take where an operand byte holds the target's, which the stored bits
-    ``held`` never let it hold: :func:`cloudchaymber.frontier.stored_bits` by the code alone,
-    no certified reads or writes taken, so a dominating guard of the table's index bounds it."""
-    out = {}
-    for f in sides:
-        q = f.branch
-        if f.target not in targets.get(q, ()) or OPCODES[image[q]][1] != "abs":
-            continue
-        for a, v in (((q + 1) & 0xFFFF, f.target & 0xFF), ((q + 2) & 0xFFFF, f.target >> 8)):
-            if a in held and not held[a] >> v & 1:
-                out[(q, f.target)] = f"operand ${a:04X} never holds ${v:02X}"
-                break
-    return out
 
 
 def report(got):

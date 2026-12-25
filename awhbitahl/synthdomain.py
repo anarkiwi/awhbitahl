@@ -16,6 +16,7 @@ from cloudchaymber.isa import OPCODES, s8
 from awhbitahl import components as C
 from awhbitahl.facts import footprint
 from awhbitahl.layout import flat
+from awhbitahl.native import Bounds, Values
 
 __all__ = [
     "Domain",
@@ -76,6 +77,52 @@ class Domain(NamedTuple):
             return []
         keep = ~bits & 0xFF
         return [v for v in pool if v != cur and (v ^ cur) & keep == 0]
+
+    def native(self):
+        """:meth:`values` of every byte as :class:`~awhbitahl.native.Values`."""
+        of = self.song.astype(np.uint32)
+        rows = {ByteSet.top: 1}
+        for a, held in self.held.items():
+            of[a] = rows.setdefault(held, len(rows) + 1)
+        for a, values in self.init.items():
+            of[a] = rows.setdefault(sum(1 << v for v in set(values)), len(rows) + 1)
+        return Values(of.tobytes(), b"".join(row.to_bytes(32, "little") for row in rows))
+
+    def bounds(self, image):
+        """Where a synthetic run of ``image`` may load, as :class:`~awhbitahl.native.Bounds`:
+        a load by its instruction's song reach (:func:`base_key`), and the bytes left alone:
+        fixed, no code, volatile, stack, table or object byte, none a song loads or play
+        stores."""
+        modes = [OPCODES[o][1] if o in OPCODES else "" for o in range(256)]
+        code = np.frombuffer(image, np.uint8, 0x10000)
+        base = np.roll(code, -1) | np.roll(code, -2).astype(np.int64) << 8
+        met = self.loaded | self.written
+        left = ~(self.song | met | self.volatile | self.code)
+        for mask in (self.pointers, self.owned):
+            if mask is not None:
+                left &= ~mask
+        left[sorted({*self.init, *self.held, *(self.kept or ())})] = False
+        left[C.STACK.start : C.STACK.stop] = False
+        named = np.array([m in ("zp", "abs") for m in modes])[code]
+        marks = np.zeros(0x10000, np.uint8)
+        for mark, mask in (
+            (Bounds.VOLATILE, self.volatile),
+            (Bounds.STORABLE, self.storable),
+            (Bounds.CONSTANT, self.constant),
+            (Bounds.MET, met),
+            (Bounds.LEFT, left),
+            (Bounds.NAMED, named),
+        ):
+            marks[mask] |= mark
+        of = np.zeros(0x10000, np.uint32)
+        for k, (mode, at) in enumerate(self.reach, 1):
+            if mode == "at":
+                of[at] = k
+                continue
+            ops = np.array([m == mode for m in modes])[code]
+            of[ops & ((base if mode in ("absx", "absy") else base & 0xFF) == at)] = k
+        reach = [sorted(r) for r in self.reach.values()]
+        return Bounds(marks.tobytes(), of.tobytes(), reach, image)
 
     def holds(self, a, v):
         """Whether byte ``a`` may take value ``v`` (:meth:`values` with every bit free, and

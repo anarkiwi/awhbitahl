@@ -184,8 +184,8 @@ it is bounded by the positions of a frame. In JSON it is a list of `[pc, addr, k
 `Facts.union` joins both per key.
 
 These beams, the [facts per mapping](#mappings) and the end state's SID registers are folded once
-a frame from vagrant-moses' native instruction history and CPU access capture (vagrant-moses
-`docs/native.md`), so `observe` takes a machine with neither armed (`ValueError`).
+a frame, [natively](native.md#watching-a-free-run), from vagrant-moses' instruction history and
+CPU access capture (vagrant-moses `docs/native.md`), so `observe` takes a machine with neither armed (`ValueError`).
 
 ### Inputs
 

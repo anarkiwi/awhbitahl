@@ -6,7 +6,6 @@ notes each address it asks the domain about, and its taints' run bytes."""
 
 import collections
 import copy
-import sys
 from typing import NamedTuple
 
 import numpy as np
@@ -124,19 +123,12 @@ class Watched:
         return self.ask(a, ("kind",))
 
 
-def signature(src):
-    """What a source's situations are made of: its label, and a synthetic call's state."""
-    if hasattr(src, "state_regs"):
-        return ("call", src.label, bytes(src.mem), tuple(src.state_regs))
-    return ("source", src.label)
-
-
 class Step(NamedTuple):
     """One side's search in one round: its inputs (need, the closings it carries from and
     the entry registers), the sources from ``start`` it searched (``window``, ``accepted``
     where the last gave a run; ``every`` all of them where a closing was carried over them),
-    the domain's answers it asked, its taints (``{(source, class): (bytes read, taint)}``),
-    what it found, the search after it and the registers it left."""
+    the domain's answers it asked, what its native search rests on (its ``noted()``, None
+    where none ran), what it found, the search after it and the registers it left."""
 
     inputs: tuple
     start: int
@@ -144,39 +136,23 @@ class Step(NamedTuple):
     accepted: bool
     every: object
     asked: dict
-    read: dict
+    noted: object
     found: tuple
     after: object
     regs: dict
 
 
-def run_bytes(_key, got):
+def run_bytes(got):
     """The bytes of a kept run: its trace and access log."""
     return got[0].nbytes + got[1].nbytes
 
 
-def _held(obj):
-    """The bytes ``obj`` holds alone: a tuple with its items, an integer the interpreter does
-    not share."""
-    if isinstance(obj, tuple):
-        return sys.getsizeof(obj) + sum(map(_held, obj))
-    return sys.getsizeof(obj) if isinstance(obj, int) and not -5 <= obj <= 256 else 0
-
-
-def way_bytes(key, got):
-    """The bytes a kept way holds alone: its key with its registers and changes, and its edges
-    (the situation its key names is shared)."""
-    return sys.getsizeof(key) + _held(key[1:3]) + _held(got)
-
-
 class Runs:
-    """Results by key, the least recently used dropped past ``limit`` bytes as ``weigh``
-    counts them (``weigh(key, result)``)."""
+    """Runs by key, the least recently used dropped past ``limit`` bytes of traces and logs."""
 
-    def __init__(self, limit=RUN_BYTES, weigh=run_bytes):
+    def __init__(self, limit=RUN_BYTES):
         self.limit, self.size, self.kept = limit, 0, collections.OrderedDict()
         self.hits = self.misses = 0
-        self.weigh = weigh
 
     def get(self, key, compute):
         """``compute()``'s result for ``key``, its arrays read-only."""
@@ -190,49 +166,48 @@ class Runs:
             if isinstance(a, np.ndarray):
                 a.flags.writeable = False
         self.kept[key] = got
-        self.size += self.weigh(key, got)
+        self.size += run_bytes(got)
         while self.size > self.limit and len(self.kept) > 1:
-            self.size -= self.weigh(*self.kept.popitem(last=False))
+            self.size -= run_bytes(self.kept.popitem(last=False)[1])
         return got
 
 
 class Memo:
-    """Steps, needs, taints, runs, ways (:func:`awhbitahl.synth._way`), handlers' stores
+    """Steps, needs, runs, handlers' stores
     (:func:`awhbitahl.synth._stores_of`), stored bits (``solved``, by their inputs) and the
     ``covers`` of needs alike (:func:`awhbitahl.synth._need`) of one synth, kept from each pass
     for the next."""
 
     def __init__(self):
         self.runs, self.handlers, self.solved = Runs(), {}, {}
-        self.ways = Runs(weigh=way_bytes)
-        self.steps, self.next, self.needs, self.taints = {}, {}, {}, {}
+        self.steps, self.next, self.needs = {}, {}, {}
         self.dom, self.diff, self.at, self.chained, self.copies = None, None, {}, {}, {}
         self.covers = {}
-        self.variable, self.varied = None, None
+        self.variable = None
         self.reused, self.searched, self.misses = [], [], []
 
     def begin(self, dom):
         """Start a pass over domain ``dom``: the last pass's steps kept where reusable."""
         diff = None if self.dom is None else changed(self.dom, dom)
-        mask = variable(dom)
         if diff is None:
-            self.steps, self.taints, self.handlers = {}, {}, {}
+            self.steps, self.handlers = {}, {}
         else:
-            self.steps, self.varied = self.next, mask != self.variable
-        self.variable = mask
+            self.steps = self.next
+        self.variable = variable(dom)
         self.dom, self.diff, self.next, self.at, self.chained = dom, diff, {}, {}, {}
         self.reused.append(set())
         self.searched.append(set())
         self.misses.append(collections.Counter())
 
     def need(self, key, compute):
-        """The need of ``key`` (``(side, executed, edges, fetches)``), computed once."""
+        """The need of ``key`` (its side and what of the code it reads), computed once."""
         if key not in self.needs:
             self.needs[key] = compute()
         return self.needs[key]
 
     def solve(self, key, compute):
-        """A copy of ``compute()``'s stored bits (a dict) for ``key``, solved once."""
+        """A copy of ``compute()``'s proof (a dict: stored bits or unreachable sides) for ``key``,
+        solved once."""
         if key not in self.solved:
             self.solved[key] = compute()
         return dict(self.solved[key])
@@ -243,10 +218,10 @@ class Memo:
             self.copies[key] = compute()
         return self.copies[key]
 
-    def reuse(self, side, inputs, sources, retaint):
+    def reuse(self, side, inputs, sources, stale):
         """``(step, more)``: the step of ``side`` the last pass took with ``inputs`` over the
         same ``sources`` (signatures) where every earlier step of it was reused and every
-        answer and taint it read (``retaint(source, class)`` the taint now) is unchanged,
+        answer it read is unchanged and its ``noted`` not ``stale``,
         ``more`` where it found nothing and ``sources`` has more to search; else
         ``(None, False)``."""
         j = self.at.get(side, 0)
@@ -264,7 +239,7 @@ class Memo:
         elif sources[step.start : end] != step.window:
             why.append("sources")
         if not why:
-            why = self._asked(step, retaint)
+            why = self._asked(step, stale)
         self.chained[side] = not why
         if why:
             self.misses[-1].update(why)
@@ -277,31 +252,20 @@ class Memo:
         self.reused[-1].add(side)
         return step, False
 
-    def _asked(self, step, retaint):
+    def _asked(self, step, stale):
         """Why ``step``'s answers or taints differ now, as a list."""
         for a, queries in step.asked.items():
             if a < 0x10000 and self.diff[a]:
                 for q, got in queries.items():
                     if answer(self.dom, a, q) != got:
                         return [f"{q[0]} ${a:04X}"]
-        for (sig, cls), (reads, got) in step.read.items():
-            if self.varied[reads].any():
-                now = retaint(sig, cls)
-                if now is None or now.get(step.after.side[0], {}) != got:
-                    return ["taint"]
-        return []
+        return ["search"] if step.noted is not None and stale(step.noted) else []
 
     def keep(self, side, step):
         """Note ``side``'s step taken this pass."""
         self.chained[side] = False
         self.next.setdefault(side, []).append(step)
         self.searched[-1].add(side)
-
-    def taint(self, key, compute):
-        """The taint of situation ``key`` over the variable bytes it reads, computed once."""
-        if key not in self.taints:
-            self.taints[key] = compute()
-        return self.taints[key]
 
 
 def snapshot(search):

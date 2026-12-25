@@ -7,6 +7,7 @@ import pytest
 from test_synth import NESTED
 
 from awhbitahl import planned, synth, synthconstant, synthdomain, synthmemo
+from awhbitahl.native import Engine
 
 #: A mask set from a constant and shifted per voice: its branch never goes the other way.
 MASK = """
@@ -51,12 +52,10 @@ def setup(source):
 
 
 def learned(src, pc, dom, branch):
-    """Per class of ``src``, whether an entry bit reaches ``branch`` as the learner has it."""
-    out = []
-    for cls in range(len(src.ends)):
-        taint = synth._taint(*src.situation(cls), pc, dom.variable())
-        out.append(bool(taint.get(branch)))
-    return np.array(out)
+    """Per situation of ``src``, whether an entry bit reaches ``branch`` as the learner has it."""
+    engine = Engine(pc, synth.MAX_CYCLES)
+    engine.vary(synthmemo.variable(dom).tobytes())
+    return np.array([bool(engine.bits(src.situations, k, branch)) for k in range(len(src.ends))])
 
 
 @pytest.mark.parametrize(
@@ -98,14 +97,13 @@ def test_a_side_on_constants_learns_no_taint(monkeypatch):
     """Synth ends the side as it does by learning, with no call of its situations learned."""
     img, lab = W.assemble(MASK, 0x1000)
     facts = planned.certify([bytes(img)], lab["play"], [W.IO])
-    ran, real = [], synth._taint
-    monkeypatch.setattr(synth, "_taint", lambda *a: ran.append(1) or real(*a))
+    made = []
+    monkeypatch.setattr(synth, "Engine", lambda *a: made.append(Engine(*a)) or made[-1])
     monkeypatch.setattr(synth.FR, "unreachable", lambda *a, **k: {})
 
     def side():
-        ran.clear()
         got = synth.synth([bytes(img)], lab["play"], [W.IO], facts, quiet=True)
-        return next(s for s in got.sides if s.branch == lab["br"]), len(ran)
+        return next(s for s in got.sides if s.branch == lab["br"]), made[-1].learned
 
     fixed, none = side()
     monkeypatch.setattr(synthconstant, "constants", lambda *a: None)

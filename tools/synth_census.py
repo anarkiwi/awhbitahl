@@ -1,5 +1,5 @@
 """Per synth source, its calls, classes, accesses, held bytes and build time, over its
-searches the classes they reach, and a digest of each synth answer, printed at exit.
+searches the situations they try, and a digest of each synth answer, printed at exit.
 
 python -m pytest -p synth_census ...   (this directory on PYTHONPATH)
 """
@@ -17,19 +17,17 @@ _ANSWERS = []
 
 def _held(src):
     """Bytes of ``src``'s access fields and traced instructions."""
-    arrays = [getattr(src, k, None) for k in ("pcs", "store", "addr", "starts", "ends")]
-    arrays += list(getattr(src, "traced", None) or ())
-    return sum(a.nbytes for a in arrays if a is not None)
+    return sum(a.nbytes for a in (src.pcs, src.store, src.addr, src.ends))
 
 
 def _source(original):
     def wrapped(label, mem, pc, record, volatile):
         start = time.perf_counter()
         src = original(label, mem, pc, record, volatile)
-        n = len(src.starts)
+        n = len(src.situations)
         _SEEN[label] = {
-            "kind": type(src).__name__,
-            "calls": src.census.calls if hasattr(src, "census") else n,
+            "kind": "units" if record.get("closed") else "calls",
+            "calls": record["calls"],
             "classes": n,
             "accesses": int(src.ends[-1]) if n else 0,
             "held": _held(src),
@@ -39,19 +37,20 @@ def _source(original):
             "most": 0,
             "union": set(),
         }
-        reaching = src.reaching
-
-        def counted(pcs, branch):
-            got = reaching(pcs, branch)
-            seen = _SEEN[label]
-            seen["searches"] += 1
-            seen["reached"] += len(got)
-            seen["most"] = max(seen["most"], len(got))
-            seen["union"].update(got)
-            return got
-
-        src.reaching = counted
         return src
+
+    return wrapped
+
+
+def _searched(original):
+    def wrapped(search, src, clock):
+        if src.label in _SEEN:
+            seen, calls = _SEEN[src.label], search.native.calls
+            seen["searches"] += 1
+            seen["reached"] += len(calls)
+            seen["most"] = max(seen["most"], len(calls))
+            seen["union"].update(calls)
+        return original(search, src, clock)
 
     return wrapped
 
@@ -81,5 +80,6 @@ def _report():
 
 
 synth._source = _source(synth._source)  # pylint: disable=protected-access
+synth._early = _searched(synth._early)  # pylint: disable=protected-access
 synth.synth = _answered(synth.synth)
 atexit.register(_report)

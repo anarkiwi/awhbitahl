@@ -27,15 +27,13 @@ TIMED = (
     (FR, "unreachable", "unreachable"),
     (FR, "stored_bits", "stored_bits"),
     (FR, "need", "need"),
-    (synth, "_taint", "taint"),
     (synth, "_run", "run"),
-    (synth, "_way", "way"),
     (synth, "_based", "based"),
     (synth, "certify_call", "certify"),
-    (synth._Search, "situations", "situations"),
+    (synth, "_early", "native"),
+    (synth, "_late", "late"),
     (synth._Search, "seeded", "seeded"),
-    (synth._Search, "attempt", "attempt"),
-    (synth, "_keys", "keys"),
+    (synth._Search, "accept", "accept"),
 )
 
 
@@ -77,21 +75,6 @@ class Probe:
 
         setattr(owner, name, timed)
 
-    def tiers(self):
-        """Time and count :meth:`awhbitahl.synth._Search.tier` per tier."""
-        real = synth._Search.tier
-
-        def tier(search, k, *args):
-            key = (*self.at, f"tier{k}")
-            self.calls[key] += 1
-            start = time.perf_counter()
-            try:
-                return real(search, k, *args)
-            finally:
-                self.time[key] += time.perf_counter() - start
-
-        synth._Search.tier = tier
-
     def sides(self):
         """Note each side :func:`awhbitahl.synth._search` searches, and each pass's outcomes."""
         search, rounds = synth._search, synth._rounds
@@ -116,7 +99,7 @@ class Probe:
 
     def report(self, out):
         """The per pass and round table, then the sides each pass searches again."""
-        labels = sorted({k[2] for k in self.calls}, key=lambda s: (s.startswith("tier"), s))
+        labels = sorted({k[2] for k in self.calls})
         print("pass round " + " ".join(f"{s:>16}" for s in labels), file=out)
         for p, r in sorted({k[:2] for k in self.calls}):
             cells = []
@@ -145,7 +128,6 @@ def main(argv=None):
     probe = Probe()
     for owner, name, label in TIMED:
         probe.wrap(owner, name, label)
-    probe.tiers()
     probe.sides()
     prof = cProfile.Profile()
     start = time.perf_counter()
@@ -154,9 +136,8 @@ def main(argv=None):
     prof.disable()
     took = time.perf_counter() - start
     print(f"synth {took:.1f}s phases {got.time}")
-    for name in ("runs", "ways"):
-        kept = getattr(probe.memo, name)
-        print(f"{name} kept: {kept.hits} hits, {kept.misses} misses, {len(kept.kept)} kept")
+    kept = probe.memo.runs
+    print(f"runs kept: {kept.hits} hits, {kept.misses} misses, {len(kept.kept)} kept")
     for p, (reused, missed) in enumerate(zip(probe.memo.reused, probe.memo.misses), 1):
         print(f"pass {p}: {len(reused)} sides' steps reused; not reused {dict(missed)}")
     probe.report(sys.stdout)

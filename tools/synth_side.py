@@ -44,7 +44,8 @@ def need_text(need):
 
 
 class Tracer:
-    """Wraps synth's need and attempt to print what the named sides try."""
+    """Wraps synth's need and accept to print the named sides' candidates whose call takes
+    the side and returns; the others are counted in the side's explanation."""
 
     def __init__(self, wanted, most):
         self.wanted, self.most, self.count = wanted, most, {}
@@ -56,7 +57,7 @@ class Tracer:
     @contextmanager
     def install(self):
         """Patch synth's search so every traced side's need and candidates print."""
-        need, attempt = synth.FR.need, synth._Search.attempt  # pylint: disable=protected-access
+        need, accept = synth.FR.need, synth._Search.accept  # pylint: disable=protected-access
         tracer = self
 
         def traced_need(image, executed, edges, f, **kw):
@@ -65,23 +66,23 @@ class Tracer:
                 print(f"${f.branch:04X}->${f.target:04X} need:\n{need_text(got)}", flush=True)
             return got
 
-        def traced_attempt(search, mem, regs, changes, clock):
-            got = attempt(search, mem, regs, changes, clock)
+        def traced_accept(search, src, cls, changes, clock):
+            got = accept(search, src, cls, changes, clock)
             if tracer.named(search.side):
                 n = tracer.count.get(search.side, 0)
                 tracer.count[search.side] = n + 1
                 if n < tracer.most:
-                    tracer.show(search, mem, regs, changes, got)
+                    tracer.show(search, *src.situation(cls), changes, got)
             return got
 
         synth.FR.need = traced_need
-        synth._Search.attempt = traced_attempt  # pylint: disable=protected-access
+        synth._Search.accept = traced_accept  # pylint: disable=protected-access
 
         try:
             yield
         finally:
             synth.FR.need = need
-            synth._Search.attempt = attempt  # pylint: disable=protected-access
+            synth._Search.accept = accept  # pylint: disable=protected-access
 
     @staticmethod
     def show(search, mem, regs, changes, got):

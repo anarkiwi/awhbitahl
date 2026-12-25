@@ -829,9 +829,9 @@ def test_a_closed_unit_s_situations_come_from_its_observation_s_classes(monkeypa
     monkeypatch.setattr(synth.C, "Calls", None)
     # pylint: disable-next=protected-access
     units = synth._source("s", states[0], X.PLAY, record, X.VOLATILE)
-    assert type(units).__name__ == "_Units" and 1 < len(units.entries) <= len(feeds)
+    assert 1 < len(units.situations) <= len(feeds)
     start = np.frombuffer(states[0], np.uint8)
-    for mem, _ in units.entries:
+    for mem, _ in map(units.situation, range(len(units.situations))):
         moved = np.flatnonzero(np.frombuffer(mem, np.uint8) != start).tolist()
         assert {a: mem[a] for a in moved} in feeds
     seg, _, regs, _ = seen.obs.classes()[0]
@@ -1129,9 +1129,9 @@ def test_synth_side_traces_a_saved_song_set(tmp_path, capsys, monkeypatch):
     )
     out = tmp_path / "synth.pkl"
     side_arg = f"${lab['br']:04X}:${lab['arm']:04X}"
-    original = synth.FR.need, synth._Search.attempt
+    original = synth.FR.need, synth._Search.accept
     assert synth_side.main([str(saved), side_arg, "--out", str(out)]) == 0
-    assert (synth.FR.need, synth._Search.attempt) == original
+    assert (synth.FR.need, synth._Search.accept) == original
     text = capsys.readouterr().out
     assert f"${lab['br']:04X}->${lab['arm']:04X} need:" in text
     assert "accepted" in text and f"${lab['br']:04X}->${lab['arm']:04X} closed" in text
@@ -1196,8 +1196,6 @@ def test_synth_profile_times_each_pass_and_round(tmp_path, capsys, monkeypatch):
     synth_profile = importlib.import_module("synth_profile")
     for owner, name, _ in synth_profile.TIMED:
         monkeypatch.setattr(owner, name, getattr(owner, name))
-    for name in ("tier",):
-        monkeypatch.setattr(synth._Search, name, getattr(synth._Search, name))
     monkeypatch.setattr(synth, "_search", synth._search)
     monkeypatch.setattr(synth, "_rounds", synth._rounds)
     monkeypatch.setattr(synthmemo, "Memo", synthmemo.Memo)
@@ -1217,9 +1215,9 @@ def test_synth_profile_times_each_pass_and_round(tmp_path, capsys, monkeypatch):
     dump = tmp_path / "synth.prof"
     assert synth_profile.main([str(saved), "--top", "5", "--dump", str(dump)]) == 0
     text = capsys.readouterr().out
-    assert "pass round" in text and "tier0" in text and "frontier" in text
+    assert "pass round" in text and "native" in text and "frontier" in text
     assert "pass 1: 1 sides searched, 0 decided in pass 0" in text
-    assert "runs kept: 0 hits" in text and "ways kept: 0 hits, 1 misses, 1 kept" in text
+    assert "runs kept: 0 hits, 1 misses, 1 kept" in text
     assert "function calls" in text and dump.stat().st_size
 
 
@@ -1252,11 +1250,11 @@ def test_synth_cost_counts_the_calls_and_compares_results(tmp_path, capsys, monk
     facts = planned.certify([bytes(img)], lab["play"], [W.IO])
     saved = tmp_path / "sets" / "nested.pkl"
     synth_sets.save(saved, [bytes(img)], lab["play"], [W.IO], facts)
-    way = synth._way
+    run = synth._run, synth.Engine
     assert synth_cost.main([str(saved), "--out", str(tmp_path / "a")]) == 0
-    assert synth._way is way
+    assert (synth._run, synth.Engine) == run
     out = capsys.readouterr().out.splitlines()
-    assert out[0] == "=== nested" and " ways 2," in out[1] and out[1].endswith("certified 2")
+    assert out[0] == "=== nested" and out[1].endswith("certified 2, ways 2, taints 0")
     assert out[3].split()[: 2 + len(synth_cost.TRIED)] == ["side", "outcome", *synth_cost.TRIED]
     assert [line.split()[1] for line in out[4:6]] == ["closed", "closed"]
     args = [str(saved), "--against", str(tmp_path / "a"), "--json"]
@@ -1425,7 +1423,7 @@ def test_two_commands_a_dispatch_table_selects_in_one_call_reach_the_arm(monkeyp
     """The handler that steps the note's operand is reached by its command; the arm, which
     needs it stepped twice in one call, closes from a song call with its command and the note
     after it set to that command, and without the selector tier stays open."""
-    monkeypatch.setattr(synth, "TIERS", 4)
+    monkeypatch.setattr(synth, "LATE", ())
     got, lab = selector("op+1")
     assert side(got, lab["br"], lab["arm"]).outcome == "open"
     monkeypatch.undo()
@@ -1700,7 +1698,7 @@ vals:   .byte 0,0,0,0,0,0,0,0
 """
 
 
-def argument(tiers=None):
+def argument(late=None):
     """``(got, labels)`` of :data:`ARGUMENT`, its split tables a dispatch table, with
     ``tiers`` tiers where given."""
     img, lab = W.assemble(ARGUMENT, 0x1000)
@@ -1714,8 +1712,8 @@ def argument(tiers=None):
         "targets": [lab["hd0"], lab["hd1"], lab["hd2"]],
     }
     with pytest.MonkeyPatch.context() as mp:
-        if tiers is not None:
-            mp.setattr(synth, "TIERS", tiers)
+        if late is not None:
+            mp.setattr(synth, "LATE", late)
         got = synth.synth(
             [State("song", bytes(img), (), ())],
             lab["play"],
@@ -1731,7 +1729,7 @@ def test_a_handler_s_argument_is_set_with_its_command():
     """Selecting the handler alone reads its table at the argument the song gave another
     command, outside the song's reads; with the argument set to the index the song reads,
     the handler is reached."""
-    got, lab = argument(tiers=5)
+    got, lab = argument(late=("selected",))
     assert side(got, lab["go"], lab["hd2"]).outcome == "unread"
     got, lab = argument()
     s = side(got, lab["go"], lab["hd2"])
@@ -1770,9 +1768,9 @@ freq:   .byte 0,0,0,0
 def test_a_changed_byte_is_shifted_to_an_index_the_song_reads():
     """Clearing the rest's bit 7 reads the table far past the song's one index; the note
     shifted by as much, bit 7 kept clear, reads it there."""
-    for tiers, want in ((5, "unread"), (6, "closed")):
+    for late, want in ((("selected",), "unread"), (synth.LATE, "closed")):
         with pytest.MonkeyPatch.context() as mp:
-            mp.setattr(synth, "TIERS", tiers)
+            mp.setattr(synth, "LATE", late)
             got, lab = synthesized(TRANSPOSED)
         assert side(got, lab["br"], lab["br"] + 2).outcome == want
     (run,) = got.runs
@@ -1916,7 +1914,7 @@ def test_an_indirect_load_s_offset_is_moved_to_one_the_song_reads():
     """The arm reads the pattern at the voice's offset, which no song reads; the offset the
     call loaded is set so the arm reads the pattern's byte 1."""
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(synth, "TIERS", 5)
+        mp.setattr(synth, "LATE", ("selected",))
         got, lab = synthesized(POINTED)
     assert side(got, lab["br"], lab["br"] + 2).outcome == "unread"
     got, lab = synthesized(POINTED)
@@ -1929,7 +1927,7 @@ def test_a_derived_index_is_searched_through_the_command():
     """The arm indexes by the command's high nibble: its bit 7 set alone reads past the song's
     index; the command searched with bit 7 kept reads index 9."""
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(synth, "TIERS", 5)
+        mp.setattr(synth, "LATE", ("selected",))
         got, lab = synthesized(NIBBLE)
     assert side(got, lab["br"], lab["br"] + 2).outcome == "unread"
     got, lab = synthesized(NIBBLE)

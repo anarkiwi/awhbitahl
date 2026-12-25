@@ -7,7 +7,9 @@
 
 mod banked;
 mod pages;
+mod search;
 mod split;
+mod watch;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -982,7 +984,7 @@ impl PyLearner {
 /// ``Census(cells)``: ``cells`` (locations as `Core.orbit` takes them) recorded at each
 /// call's entry.
 #[pyclass(module = "awhbitahl._native", name = "Census")]
-pub struct PyCensus(Census);
+pub struct PyCensus(pub(crate) Census);
 
 #[pymethods]
 impl PyCensus {
@@ -1894,6 +1896,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyStored>()?;
     m.add_class::<PyDigraph>()?;
     m.add_class::<PyObservation>()?;
+    search::register(m)?;
+    m.add_class::<watch::PyWatch>()?;
+    m.add_class::<watch::PyCopies>()?;
     m.add_function(wrap_pyfunction!(periods_of, m)?)?;
     m.add_function(wrap_pyfunction!(least_period, m)?)?;
     m.add_function(wrap_pyfunction!(repeat_of, m)?)?;

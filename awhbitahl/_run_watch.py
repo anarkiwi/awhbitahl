@@ -1,5 +1,5 @@
-"""Phase-aware observations of a free run, folded in numpy from the machine's native
-instruction and access rings."""
+"""Phase-aware observations of a free run, folded natively from the machine's instruction and
+access rings."""
 
 from bisect import bisect_right
 
@@ -8,19 +8,30 @@ from vagrant_moses import memmap as mm
 from vagrant_moses import smc
 from vagrant_moses.machine import ACCESS_CHIPS
 
+from awhbitahl._native import Watch  # pylint: disable=no-name-in-module
+
 #: The trace's sentinel when there is no idle loop: an address the run is taken never to decode.
 NOWHERE = 0xFFFF
-_DEVICES = np.isin(ACCESS_CHIPS, sorted({*smc.TARGETS} - {"ram"}))
-_CART = np.isin(ACCESS_CHIPS, ("roml", "romh"))
-_SID = ACCESS_CHIPS.index("sid")
-_TABLE = np.frombuffer(smc.trace_table(), "<u2")
-_READS, _STORES = _TABLE & 0x10 != 0, _TABLE & 0x20 != 0
-#: The pointer bytes each opcode reads before its data: two in the forms ``(zp,X)``, ``(zp),Y``.
-_POINTER = 2 * np.isin(_TABLE & 0x0F, (7, 8))
-#: Every entry's vector read has a multiple of this as its ``op``: 0 for ``BRK``, else 256.
-_ENTRY = 256
-#: The slots of a :class:`Rows` cache, as a power of two, and Knuth's multiplicative hash.
-_SLOTS, _HASH = 16, np.uint64(0x9E3779B97F4A7C15)
+#: The access ring's chip numbers of the parts whose I/O accesses have a beam, the cartridge's
+#: windows and the SID.
+_CHIPS = (
+    [ACCESS_CHIPS.index(name) for name in smc.TARGETS if name != "ram"],
+    [ACCESS_CHIPS.index(name) for name in ("roml", "romh")],
+    ACCESS_CHIPS.index("sid"),
+)
+#: The bits of each column of the native fold's rows (``Watch.rows``).
+_WIDTHS = {
+    "edges": (16, 16, 16, 16),
+    "fetches": (16, 16, 8),
+    "accesses": (16, 1, 16, 16),
+    "cart_reads": (16, 9, 16),
+    "io": (16, 16, 1, 16, 15),
+}
+
+
+def _since(phased, cycle):
+    """The index of the mark of ``phased`` that ``cycle`` is in, or of the first."""
+    return max(0, bisect_right(phased, (int(cycle), True)) - 1)
 
 
 def phases(phased, cycles):
@@ -28,42 +39,30 @@ def phases(phased, cycles):
     marks ``phased`` of a run, closed before the first."""
     if not cycles.size or not phased:
         return np.full(cycles.size, -1), np.zeros(cycles.size, bool)
-    first = max(0, bisect_right(phased, (int(np.min(cycles)), True)) - 1)
+    first = _since(phased, np.min(cycles))
     marks, opened = np.array(phased[first:], np.int64).T
     at = np.searchsorted(marks, cycles, "right") - 1
     return at + first, (at >= 0) & (opened[at] != 0)
 
 
 class Rows:
-    """The distinct rows of unsigned columns ``widths`` bits wide, at most 64 bits together.
-    A direct-mapped cache of packed rows drops most repeats before they are sorted."""
+    """Distinct rows of unsigned columns ``widths`` bits wide, at most 64 bits together, from
+    their ascending ``keys``: the columns packed, the first highest."""
 
-    def __init__(self, *widths):
-        self.widths, self.kept, self.new, self.waiting = widths, np.zeros(0, np.uint64), [], 0
-        self.cache = np.zeros(1 << _SLOTS, np.uint64)
-        self.cache[0] = 1  # Row 0 is slot 0's and row 1 is not: no slot holds a row not added.
+    def __init__(self, widths, keys):
+        self.widths, self.keys = widths, keys
 
-    def add(self, *columns):
-        """Keep the rows of ``columns``, one array per width."""
+    @classmethod
+    def of(cls, widths, *columns):
+        """The distinct rows of ``columns``, one array per width."""
         key = np.zeros(len(columns[0]), np.uint64)
-        for width, column in zip(self.widths, columns, strict=True):
+        for width, column in zip(widths, columns, strict=True):
             key = key << np.uint64(width) | np.asarray(column).astype(np.uint64)
-        slot = key * _HASH >> np.uint64(64 - _SLOTS)
-        key = key[self.cache[slot] != key]
-        self.cache[key * _HASH >> np.uint64(64 - _SLOTS)] = key
-        self.new.append(np.unique(key))
-        self.waiting += self.new[-1].size
-        if self.waiting > self.kept.size:
-            self._merge()
-
-    def _merge(self):
-        self.kept = np.unique(np.concatenate([self.kept, *self.new]))
-        self.new, self.waiting = [], 0
+        return cls(widths, np.unique(key))
 
     def columns(self):
         """The rows, ascending, as one integer array per column."""
-        self._merge()
-        out, key = [], self.kept
+        out, key = [], self.keys
         for width in reversed(self.widths):
             out.append((key & np.uint64((1 << width) - 1)).astype(np.int64))
             key = key >> np.uint64(width)
@@ -71,10 +70,9 @@ class Rows:
 
     def without(self, k):
         """The distinct rows less column ``k``."""
-        out = Rows(*self.widths[:k], *self.widths[k + 1 :])
         columns = self.columns()
-        out.add(*columns[:k], *columns[k + 1 :])
-        return out
+        del columns[k]
+        return Rows.of((*self.widths[:k], *self.widths[k + 1 :]), *columns)
 
     def grouped(self, decode=np.ndarray.tolist):
         """``[(key, values), ...]``, ascending: the last column, through ``decode``, listed by
@@ -95,76 +93,42 @@ class Watched:
     value written to each SID register. :meth:`take` folds the rings of ``m``, to be called at
     most ``cycles`` cycles apart."""
 
-    # pylint: disable=too-many-instance-attributes
-
     def __init__(self, m, phased, sentinel, cycles):
         if m.history_armed or m.access_armed:
             raise ValueError("observation needs a machine with its instruction rings unarmed")
-        self.m, self.phased, self.sentinel, self.t0 = m, phased, sentinel, m.cycle
-        self.per = mm.video(m.ntsc).cycles_per_line
-        self.edges = Rows(16, 16, 16, 16)
-        self.fetches = Rows(16, 16, 8)
-        self.accesses = Rows(16, 1, 16, 16)
-        self.cart_reads = Rows(16, 9, 16)
-        self.io = Rows(16, 16, 1, 16, 15)
-        self.sid = np.zeros(mm.SID_STRIDE, np.uint8)
-        self.entered = []
+        self.m, self.phased, self.t0 = m, phased, m.cycle
+        video = mm.video(m.ntsc)
+        self.per, self.frame = video.cycles_per_line, video.lines * video.cycles_per_line
+        self.fold = Watch(smc.trace_table(), *_CHIPS, sentinel, self.frame)
         m.history_arm(cycles + 2)
         m.access_arm(cycles + 2)
-        self.rows, self.held = m.history_array(), m.access_array()[0]
+        self.rows = m.history_array()
 
     def take(self, last=False):
         """Fold the instructions run since the last take, the latest one's accesses only when
         it is the ``last``."""
-        rows = np.concatenate([self.rows[-1:], self.m.history_array(take=True)])
+        self.rows = np.concatenate([self.rows[-1:], self.m.history_array(take=True)])
         bus, lost = self.m.access_array()
         if lost:
             raise RuntimeError("incomplete CPU access trace")
-        self.rows, bus = rows, np.concatenate([self.held, bus])
-        if not rows.size:
-            self.held = bus
-            return
-        cycle, pc, mapping = rows["cycle"].astype(np.int64), rows["pc"], rows["mapping"]
-        index, live = phases(self.phased, cycle)
-        live &= pc != self.sentinel
-        self.fetches.add(pc[live], mapping[live], rows["bytes"][live, 0])
-        on = np.flatnonzero(live[:-1] & live[1:] & (index[:-1] == index[1:]))
-        self.edges.add(pc[on], mapping[on], pc[on + 1], mapping[on + 1])
-        done = np.full(bus.size, True) if last else bus["start"] < cycle[-1]
-        self.held, bus = bus[~done], bus[done & ~bus["dummy"]]
-        self._entered(bus, cycle, pc, mapping)
-        at = np.searchsorted(cycle, bus["start"])
-        ran = (bus["op"] < 256) & (at < cycle.size)
-        ran[ran] = live[at[ran]] & (cycle[at[ran]] == bus["start"][ran])
-        self._bus(bus[ran], mapping[at[ran]])
-        sid = bus[(bus["chip"] == _SID) & bus["write"]]
-        self.sid[(sid["addr"] - mm.SID_BASE) % mm.SID_STRIDE] = sid["value"]
+        first = _since(self.phased, self.rows["cycle"][0]) if self.rows.size else 0
+        self.fold.take(self.rows, bus, self.phased[first:], self._origin(), last)
 
-    def _entered(self, bus, cycle, pc, mapping):
-        """Keep the first instruction after each interrupt vector read."""
-        vector = (bus["addr"] == mm.CPU_NMI_VECTOR) | (bus["addr"] == mm.CPU_IRQ_VECTOR)
-        vector &= (bus["op"] % _ENTRY == 0) & ~bus["write"]
-        at = np.searchsorted(cycle, bus["cycle"][vector])
-        at = at[at < cycle.size]
-        self.entered.append(np.stack([cycle[at], pc[at], mapping[at]], 1))
+    def _origin(self):
+        """The beam's offset into a frame at cycle 0."""
+        _, line, cycle = self.m.beam(0)
+        return line * self.per + cycle
 
-    def _bus(self, bus, bank):
-        """Fold the accesses ``bus`` of instructions fetched under the mappings ``bank``."""
-        pc, op, addr, write, chip = (bus[k] for k in ("pc", "op", "addr", "write", "chip"))
-        data = write & _STORES[op]
-        reads = np.flatnonzero(~write)
-        start = bus["start"][reads]
-        nth = np.arange(reads.size) - np.searchsorted(start, start)
-        data[reads] = _READS[op[reads]] & (nth == _POINTER[op[reads]])
-        self.accesses.add(pc[data], write[data], bank[data], addr[data])
-        cart = _CART[chip] & ~write
-        self.cart_reads.add(pc[cart], bus["mapping"][cart] >> 7, addr[cart])
-        io = _DEVICES[chip] & (addr >= mm.IO_BASE) & (addr <= mm.IO_LAST)
-        self.io.add(pc[io], addr[io], write[io], bank[io], self._beam(bus["cycle"][io]))
+    @property
+    def sid(self):
+        """The last value written to each SID register."""
+        return np.frombuffer(self.fold.sid(), np.uint8)
 
-    def _beam(self, cycles):
-        _, line, cyc = self.m.beam(cycles)
-        return np.asarray(line, np.int64) * self.per + np.asarray(cyc)
+    @property
+    def entered(self):
+        """``(cycle, pc, mapping)`` rows: the first instruction after each interrupt vector
+        read."""
+        return np.frombuffer(self.fold.entered(), "<i8").reshape(-1, 3)
 
     def _beams(self, rows):
         return rows.grouped(lambda v: np.stack(np.divmod(v, self.per), 1).tolist())
@@ -184,26 +148,29 @@ class Watched:
         mapping, from the machine's entry events in the open phases."""
         events = [c for c, name in self.m.events if c >= self.t0 and name.endswith("_entry")]
         events = np.array(events, np.int64)
-        cycle, pc, mapping = np.concatenate([np.zeros((0, 3), np.int64), *self.entered]).T
+        cycle, pc, mapping = self.entered.T
         at = np.searchsorted(cycle, events)
         keep = phases(self.phased, events)[1] & (at < cycle.size)
         keep[keep] = np.isin(pc[at[keep]], list(handlers))
-        rows, at = Rows(16, 16, 15), at[keep]
-        rows.add(pc[at], mapping[at], self._beam(events[keep]))
+        at, beam = at[keep], (events[keep] + self._origin()) % self.frame
+        rows = Rows.of((16, 16, 15), pc[at], mapping[at], beam)
         return {pc: v for (pc,), v in self._beams(rows.without(1))}, dict(self._beams(rows))
 
     def facts(self, handlers):
         """The :class:`~awhbitahl.trace.Facts` fields observed, given the interrupt
         ``handlers`` entered."""
         kinds = "read", "write"
+        rows = self.fold.rows()
+        rows = {k: Rows(w, np.frombuffer(rows[k], "<u8")) for k, w in _WIDTHS.items()}
         entry, bank_entry = self.entry_beams(handlers)
+        io, accesses = rows["io"], rows["accesses"].grouped()
         return {
-            "bank_edges": list(zip(*(c.tolist() for c in self.edges.columns()))),
-            "bank_fetches": dict(self.fetches.grouped()),
-            "bank_accesses": {(p, bool(w), b): v for (p, w, b), v in self.accesses.grouped()},
-            "cart_reads": dict(self.cart_reads.grouped()),
-            "io_beams": {(p, a, kinds[w]): v for (p, a, w), v in self._beams(self.io.without(3))},
-            "bank_io_beams": {(p, a, kinds[w], b): v for (p, a, w, b), v in self._beams(self.io)},
+            "bank_edges": list(zip(*(c.tolist() for c in rows["edges"].columns()))),
+            "bank_fetches": dict(rows["fetches"].grouped()),
+            "bank_accesses": {(p, bool(w), b): v for (p, w, b), v in accesses},
+            "cart_reads": dict(rows["cart_reads"].grouped()),
+            "io_beams": {(p, a, kinds[w]): v for (p, a, w), v in self._beams(io.without(3))},
+            "bank_io_beams": {(p, a, kinds[w], b): v for (p, a, w, b), v in self._beams(io)},
             "entry_beams": entry,
             "bank_entry_beams": bank_entry,
         }

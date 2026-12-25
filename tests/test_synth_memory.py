@@ -1,9 +1,5 @@
 # pylint: disable=protected-access
-"""The memory a source's situations hold and its searches allocate, bounded by its access
-count on a routine with a class per call."""
-
-import tracemalloc
-from types import SimpleNamespace
+"""The situations of a routine with a class per call: their accesses, entries and keys."""
 
 import numpy as np
 import progs as W
@@ -11,6 +7,7 @@ import pytest
 
 from awhbitahl import synth
 from awhbitahl.layout import access_key
+from awhbitahl.native import REG, Need
 
 #: Each call counts on, copies a table span as long as its count, and past 200 stores a flag.
 SPAN = """
@@ -37,36 +34,22 @@ CALLS = 256
 HIGH = list(range(199, 255))
 
 
-def _peak(fn):
-    """``(result, peak traced bytes)`` of ``fn()``."""
-    tracemalloc.start()
-    try:
-        got = fn()
-        return got, tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-
-
 @pytest.fixture(scope="module", name="span")
 def fixture_span():
     img, labels = W.assemble(SPAN, 0x1000)
-    synth._Source("warm", bytes(img), labels["play"], 2)
-    src, peak = _peak(lambda: synth._Source("s", bytes(img), labels["play"], CALLS))
-    return src, peak, labels
+    return synth._censused("s", bytes(img), labels["play"], CALLS), labels
 
 
-def test_a_class_per_call_each_access_held_in_five_bytes(span):
-    src, peak, _ = span
+def test_a_situation_per_call_each_access_in_five_bytes(span):
+    src, _ = span
     n = int(src.ends[-1])
-    assert src.census.classes == CALLS and n > 64 * CALLS
+    assert len(src.situations) == CALLS and n > 64 * CALLS
     assert [a.dtype for a in (src.pcs, src.store, src.addr)] == [np.uint16, bool, np.uint16]
     assert sum(a.nbytes for a in (src.pcs, src.store, src.addr)) == 5 * n
-    assert not hasattr(src, "log") and not hasattr(src, "owner")
-    assert peak < 20 * n
 
 
 def test_a_class_s_accesses_are_its_call_s_in_order(span):
-    src, _, labels = span
+    src, labels = span
     log = src.accesses(3)
     at = log >> 17
     x = np.arange(4, 0, -1)
@@ -78,31 +61,41 @@ def test_a_class_s_accesses_are_its_call_s_in_order(span):
 
 
 def test_reaching_by_access_and_by_trace(span):
-    src, _, labels = span
-    assert src.reaching({labels["high"]}, None) == HIGH
-    assert src.reaching(set(), labels["high"]) == HIGH
-    assert src.reaching(set(), labels["play"]) == list(range(CALLS))
-    ran, ends = src.traced
-    assert ran.dtype == np.uint16 and ends.size == CALLS
-    assert all(np.unique(r).size == r.size for r in np.split(ran, ends[:-1]))
+    src, labels = span
+    assert src.situations.reaching([labels["high"]], 0) == HIGH
+    assert src.situations.reaching([], labels["high"]) == HIGH
+    assert src.situations.reaching([], labels["play"]) == list(range(CALLS))
 
 
-def test_keys_take_one_class_s_accesses_not_the_log_s(span):
-    src, _, labels = span
+def test_a_situation_is_its_call_s_entry(span):
+    """The memory, registers and peeked values of a situation are those the call before left."""
+    src, labels = span
+    mem, regs = src.situation(200)
+    assert mem[labels["cnt"]] == 200 and mem[labels["flag"]] == 200 and len(regs) == 3
+    locs = [labels["cnt"], labels["buf"] + 1, REG + 1]
+    assert src.situations.peek(200, locs) == [200, mem[labels["buf"] + 1], regs[0]]
+    with pytest.raises(IndexError):
+        src.situations.memory(CALLS)
+
+
+def test_a_situation_s_key_is_what_decides_at_each_value_root(span):
+    """A root the call stores before it reads it is keyed by the situation and that store,
+    another by its needed bits at entry, all of them where the need has no mask."""
+    src, labels = span
     roots = [
-        SimpleNamespace(kind="load", pc=labels["loop"], at=None),
-        SimpleNamespace(kind="cell", pc=None, at=labels["buf"] + 1),
-        SimpleNamespace(kind="cell", pc=None, at=labels["cnt"]),
+        ("load", labels["loop"], 0xFFFF, True, False),
+        ("cell", labels["buf"] + 1, 0, True, False),
+        ("cell", labels["cnt"], 0, True, False),
+        ("stack", None, 0, True, False),
+        ("cell", labels["flag"], 0, False, True),
     ]
-    src.peek(3, [labels["tab"] + 1, labels["cnt"]])
-    src.peek(200, [labels["tab"] + 1, labels["cnt"]])
-    got, peak = _peak(lambda: synth._keys(src, [3, 200], roots, [0xFF, 0xFF, 0x0F]))
     tab, buf, cnt, store = labels["tab"] + 1, labels["buf"] + 1, labels["cnt"], labels["loop"] + 3
-    assert got == [
-        (((tab, -1, 0), (buf, store, 3), (cnt, -1, 3)), 3),
-        (((tab, -1, 0), (buf, store, 200), (cnt, -1, 8)), 200),
+    masked = Need(roots, [], None, [0xFF, 0xFF, 0x0F, 0xFF], {})
+    none = (-1, -1, -1)
+    assert src.situations.keys(masked, [3, 200]) == [
+        ((tab, -1, 0), (buf, store, 3), (cnt, -1, 3), none),
+        ((tab, -1, 0), (buf, store, 200), (cnt, -1, 8), none),
     ]
-    assert synth._keys(src, [200], roots, None) == [
-        (((tab, -1, 0), (buf, store, 200), (cnt, -1, 200)), 200)
+    assert src.situations.keys(Need(roots, [], None, None, {}), [200]) == [
+        ((tab, -1, 0), (buf, store, 200), (cnt, -1, 200), none)
     ]
-    assert peak < int(src.ends[-1])

@@ -22,11 +22,11 @@ from awhbitahl import synth
 #: The functions of :mod:`awhbitahl.synth` that each run a call, as ``(name, label)``.
 CALLS = (
     ("_run", "plays"),
-    ("_way", "ways"),
     ("_based", "based"),
-    ("_taint", "taints"),
     ("certify_call", "certified"),
 )
+#: The counts of the native engine of synth's search, as ``(attribute, label)``.
+ENGINE = (("ways", "ways"), ("learned", "taints"))
 #: The counts of a side's ``tried`` shown, in column order.
 TRIED = ("situations", "keys", "candidates", "certified", "selectors", "arguments", "repeats")
 
@@ -50,10 +50,12 @@ def counted(counts):
 
 def measure(path):
     """``(result, cost)`` of synth on saved set ``path``: ``cost`` its seconds and the calls
-    it ran, by :data:`CALLS` label."""
+    it ran, by :data:`CALLS` and :data:`ENGINE` label."""
     states, play, volatile, facts, bounds = load(path)
     counts = collections.Counter()
-    real = counted(counts)
+    real, engines = counted(counts), []
+    real["Engine"] = synth.Engine
+    synth.Engine = lambda *a: engines.append(real["Engine"](*a)) or engines[-1]
     start = time.perf_counter()
     try:
         got = synth.synth(states, play, volatile, facts, quiet=True, **bounds)
@@ -62,6 +64,7 @@ def measure(path):
             setattr(synth, name, fn)
     cost = {"seconds": round(time.perf_counter() - start, 2)}
     cost.update((label, counts[label]) for _, label in CALLS)
+    cost.update((label, sum(getattr(e, name) for e in engines)) for name, label in ENGINE)
     return got, cost
 
 
