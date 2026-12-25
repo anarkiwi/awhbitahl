@@ -7,13 +7,14 @@ from __future__ import annotations
 from collections import defaultdict
 
 import numpy as np
+from vagrant_moses import memmap as mm
 
 __all__ = ["LIMIT", "MEMORY", "Recorder", "aggregate", "pairs", "runs", "union"]
 
 #: The copies vagrant-moses keeps between two takes.
 LIMIT = 1 << 16
-#: What a copy's load may reach: RAM or a ROM, not an I/O chip or the port.
-MEMORY = frozenset(("ram", "basic", "kernal", "chargen"))
+#: What a copy's load may reach: RAM, a ROM or a cartridge window, not an I/O chip or the port.
+MEMORY = frozenset(("ram", "basic", "kernal", "chargen", "roml", "romh"))
 
 
 def _keys(dst, src, under):
@@ -59,14 +60,15 @@ def aggregate(sites):
 
 class Recorder:
     """The copies the C64 CPU of the native machine ``m`` makes from now, at cycles ``live``
-    (a mask of a cycle array) accepts; :meth:`take` keeps the log so far, often enough that
-    fewer than ``limit`` copies wait."""
+    (a mask of a cycle array) accepts, but those at ``loaders``, ``(pc, src)`` pairs, while the
+    KERNAL is mapped. ``mapping`` gives the mapping of the instruction fetched at each of an
+    array of cycles. :meth:`take` keeps the log so far, often enough that fewer than ``limit``
+    copies wait."""
 
-    def __init__(self, m, live=None, limit=LIMIT, *, loaders=(), ports=None):
-        self.loaders, self.pending = loaders, []
+    def __init__(self, m, live=None, limit=LIMIT, *, loaders=(), mapping=None):
         m.copies_arm(limit)
-        self.m, self.live, self.ports = m, live, ports
-        self.sites = defaultdict(set)
+        self.m, self.live, self.loaders, self.mapping = m, live, loaders, mapping
+        self.sites, self.carts = defaultdict(set), defaultdict(set)
 
     def take(self):
         """Keep the distinct pairs of the copies logged since the last take."""
@@ -75,31 +77,24 @@ class Recorder:
             return
         cycles = np.fromiter((c.cycle for c in rows), np.int64)
         keep = np.ones(len(rows), bool) if self.live is None else self.live(cycles)
-        ports = np.zeros(len(rows), np.int64) if self.ports is None else self.ports(cycles)
-        for i in np.flatnonzero(keep):
-            c = rows[i]
-            site = c.pc, c.dst_mapping or int(ports[i])
+        banks = np.zeros(len(rows), np.int64) if self.mapping is None else self.mapping(cycles)
+        for c, bank in zip((rows[i] for i in np.flatnonzero(keep)), banks[keep].tolist()):
+            if bank & mm.HIRAM and (c.pc, c.src) in self.loaders:
+                continue
             key = c.dst << 17 | c.src << 1 | int(c.under_io)
-            if (c.pc, c.src) in self.loaders:
-                self.pending.append((c.cycle, site, key))
-            else:
-                self.sites[site].add(key)
+            self.sites[c.pc, bank].add(key)
+            if c.src_bank is not None:
+                self.carts[c.pc, c.src_bank].add(key)
 
-    def by_site(self):
-        """Copy runs by (store PC, mapping) after closing the recorder."""
-        return {site: runs(list(keys)) for site, keys in self.sites.items()}
-
-    def close(self, in_rom=None):
-        """``(runs, dropped)``: the runs of every pair kept and the copies the log dropped;
-        ``in_rom(cycles)`` identifies mapped ROM stores at loader sites. The recorder is disarmed.
-        """
+    def close(self):
+        """The :class:`~awhbitahl.trace.Facts` fields of the copies kept, the recorder then
+        disarmed."""
         self.take()
         dropped = int(self.m.copies_dropped())
         self.m.copies_disarm()
-        if self.pending:
-            cycles = np.fromiter((c for c, _, _ in self.pending), np.int64)
-            keep = np.ones(len(cycles), bool) if in_rom is None else ~in_rom(cycles)
-            for i in np.flatnonzero(keep):
-                _, site, key = self.pending[i]
-                self.sites[site].add(key)
-        return runs(list(set().union(*self.sites.values()))), dropped
+        return {
+            "copies": runs(list(set().union(*self.sites.values()))),
+            "copy_pcs": {site: runs(list(keys)) for site, keys in self.sites.items()},
+            "cart_copies": {site: runs(list(keys)) for site, keys in self.carts.items()},
+            "copies_dropped": dropped,
+        }

@@ -1,11 +1,13 @@
 """Test-only reference for awhbitahl.freerun's facts: the two-pass observation the native
 trace facts replaced, with awhbitahl's own opcode table, a pass trapping memory sites for
-opcodes and data addresses, and interrupt entries named from the hardware vectors."""
+opcodes and data addresses, a decode hook for what each mapping ran, and interrupt entries
+named from the hardware vectors."""
 
 from collections import defaultdict
 
 import numpy as np
 from cloudchaymber.isa import MEM_MODES, MODE_LEN, OPCODES, is_read, is_rmw, is_store
+from cloudchaymber.opcodes import addresses
 from vagrant_moses import memmap as mm
 from vagrant_moses import smc
 
@@ -81,6 +83,47 @@ class SiteHost(freerun._Host):  # pylint: disable=protected-access
         self._rearm(mc)
 
 
+class DecodeHost(freerun._Host):  # pylint: disable=protected-access
+    """The pass whose decode hook pairs each instruction with the mapping it is decoded under."""
+
+    def setup(self, table):
+        self.table = np.frombuffer(table, "<u2").tolist()
+        self.edges = set()
+        self.fetches = defaultdict(set)
+        self.accesses = defaultdict(set)
+        self.previous = None
+        self.m.set_decode_hook(self.decode)
+
+    def _phase(self, mc, phase, sp=0):
+        super()._phase(mc, phase, sp)
+        if phase == smc.Tracer.CALL:
+            self.decode(mc)
+
+    def decode(self, mc):
+        if not self.phased or not self.phased[-1][1]:
+            return
+        r = mc.mpu
+        pc, mapping = r.pc, (mc.port_data | ~mc.port_dir) & 7
+        if pc == self.idle:
+            self.previous = None
+            return
+        if self.previous is not None:
+            *site, cycle, phase = self.previous
+            if phase == len(self.phased) and cycle != mc.cycle:
+                self.edges.add((*site, pc, mapping))
+        self.previous = pc, mapping, mc.cycle, len(self.phased)
+        op = mc[pc]
+        self.fetches[pc, mapping].add(op)
+        for store, flag in ((False, 0x10), (True, 0x20)):
+            if self.table[op] & flag:
+                at = addresses(mc, pc, r.x, r.y, r.sp, r.a)["data"]
+                self.accesses[pc, store, mapping].update(at)
+
+
+def _lists(sets):
+    return {k: sorted(v) for k, v in sorted(sets.items())}
+
+
 def observe(m, roms, cycles, proto, _progress=False, _end=None):
     """The two-pass ``freerun._observe`` (its facts alone)."""
     # pylint: disable=protected-access,too-many-locals
@@ -91,8 +134,11 @@ def observe(m, roms, cycles, proto, _progress=False, _end=None):
     tr = smc.Tracer(rec, trace_table(), idle, freerun.WINDOW)
     rec.begin()
     one = proto.fork(first, rec, tr)
+    one.__class__ = DecodeHost
+    one.setup(smc.trace_table())
     one.arm()
     one.go(end)
+    first.set_decode_hook(None)
     rec.finish()
     f = tr.facts()
     written = {a for a, _ in f.writes}
@@ -137,4 +183,7 @@ def observe(m, roms, cycles, proto, _progress=False, _end=None):
         fetches={s: sorted(two.fetches.get(s) or {c[0] for c in code[s]}) for s in f.starts},
         accesses={k: sorted(v | accesses[k]) for k, v in sorted((two.accesses | accesses).items())},
         entries=dict(sorted(entries.items())),
+        bank_edges=sorted(one.edges),
+        bank_fetches=_lists(one.fetches),
+        bank_accesses=_lists(one.accesses),
     )

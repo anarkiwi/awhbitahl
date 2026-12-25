@@ -114,6 +114,44 @@ irq:
 """
 
 
+# The facts the reference does not observe.
+_BEAMS_AND_COPIES = (
+    "entry_beams",
+    "io_beams",
+    "bank_entry_beams",
+    "bank_io_beams",
+    "copies",
+    "copy_pcs",
+    "copies_dropped",
+)
+
+# $E544 as SEC, RTS in RAM and as the KERNAL's own code, each called under its mapping, and a
+# (zp),Y read of the screen and RMW of the border between them.
+MAPPED = """
+.org $C000
+start:
+  SEI
+  LDA #$38
+  STA $E544
+  LDA #$60
+  STA $E545
+  LDA #$35
+  STA $01
+  JSR $E544
+  INC $D020
+  LDA #$37
+  STA $01
+  JSR $E544
+  LDA #$04
+  STA $FC
+  LDY #$02
+  LDA ($FB),Y
+spin:
+  JMP spin
+end:
+"""
+
+
 @pytest.fixture(name="roms", scope="module")
 def fixture_roms():
     return freerun.real_roms()
@@ -130,11 +168,8 @@ def _both(monkeypatch, fn):
 
 def _same(new, old):
     d = new.to_dict()
-    d.pop("entry_beams", None)
-    d.pop("io_beams", None)
-    d.pop("copies", None)
-    d.pop("copy_pcs", None)
-    d.pop("copies_dropped", None)
+    for name in _BEAMS_AND_COPIES:
+        d.pop(name, None)
     assert d == old.to_dict()
 
 
@@ -208,6 +243,7 @@ def test_the_undocumented_nops_read_their_operand(roms, monkeypatch):
     assert new.accesses[(labels["spin"] - 2, False)] == [0xFB]
     for k in ((0xC000, False), (0xC002, False)):
         del new.accesses[k]
+        assert new.bank_accesses[(*k, 7)] == old.bank_accesses[(*k, 7)]
     _same(new, old)
 
 
@@ -268,20 +304,53 @@ def test_io_accesses_carry_their_bus_cycles_beam(roms):
     )
 
 
-def test_watched_takes_the_hits_still_waiting_when_closed():
-    """An ``INC`` of an I/O register reads then writes it at one decode: the run stops at the
-    read, and closing takes the write still waiting."""
-    m = Machine()
-    m.ram[0x1000:0x1006] = bytes([0xEE, 0x20, 0xD0, 0x4C, 0x03, 0x10])
-    m.run(m.reset(0x1000) + 1)
-    w = freerun._Watched(m)  # pylint: disable=protected-access
-    m.run(m.cycle + 100)
-    m.stop = False
-    w.take(m.last_stop)
-    assert [h[1:3] for h in w.hits] == [(0xD020, False)]
-    w.close()
-    assert [h[:3] for h in w.hits] == [(0x1000, 0xD020, False), (0x1000, 0xD020, True)]
-    assert w.hits[1][3] > w.hits[0][3] and not m.watchpoints()
+def test_each_mapping_of_an_address_keeps_its_own_facts(roms, monkeypatch):
+    img, labels, segments = _prog(MAPPED)
+    new, old = _both(monkeypatch, lambda: freerun.run(img, 0xC000, 3, segments, roms))
+    for name in ("bank_edges", "bank_fetches", "bank_accesses"):
+        assert getattr(new, name) == getattr(old, name)
+    rom = roms[0xE000][0x544]
+    assert new.fetches[0xE544] == sorted((0x38, rom)) and new.banks[0xE544] == [5, 7]
+    assert new.bank_fetches[0xE544, 5] == [0x38] and new.bank_fetches[0xE544, 7] == [rom]
+    assert (0xE545, 5) in new.bank_fetches and (0xE545, 7) not in new.bank_fetches
+    assert new.for_bank(5).fetches[0xE544] == [0x38]
+    assert new.bank_accesses[labels["spin"] - 2, False, 7] == [0x402]
+    ((pc, addr, kind, bank),) = [k for k in new.bank_io_beams if k[1:3] == (0xD020, "read")]
+    assert bank == 5 and new.bank_io_beams[pc, addr, kind, 5] == new.io_beams[pc, addr, kind]
+    assert new.bank_io_beams[pc, addr, "write", 5] == new.io_beams[pc, addr, "write"]
+
+
+def test_interrupt_entries_are_kept_by_the_handlers_mapping(roms):
+    img, labels, segments = _prog(RASTER)
+    f = freerun.run(img, 0xC000, 6, segments, roms)
+    for name in ("ha", "hb"):
+        assert f.bank_entry_beams[labels[name], 5] == f.entry_beams[labels[name]]
+    assert {mapping for _, mapping in f.bank_entry_beams} == {5}
+
+
+def test_facts_do_not_depend_on_when_the_rings_are_folded(roms, monkeypatch):
+    """Folds inside an instruction, between an ``INC``'s read and write or a pointer's bytes
+    and its data, give the facts of one fold a frame."""
+    img, _, segments = _prog(MAPPED)
+    whole = freerun.run(img, 0xC000, 1, segments, roms)
+    made = freerun._Host.go  # pylint: disable=protected-access
+
+    def go(self, *args):
+        self.step = 1
+        made(self, *args)
+
+    monkeypatch.setattr(freerun._Host, "go", go)  # pylint: disable=protected-access
+    assert freerun.run(img, 0xC000, 1, segments, roms) == whole
+
+
+def test_observe_refuses_a_machine_whose_rings_are_in_use(roms):
+    m = freerun.boot(roms)
+    m.history_arm(8)
+    with pytest.raises(ValueError, match="unarmed"):
+        freerun.observe(m, roms, 100)
+    m.history_disarm()
+    freerun.observe(m, roms, 100)
+    assert not m.history_armed and not m.access_armed
 
 
 def test_io_beams_round_trip_and_union(roms):

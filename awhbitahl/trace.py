@@ -46,7 +46,9 @@ class Facts:
     ``entry_beams`` ``[line, line cycle]`` each handler was entered at, the ``io_beams``
     each I/O access ``(pc, addr, "read" | "write")`` was made at, the ``drives``
     ``{unit: Facts}`` of each attached drive's CPU, in its own address space, and the
-    ``copies`` runs ``[dst, src, length, under_io]`` with the ``copies_dropped`` count."""
+    ``copies`` runs ``[dst, src, length, under_io]`` with the ``copies_dropped`` count, also
+    by storing ``(pc, mapping)`` in ``copy_pcs`` and, of those loaded from a cartridge, by
+    storing PC and the cartridge bank loaded from in ``cart_copies``."""
 
     starts: list = field(default_factory=list)
     edges: list = field(default_factory=list)
@@ -74,6 +76,7 @@ class Facts:
     bank_io_beams: dict = field(default_factory=dict)
 
     copy_pcs: dict = field(default_factory=dict)
+    cart_copies: dict = field(default_factory=dict)
 
     def for_bank(self, mapping):
         """Code facts for one packed mapping, including its outgoing transfers."""
@@ -141,10 +144,9 @@ class Facts:
         out.drives = dict(self.drives)
         for u, f in other.drives.items():
             out.drives[u] = out.drives[u].union(f) if u in out.drives else f
-        out.copy_pcs = {
-            k: _copies.union(self.copy_pcs.get(k, []), other.copy_pcs.get(k, []))
-            for k in self.copy_pcs | other.copy_pcs
-        }
+        for name in ("copy_pcs", "cart_copies"):
+            a, b = getattr(self, name), getattr(other, name)
+            setattr(out, name, {k: _copies.union(a.get(k, []), b.get(k, [])) for k in a | b})
         out.copies = _copies.union(self.copies, other.copies)
         out.copies_dropped = self.copies_dropped + other.copies_dropped
         return out
@@ -188,8 +190,10 @@ class Facts:
             ]
         if self.drives:
             d["drives"] = {int(u): f.to_dict() for u, f in self.drives.items()}
-        if self.copy_pcs:
-            d["copy_pcs"] = [[pc, bank, rows] for (pc, bank), rows in sorted(self.copy_pcs.items())]
+        for name in ("copy_pcs", "cart_copies"):
+            sites = getattr(self, name)
+            if sites:
+                d[name] = [[pc, bank, rows] for (pc, bank), rows in sorted(sites.items())]
         if self.copies:
             d["copies"] = [[int(a), int(s), int(n), bool(u)] for a, s, n, u in self.copies]
         if self.copies_dropped:
@@ -238,6 +242,7 @@ class Facts:
             drives={int(u): cls.from_dict(f) for u, f in d.get("drives", {}).items()},
             copies=[[int(a), int(s), int(n), bool(u)] for a, s, n, u in d.get("copies", [])],
             copy_pcs={(pc, bank): rows for pc, bank, rows in d.get("copy_pcs", [])},
+            cart_copies={(pc, bank): rows for pc, bank, rows in d.get("cart_copies", [])},
             copies_dropped=int(d.get("copies_dropped", 0)),
         )
 

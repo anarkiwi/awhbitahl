@@ -4,7 +4,6 @@ value search over states and the last writers of a range."""
 
 from __future__ import annotations
 
-from collections import defaultdict
 from collections.abc import Mapping
 from typing import NamedTuple, Optional
 
@@ -21,15 +20,12 @@ from vagrant_moses.program import Program
 from ._run_host import FrameHost
 from ._run_host import Host as _Host
 from ._run_host import _idle, _loop, frame_cycles
-from ._run_watch import NOWHERE
-from ._run_watch import Watched as _Watched
-from ._run_watch import beam_sets, listen, phase_open
+from ._run_watch import NOWHERE, Watched, listen, phases
 from .copies import Recorder as _Copies
 from .cuts import Cut, cut
 from .peripherals import (
     RunState,
     drive_facts,
-    last_writes,
     lift,
     media,
     prepare,
@@ -69,11 +65,8 @@ __all__ = [
 BOOT_CYCLES = 5_000_000
 #: The I/O window the trace logs.
 WINDOW = (mm.IO_BASE, mm.IO_LAST + 1)
-#: The port and hardware vector bytes whose writes place an interrupt entry's handler.
-_PLACES = ((0, 1), (mm.CPU_NMI_VECTOR, 0xFFFF))
 _ROMS = ("basic", "chargen", "kernal")
 _BASES = {mm.BASIC: mm.BASIC_BASE, mm.KERNAL: mm.KERNAL_BASE, mm.CHARGEN: mm.CHARGEN_BASE}
-_LOG = 1 << 16
 
 
 class Call(NamedTuple):
@@ -180,102 +173,6 @@ def observe(
     return _observe(m, roms, cycles, host, progress, end)
 
 
-class _Entries:
-    """The beam position of each interrupt entry of a traced run on ``m``: the entry events'
-    cycles, and the handler each one's vector named under the port and vector bytes then."""
-
-    def __init__(self, m, rec, roms):
-        self.m, self.rec, self.roms, self.t0 = m, rec, roms, m.cycle
-        self.base = u8(m.ram)
-        self.base[0], self.base[1] = m.port_dir, m.port_data
-        self.watches = [rec.watch(lo, hi, _LOG) for lo, hi in _PLACES]
-        self.logs = []
-        self.cursor = 0, 0, self.base[:2]
-
-    def take(self):
-        """Keep the watched writes so far."""
-        for w in self.watches:
-            log = self.rec.writes(w).log
-            if log.size:
-                self.logs.append(log.copy())
-
-    def copy_ports(self, cycles, hosted):
-        """Replay port writes since the previous batch of copy instructions."""
-        pos, host, base = self.cursor
-        self.cursor = len(self.logs), len(hosted), (self.m.port_dir, self.m.port_data)
-        held = self._held(cycles, hosted[host:], (self.logs[pos:], base))
-        return (held[1] | ~held[0]) & 7
-
-    def _held(self, cycles, hosted, window=None):
-        """``{address: values}``: what each watched address held at each of ``cycles``, given
-        the host's own writes ``hosted``."""
-        logs, base = (self.logs, self.base) if window is None else window
-        log = np.concatenate(logs) if logs else np.zeros(0, smc.WRITE_FIELDS)
-        host = np.array(hosted, np.int64).reshape(-1, 3)
-        at = np.concatenate([log["cycle"].astype(np.int64), host[:, 0]])
-        addr = np.concatenate([log["addr"].astype(np.int64), host[:, 1]])
-        value = np.concatenate([log["value"].astype(np.int64), host[:, 2]])
-        out = {}
-        for lo, hi in (_PLACES if window is None else _PLACES[:1]):
-            for a in range(lo, hi + 1):
-                sel = np.flatnonzero(addr == a)
-                sel = sel[np.argsort(at[sel], kind="stable")]
-                out[a] = np.full(len(cycles), base[a], np.int64)
-                k = np.searchsorted(at[sel], cycles, "left") - 1
-                out[a][k >= 0] = value[sel[k[k >= 0]]]
-        return out
-
-    def in_kernal(self, cycles, hosted):
-        """Whether HIRAM mapped the KERNAL at each candidate loader store."""
-        held = self._held(cycles, hosted)
-        return ((held[1] | ~held[0]) & 2) != 0
-
-    def _target(self, held, vec, bits):
-        """Each entry's handler through the vector at ``vec`` under its port ``bits``."""
-        out = np.zeros(len(bits), np.int64)
-        for b in np.unique(bits):
-            sel = bits == b
-            for shift, a in ((0, vec), (8, vec + 1)):
-                kind = int(mm.region(a, int(b)))
-                if kind in _BASES and _BASES[kind] in self.roms:
-                    out[sel] |= self.roms[_BASES[kind]][a - _BASES[kind]] << shift
-                else:
-                    out[sel] |= held[a][sel] << shift
-        return out
-
-    def beams(self, host, entries):
-        """``{handler: [[line, line cycle], ...]}`` for the handlers of ``entries``, from the
-        entries made while the trace's phase was open (as the :class:`_Host` ``host`` ran)."""
-        events = [(c, n) for c, n in self.m.events if c >= self.t0 and n.endswith("_entry")]
-        if not events or not entries:
-            return {}, {}
-        cycles = np.array([c for c, _ in events], np.int64)
-        live = phase_open(host.phased, self.t0, cycles)
-        if host.watch.mappings is not None:
-            handler, banks = host.watch.handlers(cycles)
-        else:
-            banks = np.full(len(cycles), -1)
-            held = self._held(cycles, host.hosted)
-            bits = (held[1] | ~held[0]) & 7
-            nmi = np.array([n.startswith("nmi") for _, n in events], bool)
-            handler = np.where(
-                nmi,
-                self._target(held, mm.CPU_NMI_VECTOR, bits),
-                self._target(held, mm.CPU_IRQ_VECTOR, bits),
-            )
-        _, line, cyc = self.m.beam(cycles)
-        out, banked = defaultdict(set), defaultdict(set)
-        for h, bank, ln, cy in zip(
-            handler[live], banks[live], np.asarray(line)[live], np.asarray(cyc)[live]
-        ):
-            if int(h) in entries:
-                point = int(ln), int(cy)
-                out[int(h)].add(point)
-                if bank >= 0:
-                    banked[int(h), int(bank)].add(point)
-        return beam_sets(out, banked)
-
-
 def _loaders(roms):
     """KERNAL LOAD store PCs and their tape and serial receive buffers."""
     rom = bytes(roms.get(mm.KERNAL_BASE, b""))
@@ -288,44 +185,38 @@ def _loaders(roms):
 
 
 def _trace(m, end, proto, desc=None, roms=None):
-    """The native trace of ``m`` run by a fork of ``proto`` to cycle ``end``: ``(facts,
-    host, entries)``; given ``roms``, ``entries`` is the :class:`_Entries` of the run and
-    ``host.watch`` its :class:`_Watched`, else None. ``m`` is left disarmed where it ended."""
+    """``(facts, more, host)``: the native trace's facts of ``m`` run by a fork of ``proto`` to
+    cycle ``end`` and, given ``roms``, the fields observed beside it, else none. ``m`` is left
+    disarmed where it ended."""
+    sentinel = NOWHERE if proto.idle is None else proto.idle
     rec = smc.Recorder(m, bytes(m.ram), banked=True)
-    tr = smc.Tracer(rec, smc.trace_table(), NOWHERE if proto.idle is None else proto.idle, WINDOW)
+    tr = smc.Tracer(rec, smc.trace_table(), sentinel, WINDOW)
     rec.begin()
     one = proto.fork(m, rec, tr)
-    entries = None
     if roms is not None:
-        entries = _Entries(m, rec, roms)
-        t0 = m.cycle
-        one.copies = _Copies(
+        one.step = frame_cycles(m.ntsc)
+        one.watch = watch = Watched(m, one.phased, sentinel, one.step)
+        copied = _Copies(
             m,
-            lambda cycles: phase_open(one.phased, t0, cycles),
+            lambda cycles: phases(one.phased, cycles)[1],
             loaders=_loaders(roms),
-            ports=lambda cycles: entries.copy_ports(cycles, one.hosted),
+            mapping=watch.mapping,
         )
-        one.tick, one.step = _ticks(entries.take, one.copies.take), frame_cycles(m.ntsc)
-        one.watch = _Watched(m, one.phased, NOWHERE if proto.idle is None else proto.idle)
-        one.drives = trace_drives(m)
+        one.tick = _ticks(watch.take, copied.take)
+        drives = trace_drives(m)
     one.arm()
     one.go(end, desc)
-    if one.watch is not None:
-        one.watch.close()
-        entries.take()
-        closed = one.copies.close(lambda cycles: entries.in_kernal(cycles, one.hosted))
-        one.copies = (*closed, one.copies.by_site())
+    more = {}
+    if roms is not None:
+        watch.close()
+        more = {**copied.close(), "drives": drive_facts(drives)}
     rec.finish()
     facts = tr.facts()
-    if one.watch is not None and one.watch.mappings is not None:
-        mappings = one.watch.mappings
-        facts = facts._replace(banks=[(pc, sorted(mappings[pc])) for pc in facts.starts])
-    one.drives = drive_facts(one.drives)
-    if entries is not None:
-        entries.take()
+    if roms is not None:
+        more |= watch.facts([pc for pc, _ in facts.entries])
     rec.disarm()
     m.set_trap(None, set())
-    return facts, one, entries
+    return facts, more, one
 
 
 def _ticks(*takes):
@@ -341,27 +232,14 @@ def _ticks(*takes):
 def _observe(m, roms, cycles, proto, progress, end=None):
     """:func:`observe` of ``m`` run ``cycles`` cycles by a fork of the host ``proto``."""
     t0 = m.cycle
-    f, one, seen = _trace(m, m.cycle + cycles, proto, "trace" if progress else None, roms)
+    f, more, one = _trace(m, t0 + cycles, proto, "trace" if progress else None, roms)
     out = lift(
         f,
         entry_sp={a: sorted(v) for a, v in one.entry_sp.items()},
         entry_port={a: sorted(map(list, v)) for a, v in one.entry_port.items()},
-        bank_edges=sorted(one.watch.bank_edges),
-        bank_fetches={k: sorted(v) for k, v in one.watch.bank_fetches.items()},
-        bank_accesses={k: sorted(v) for k, v in one.watch.bank_accesses.items()},
-        cart_reads={key: sorted(addrs) for key, addrs in one.watch.reads.items()},
-        drives=one.drives,
-        copies=one.copies[0],
-        copy_pcs=one.copies[2],
-        copies_dropped=one.copies[1],
+        **more,
     )
-    out.io_beams, out.bank_io_beams = one.watch.beams(one)
-    out.entry_beams, out.bank_entry_beams = seen.beams(one, out.entries)
-    if end is None:
-        return out
-    return out, snapshot(
-        m, t0, last_writes(one.watch.hits, mm.SID_BASE, mm.SID_LAST, mm.SID_STRIDE), end
-    )
+    return out if end is None else (out, snapshot(m, t0, one.watch.sid, end))
 
 
 def _placed(image, segments, roms, ntsc, cartridge):
