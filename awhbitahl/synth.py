@@ -29,6 +29,7 @@ from awhbitahl import components as C
 from awhbitahl import facts as F
 from awhbitahl import planned as P
 from awhbitahl import runfacts as R
+from awhbitahl import synthconstant as K
 from awhbitahl import synthexplain
 from awhbitahl import synthmemo as M
 from awhbitahl.facts import MAX_CYCLES, Facts, Unproven, footprint, kept_scratch, merge
@@ -561,12 +562,19 @@ class _Covers:
         return self.kept[key]
 
 
-def _need(image, executed, edges, side, fetches):
-    """:func:`cloudchaymber.frontier.need` of ``side`` by rows, its relation's covers kept."""
+def _need(image, executed, edges, side, fetches, kept=None):
+    """:func:`cloudchaymber.frontier.need` of ``side`` by rows, its relation's covers kept: by
+    ``kept``, where given, for every need of the side with the same chain, roots and bytes."""
     need = FR.need(image, executed, edges, side, fetches=fetches, rows=True)
     if need.relation is None:
         return need
-    return need._replace(relation=_Covers(need.relation))
+    covers = _Covers(need.relation)
+    if kept is not None:
+        code = {(q + i) & 0xFFFF for q in need.path for i in range(MODE_LEN[OPCODES[image[q]][1]])}
+        forms = frozenset((a, tuple(fetches[a])) for a in code & set(fetches))
+        key = (tuple(side[:2]), need.conditions, need.path, need.roots, forms)
+        covers = kept.setdefault(key, covers)
+    return need._replace(relation=covers)
 
 
 class _Context(NamedTuple):
@@ -1483,8 +1491,10 @@ def _search(search, sources, ctx, taints, clock):
     (:meth:`_Search.tier`), each situation's first change is tried before any's second, and
     a change to what decides the side's way once per value of the bits deciding it
     (:meth:`_Search.unlike`)."""
+    fixed = K.constants(search.need, ctx.image, ctx.pc, *taints[-1])
     for src in sources[search.sources :]:
         search.misreads = {}
+        still = None if fixed is None else K.settled(src, fixed)
         with clock("situations", search.time):
             reps = search.situations(src)
         for loc, v in src.regs.items():
@@ -1504,7 +1514,10 @@ def _search(search, sources, ctx, taints, clock):
                     have = {s[0] for s in sits}
                     sits += [s for s in search.seeded(src) if s[0] not in have]
             for cls, mem, regs, log in sits:
-                taint = _tainted(search, src, cls, mem, regs, ctx, taints)
+                if still is not None and still[cls]:
+                    taint = _untainted(src, cls, fixed, taints)
+                else:
+                    taint = _tainted(search, src, cls, mem, regs, ctx, taints)
                 with clock("candidates", search.time):
                     cands = search.tier(k, mem, regs, log, taint)
                     fresh = [c for c in cands if (cls, c) not in seen]
@@ -1580,7 +1593,7 @@ def _tainted(search, src, cls, mem, regs, ctx, taints):
     """A thunk of the taint of the side's branch way at situation ``cls`` of ``src``,
     computed once per situation and its variable bytes; the bytes it reads and the side's
     branch's taint noted in ``read``."""
-    taints, variable, memo, read = taints
+    taints, variable, memo, read, _ = taints
 
     def get():
         if (src.label, cls) not in taints:
@@ -1590,6 +1603,13 @@ def _tainted(search, src, cls, mem, regs, ctx, taints):
         return got
 
     return get
+
+
+def _untainted(src, cls, fixed, taints):
+    """As :func:`_tainted` where the call sets all the branch reads from constants (``fixed``,
+    :func:`.synthconstant.constants`): the empty taint, the bytes that rests on ``read``."""
+    taints[3][(_signature(src), cls)] = (fixed.reads, {})
+    return dict
 
 
 def _situation_taint(src, cls, at, ctx, variable, memo):
@@ -1958,7 +1978,9 @@ def _rounds(
                     ),
                 )
                 proof.update(_unheld(image, todo, bound, dom.targets))
-        added = 0
+        added, into = 0, K.preceding(joined.edges)
+        varying = variable.copy()
+        varying[list(fetches)] = True
         sides_bar = tqdm(todo, desc=f"synth round {rounds}", unit="side", disable=quiet)
         for f in sides_bar:
             key = (f.branch, f.target)
@@ -1969,7 +1991,7 @@ def _rounds(
             with clock("need", search.time):
                 search.need = memo.need(
                     (f, *ran, frozenset(edges)),
-                    lambda f=f: _need(image, executed, edges, f, fetches),
+                    lambda f=f: _need(image, executed, edges, f, fetches, memo.covers),
                 )
             if key in proof:
                 done[key] = Side(*key, "unreachable", proof[key], {}, {})
@@ -1978,7 +2000,7 @@ def _rounds(
                 )
                 continue
             search, (run, got, closing) = _step(
-                search, (closings, sources, ctx, taints, variable), memo, clock
+                search, (closings, sources, ctx, taints, variable, (into, varying)), memo, clock
             )
             searches[key] = search
             if run is None:
@@ -1999,6 +2021,7 @@ def _rounds(
             )
             runs.append(run)
             synthetic.append(got)
+            K.preceding(got.edges, into)
             closings.append(Closing(key, search.need.path, run.changed))
             added += 1
             why = _closed(run)
@@ -2028,10 +2051,11 @@ def _fresh(dom):
 
 def _step(search, at, memo, clock):
     """``(search, (run, facts, closing))``: ``search``'s side carried (:func:`_carry`) else
-    searched (:func:`_search`) from ``at`` (the closings, sources, context, taints and
-    variable mask), or the step an earlier pass took where :class:`.synthmemo.Memo` finds
-    nothing it read changed, searched on over the sources it had not seen."""
-    closings, sources, ctx, taints, variable = at
+    searched (:func:`_search`) from ``at`` (the closings, sources, context, taints, variable
+    mask, and the :func:`.synthconstant.preceding` code with the bytes that vary in it), or the
+    step an earlier pass took where :class:`.synthmemo.Memo` finds nothing it read changed,
+    searched on over the sources it had not seen."""
+    closings, sources, ctx, taints, variable, code = at
     copies = tuple(
         c
         for c in closings
@@ -2060,7 +2084,9 @@ def _step(search, at, memo, clock):
             (None, None, None) if more else _carry(search, closings, sources, watched, clock)
         )
         if run is None:
-            run, got = _search(search, sources, watched, (taints, variable, memo, read), clock)
+            run, got = _search(
+                search, sources, watched, (taints, variable, memo, read, code), clock
+            )
     finally:
         search.ctx, search.where = ctx, {}
     regs = {k: frozenset(v) for k, v in ctx.entry_regs.items()}
