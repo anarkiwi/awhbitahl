@@ -277,3 +277,101 @@ def test_stored_bits_are_solved_once_per_their_inputs(monkeypatch):
     got = memo.solve("k", lambda: {1: 2})
     got[1] = 3
     assert memo.solve("k", lambda: {}) == {1: 2}
+
+
+#: An arm that never returns: the table's entries never set bit 7, which the arm needs.
+HANGS = """
+play:   LDX cur
+        LDA tab,X
+        AND #$80
+br:     BEQ skip
+hang:   INC count
+        DEC count
+        JMP hang
+skip:   LDA tab,X
+        AND #$40
+br2:    BEQ out
+        INC count
+out:    RTS
+cur:    .byte 0
+count:  .byte 0
+tab:    .byte 1,2,3
+"""
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        TWO,
+        HANGS.replace(".byte 1,2,3", ".byte $81,2,3"),
+        "play: INC n\n BNE play\n INC m\n LDA m\n CMP #$03\n BNE play\n RTS\nn: .byte 0\nm: .byte 0",
+        "play: INC n\n JMP play\nn: .byte 0",
+        "play: PLA\n PLA\n RTS",
+        "play: LDA #$00\n PHA\n LDA #$01\n PHA\n RTS",
+    ],
+)
+def test_a_call_s_way_is_its_traced_run_s(src):
+    """:func:`awhbitahl.synth._way` gives the edges and return of :func:`awhbitahl.synth._run`,
+    whether the call returns, repeats its state, counts through memory or leaves its frame."""
+    img, lab = W.assemble(src, 0x1000)
+    regs = (1, 2, 0x30)
+    pcs, _, returned = synth._run(bytes(img), regs, lab["play"])
+    edges = set((pcs[:-1] << 16 | pcs[1:]).tolist())
+    assert synth._way(bytes(img), regs, lab["play"]) == (tuple(sorted(edges)), returned)
+    known = frozenset(sorted(edges)[::2])
+    got = synth._way(bytes(img), regs, lab["play"], known)
+    assert got == (tuple(sorted(edges - known)), returned)
+
+
+def test_a_candidate_that_never_returns_is_refused_without_its_trace(monkeypatch):
+    """A candidate whose call takes the side and then repeats its state is refused as not
+    returning, and one that misses the side as missing it, neither run to the cycle budget."""
+    img, lab = W.assemble(HANGS, 0x1000)
+    states, pc = [bytes(img)], lab["play"]
+    facts = planned.certify(states, pc, [W.IO])
+    real, traced = synth._run, []
+
+    def run(*args):
+        traced.append(real(*args))
+        return traced[-1]
+
+    monkeypatch.setattr(synth, "_run", run)
+    got = synth.synth(states, pc, [W.IO], facts, quiet=True)
+    sides = {(s.branch, s.target): s for s in got.sides}
+    hung = sides[lab["br"], lab["hang"]]
+    assert hung.outcome == "open" and "does not return within the cycle budget" in hung.why
+    assert sides[lab["br2"], lab["br2"] + 2].outcome == "closed"
+    assert traced and all(returned for _, _, returned in traced)
+
+
+def test_a_search_keeps_a_situation_s_way_and_traces_a_known_side():
+    """:meth:`awhbitahl.synth._Search.refusal` keeps the new edges per situation and changes,
+    whatever side asks; a side among the known edges is answered from the traced run."""
+    img, lab = W.assemble(HANGS, 0x1000)
+    states, pc = [bytes(img)], lab["play"]
+    facts = planned.certify(states, pc, [W.IO])
+    src = synth._source(0, states[0], pc, facts.certificates[0], [W.IO])
+    dom = synthdomain.domain(states, facts, [W.IO], pc)
+    runs, ways = M.Runs(), M.Runs(weigh=M.way_bytes)
+    known = frozenset(a << 16 | b for a, b in facts.edges)
+    ctx = synth._Context(
+        states[0], pc, (W.IO,), dom, {}, dom.variable(), {}, (), runs, None, ways, known
+    )
+    mem, regs = src.situation(0)
+    hang, arm = ((lab["tab"], 0x80, 0x81),), ((lab["tab"], 0x40, 0x41),)
+    why = {}
+    for side in ((lab["br"], lab["hang"]), (lab["br2"], lab["br2"] + 2), (lab["br"], lab["skip"])):
+        search = synth._Search(side, None, ctx)
+        search.situated(src, 0, mem)
+        why[side[1]] = [search.refusal(mem, regs, c) for c in (hang, arm, ())]
+    cycles, misses = "does not return within the cycle budget", "does not take the side"
+    assert why[lab["hang"]] == [cycles, misses, misses]
+    assert why[lab["br2"] + 2] == [misses, None, misses]
+    assert why[lab["skip"]] == [misses, None, None]
+    assert (ways.hits, ways.misses) == (3, 3) and (runs.hits, runs.misses) == (0, 3)
+    key = next(k for k in ways.kept if k[2] == arm)
+    arm = lab["br2"] + 2
+    assert ways.kept[key] == ((lab["br2"] << 16 | arm, arm << 16 | lab["out"]), True)
+    assert ways.size == sum(M.way_bytes(k, v) for k, v in ways.kept.items()) > 0
+    assert synth._Search((lab["br"], lab["hang"]), None, ctx).refusal(mem, regs, hang) == cycles
+    assert ways.misses == 3

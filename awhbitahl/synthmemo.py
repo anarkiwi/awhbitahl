@@ -6,6 +6,7 @@ notes each address it asks the domain about, and its taints' run bytes."""
 
 import collections
 import copy
+import sys
 from typing import NamedTuple
 
 import numpy as np
@@ -149,37 +150,60 @@ class Step(NamedTuple):
     regs: dict
 
 
-class Runs:
-    """Run results by key, the least recently used dropped past ``limit`` bytes."""
+def run_bytes(_key, got):
+    """The bytes of a kept run: its trace and access log."""
+    return got[0].nbytes + got[1].nbytes
 
-    def __init__(self, limit=RUN_BYTES):
+
+def _held(obj):
+    """The bytes ``obj`` holds alone: a tuple with its items, an integer the interpreter does
+    not share."""
+    if isinstance(obj, tuple):
+        return sys.getsizeof(obj) + sum(map(_held, obj))
+    return sys.getsizeof(obj) if isinstance(obj, int) and not -5 <= obj <= 256 else 0
+
+
+def way_bytes(key, got):
+    """The bytes a kept way holds alone: its key with its registers and changes, and its edges
+    (the situation its key names is shared)."""
+    return sys.getsizeof(key) + _held(key[1:3]) + _held(got)
+
+
+class Runs:
+    """Results by key, the least recently used dropped past ``limit`` bytes as ``weigh``
+    counts them (``weigh(key, result)``)."""
+
+    def __init__(self, limit=RUN_BYTES, weigh=run_bytes):
         self.limit, self.size, self.kept = limit, 0, collections.OrderedDict()
         self.hits = self.misses = 0
+        self.weigh = weigh
 
     def get(self, key, compute):
-        """``compute()``'s ``(pcs, log, returned)`` for ``key``, its arrays read-only."""
+        """``compute()``'s result for ``key``, its arrays read-only."""
         if key in self.kept:
             self.hits += 1
             self.kept.move_to_end(key)
             return self.kept[key]
         self.misses += 1
         got = compute()
-        for a in got[:2]:
-            a.flags.writeable = False
+        for a in got:
+            if isinstance(a, np.ndarray):
+                a.flags.writeable = False
         self.kept[key] = got
-        self.size += got[0].nbytes + got[1].nbytes
+        self.size += self.weigh(key, got)
         while self.size > self.limit and len(self.kept) > 1:
-            _, old = self.kept.popitem(last=False)
-            self.size -= old[0].nbytes + old[1].nbytes
+            self.size -= self.weigh(*self.kept.popitem(last=False))
         return got
 
 
 class Memo:
-    """Steps, needs, taints, runs, handlers' stores (:func:`awhbitahl.synth._stores_of`) and
-    stored bits (``solved``, by their inputs) of one synth, kept from each pass for the next."""
+    """Steps, needs, taints, runs, ways (:func:`awhbitahl.synth._way`), handlers' stores
+    (:func:`awhbitahl.synth._stores_of`) and stored bits (``solved``, by their inputs) of one
+    synth, kept from each pass for the next."""
 
     def __init__(self):
         self.runs, self.handlers, self.solved = Runs(), {}, {}
+        self.ways = Runs(weigh=way_bytes)
         self.steps, self.next, self.needs, self.taints = {}, {}, {}, {}
         self.dom, self.diff, self.at, self.chained, self.copies = None, None, {}, {}, {}
         self.variable, self.varied = None, None

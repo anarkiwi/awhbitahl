@@ -1,8 +1,11 @@
 """Branch witnesses with multiple inputs and register locations."""
 
+import progs as W
 import pytest
+from cloudchaymber import frontier as FR
 from test_synth import side, synthesized
 
+from awhbitahl import planned, synth
 from awhbitahl.layout import ROOT_REGS
 
 
@@ -50,3 +53,28 @@ cur:    .byte 0
     run = got.runs[0]
     assert run.changed == ((ROOT_REGS[reg], 255, 1),)
     assert run.kinds == ("register",)
+
+
+def test_a_relation_s_cover_is_evaluated_once_per_row(monkeypatch):
+    """:func:`awhbitahl.synth._need` keeps each row's cover of a relation, a row outside it
+    too, and gives the covers :func:`cloudchaymber.frontier.need` does."""
+    img, labels = W.assemble(
+        "play: LDA a0\n EOR a1\nbr: BEQ arm\n RTS\narm: STA $C000\n RTS\na0: .byte 0\na1: .byte 1",
+        0x1000,
+    )
+    facts = planned.certify([bytes(img)], labels["play"], [W.IO])
+    at = (bytes(img), facts.executed, facts.edges, (labels["br"], labels["arm"]))
+    plain = FR.need(*at, fetches=facts.fetches, rows=True)
+    kept = synth._need(*at, facts.fetches)
+    assert kept._replace(relation=None) == plain._replace(relation=None)
+    asked = []
+    real = FR.Rows.__getitem__
+    monkeypatch.setattr(
+        FR.Rows, "__getitem__", lambda rows, key: asked.append(key) or real(rows, key)
+    )
+    for key in ((1,), (7,), (1,), (300,), (7,), (300,)):
+        try:
+            assert kept.relation[key] == real(plain.relation, key) == ((0xFF, key[0]),)
+        except KeyError:
+            assert key == (300,)
+    assert asked == [(1,), (7,), (300,)]

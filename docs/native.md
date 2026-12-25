@@ -26,6 +26,7 @@ drive at a time; another, from a thread or a callback, raises `RuntimeError`. Ev
 | `crates/awhbitahl-core/src/facts.rs` | the facts of cells and slots: fetches, slots, pairs and stored values observed over calls. |
 | `crates/awhbitahl-core/src/planned.rs` | `Observation`: one run of the calls cut into segments, its columns and classes, and units closed over it ([planned.md](planned.md)). |
 | `crates/awhbitahl-core/src/compose.rs` | the segment runner `planned.rs` runs a unit's segments by, and what the runs note. |
+| `crates/awhbitahl-core/src/ways.rs` | `call_edges`: one call's control edges, a call whose state repeats ended without running its budget out. |
 | `crates/awhbitahl-core/src/flow.rs` | Per-opcode data flow for the drivers: cloudchaymber's `cloudchaymber-sem` table. |
 | `crates/awhbitahl-core/examples/calls.rs` | calls per second plain, by census and by a census-driven `Learn`. |
 | `crates/awhbitahl-py` | PyO3 extension `awhbitahl._native`: `Core` and the classes below. |
@@ -47,6 +48,17 @@ refreshing only pages whose bytes changed. This includes stack and remapped writ
 that reach RAM. Partial spans, hooks and devices use the original span digest.
 `cells`, locations
 (addresses, `REG` + a register index), are hashed in place of the RAM at `keep`.
+
+`call_edges(pc, acc, max_cycles)` runs one call (as `run_to_rts`) on a memory with nothing
+mapped, watched or observed and returns `(stop, edges)`: `"sp"` unless it ended otherwise, and
+the distinct `pc << 16 | next` of its consecutive instructions, ascending little-endian
+uint64 bytes. After each
+instruction the registers and the bytes written are compared with a checkpoint taken at
+doubling instruction counts; where both are as at the checkpoint the call repeats for ever, and
+the whole periods left within `max_cycles` are added to the cycle, instruction and jam counts
+rather than run. The call then runs on to the budget's end, so the MPU and its RAM are left
+exactly as the whole call leaves them, with the same edges. An MPU with an interrupt line live
+is run without the comparison.
 
 `trajectory(pc, acc, max_cycles, calls, cells, remap=None)` returns `(stop, rows)`: uint8
 `[calls, len(cells)]`, the locations at each call's entry. `learn(learner, pc, acc,

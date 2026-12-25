@@ -4,6 +4,7 @@ address no state reads, or reached only in a later frontier."""
 
 import dataclasses
 import importlib
+import json
 import pathlib
 import pickle
 
@@ -1218,6 +1219,7 @@ def test_synth_profile_times_each_pass_and_round(tmp_path, capsys, monkeypatch):
     text = capsys.readouterr().out
     assert "pass round" in text and "tier0" in text and "frontier" in text
     assert "pass 1: 1 sides searched, 0 decided in pass 0" in text
+    assert "runs kept: 0 hits" in text and "ways kept: 0 hits, 1 misses, 1 kept" in text
     assert "function calls" in text and dump.stat().st_size
 
 
@@ -1238,6 +1240,48 @@ def test_synth_sets_capture_a_song_set_and_explain_each_side(tmp_path, capsys, m
     assert out.splitlines()[0] == "=== nested: {'closed': 2}"
     assert all(w in out for w in want) and len(want) == 2
     assert "nested synth seconds" in err
+
+
+def test_synth_cost_counts_the_calls_and_compares_results(tmp_path, capsys, monkeypatch):
+    """``tools/synth_cost.py`` prints a saved set's calls and each side's tries, pickles the
+    result, finds it the same as itself and names the parts of another that differ."""
+    monkeypatch.syspath_prepend(str(pathlib.Path(__file__).parent.parent / "tools"))
+    synth_sets = importlib.import_module("synth_sets")
+    synth_cost = importlib.import_module("synth_cost")
+    img, lab = W.assemble(NESTED, 0x1000)
+    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
+    saved = tmp_path / "sets" / "nested.pkl"
+    synth_sets.save(saved, [bytes(img)], lab["play"], [W.IO], facts)
+    way = synth._way
+    assert synth_cost.main([str(saved), "--out", str(tmp_path / "a")]) == 0
+    assert synth._way is way
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "=== nested" and " ways 2," in out[1] and out[1].endswith("certified 2")
+    assert out[3].split()[:8] == ["side", "outcome", *synth_cost.TRIED]
+    assert [line.split()[1] for line in out[4:6]] == ["closed", "closed"]
+    args = [str(saved), "--against", str(tmp_path / "a"), "--json"]
+    assert synth_cost.main(args) == 0
+    record, verdict = capsys.readouterr().out.splitlines()
+    assert json.loads(record)["certified"] == 2 and verdict == "nested: same"
+    got = pickle.loads((tmp_path / "a" / "nested.pkl").read_bytes())
+    first = got.sides[0]
+    other = got._replace(
+        sides=(first._replace(outcome="open", time={}),) + got.sides[1:],
+        runs=got.runs[:1],
+        facts=dataclasses.replace(got.facts, executed=frozenset()),
+        rounds=got.rounds + 1,
+    )
+    assert synth_cost.differences(got, got._replace(time={})) == []
+    assert synth_cost.differences(got, other) == [
+        f"side ${first.branch:04X}->${first.target:04X}",
+        "runs 2 != 1",
+        "facts.executed",
+        "join.executed",
+        "rounds",
+    ]
+    (tmp_path / "a" / "nested.pkl").write_bytes(pickle.dumps(other))
+    assert synth_cost.main(args[:3]) == 1
+    assert "nested: differs: side" in capsys.readouterr().out
 
 
 #: A command stream: each command byte steps an operand down, then the note's ``INC`` of it

@@ -89,6 +89,7 @@ PHASES = ("need", "situations", "candidates", "runs", "certification", "frontier
 _READS = "reads outside the song set"
 _MISSES = "does not take the side"
 _STORES = "stores outside play's stores and objects"
+_CYCLES = "does not return within the cycle budget"
 #: The mnemonics that end straight-line code besides the branches.
 _ENDS = frozenset(("BRK", "JAM", "JMP", "JSR", "RTI", "RTS"))
 
@@ -168,6 +169,15 @@ def _run(mem, regs, pc):
     m = _machine(mem, regs)
     trace, log = m.run_to_rts_accesses(pc, 0, MAX_CYCLES)
     return np.asarray(trace.pc, np.int64), np.asarray(log, np.int64), m.pc == 2
+
+
+def _way(mem, regs, pc, known=frozenset()):
+    """``(edges, returned)`` of one call of ``pc`` from ``mem`` and ``regs``, as :func:`_run`
+    runs it: the ``pc << 16 | next`` of its consecutive instructions that are not in ``known``,
+    ascending, and whether it returned. A call whose state repeats is not run to its budget."""
+    m = _machine(mem, regs)
+    edges = np.frombuffer(m.call_edges(pc, 0, MAX_CYCLES)[1], np.uint64).tolist()
+    return tuple(e for e in edges if e not in known), m.pc == 2
 
 
 def _based(mem, regs, pc):
@@ -531,6 +541,32 @@ def _source(label, mem, pc, record, volatile):
     return _Source(label, mem, pc, record["calls"])
 
 
+class _Covers:
+    """A relation of :func:`cloudchaymber.frontier.need` whose covers are each evaluated once."""
+
+    def __init__(self, relation):
+        self.relation, self.kept = relation, {}
+
+    def __getitem__(self, key):
+        key = tuple(key)
+        if key not in self.kept:
+            try:
+                self.kept[key] = self.relation[key]
+            except KeyError:
+                self.kept[key] = None
+        if self.kept[key] is None:
+            raise KeyError(key)
+        return self.kept[key]
+
+
+def _need(image, executed, edges, side, fetches):
+    """:func:`cloudchaymber.frontier.need` of ``side`` by rows, its relation's covers kept."""
+    need = FR.need(image, executed, edges, side, fetches=fetches, rows=True)
+    if need.relation is None:
+        return need
+    return need._replace(relation=_Covers(need.relation))
+
+
 class _Context(NamedTuple):
     image: bytes
     pc: int
@@ -542,6 +578,8 @@ class _Context(NamedTuple):
     dispatch: tuple = ()
     runs: object = None
     handlers: dict = None
+    ways: object = None
+    known: frozenset = frozenset()
 
 
 def _apply(mem, regs, changes):
@@ -621,6 +659,30 @@ class _Search:
             return run()
         key = (where[1], tuple(regs), tuple(changes), self.ctx.pc, MAX_CYCLES)
         return self.ctx.runs.get(key, run)
+
+    def refusal(self, mem, regs, changes):
+        """Why the call of ``changes`` on situation ``mem`` and ``regs`` is refused before its
+        accesses are looked at: it does not take the side, or does not return; else None. Its
+        new edges (:func:`_way`) are kept by the context's ways as :meth:`ran` keeps runs."""
+        code, known = self.side[0] << 16 | self.side[1], self.ctx.known
+        if code in known:
+            pcs, _, returned = self.ran(mem, regs, changes)
+            taken = _takes(pcs, *self.side)
+        else:
+            where = self.where.get(id(mem))
+
+            def run():
+                return _way(*_apply(mem, regs, changes), self.ctx.pc, known)
+
+            if where is None or where[0] is not mem or self.ctx.ways is None:
+                new, returned = run()
+            else:
+                key = (where[1], tuple(regs), tuple(changes), self.ctx.pc, MAX_CYCLES)
+                new, returned = self.ctx.ways.get(key, run)
+            taken = code in new
+        if not taken:
+            return _MISSES
+        return None if returned else _CYCLES
 
     def refuse(self, why, addrs=(), detail=""):
         self.refused[why] = self.refused.get(why, 0) + 1
@@ -983,9 +1045,14 @@ class _Search:
         self.tried["candidates"] += 1
         base, self.misread = mem, ()
         with clock("runs", self.time):
-            pcs, log, returned = self.ran(mem, regs, changes)
-            mem, regs = _apply(mem, regs, changes)
-            ok = self._checked(pcs, log, returned, changes, (mem, regs))
+            why = self.refusal(mem, regs, changes)
+            if why is None:
+                pcs, log, returned = self.ran(mem, regs, changes)
+                mem, regs = _apply(mem, regs, changes)
+                ok = self._checked(pcs, log, returned, changes, (mem, regs))
+            else:
+                self.refuse(why)
+                ok = False
         if not ok:
             self._note(changes)
             if self.last == _READS and self.misread:
@@ -1060,11 +1127,10 @@ class _Search:
         if self.searches >= SEARCHES:
             return False
         self.searches += 1
-        image, dom = self.ctx.image, self.ctx.dom
-        ran, log, returned = self.ran(mem, regs, changes)
-        if not returned or not _takes(ran, *self.side):
+        if self.refusal(mem, regs, changes) is not None:
             return False
-        at, store, ea = access_fields(log)
+        image, dom = self.ctx.image, self.ctx.dom
+        at, store, ea = access_fields(self.ran(mem, regs, changes)[1])
         return all(
             a in dom.reach.get(base_key(image, q), ())
             for q, a in set(zip(at[store == 0].tolist(), ea[store == 0].tolist()))
@@ -1100,7 +1166,7 @@ class _Search:
             self.refuse(_MISSES)
             return False
         if not returned:
-            self.refuse("does not return within the cycle budget")
+            self.refuse(_CYCLES)
             return False
         dom, image = self.ctx.dom, self.ctx.image
         at, store, ea = access_fields(log)
@@ -1778,6 +1844,8 @@ def synth(
                 tuple(dispatch),
                 memo.runs,
                 memo.handlers,
+                memo.ways,
+                frozenset(a << 16 | b for a, b in facts.edges),
             ),
             facts,
             mems,
@@ -1883,7 +1951,7 @@ def _rounds(
             with clock("need", search.time):
                 search.need = memo.need(
                     (f, *ran, frozenset(edges)),
-                    lambda f=f: FR.need(image, executed, edges, f, fetches=fetches, rows=True),
+                    lambda f=f: _need(image, executed, edges, f, fetches),
                 )
             if key in proof:
                 done[key] = Side(*key, "unreachable", proof[key], {}, {})
