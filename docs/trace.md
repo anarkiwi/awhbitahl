@@ -54,6 +54,7 @@ native core over a copy of an image.
 | `drives` | from `freerun` with drives, `{unit: Facts}` of each drive's CPU ([Drive facts](#drive-facts)) |
 | `copies` | from `freerun`, `[[dst, src, length, under_io], ...]` the copied runs ([Copies](#copies)) |
 | `copy_pcs` | copy runs keyed by the storing instruction’s `(pc, mapping)` |
+| `cart_copies` | of the copies loaded from a cartridge window, the runs keyed by `(pc, bank)`: the storing instruction and the cartridge bank loaded from |
 | `copies_dropped` | from `freerun`, the copies vagrant-moses' log dropped (`0` when none) |
 
 `collect` fills every field but `banks`, `entry_port`, `fetches`, `accesses` and `entries`.
@@ -132,8 +133,6 @@ states = freerun.states(b"", None, frames, tape=tap, tape_play=(1,), inputs=keys
   For each start, `Facts.banks[pc]` lists packed mappings. Bits 0–2 hold the CPU
   port, bits 3 and 4 indicate asserted EXROM and GAME, bit 5 selects cartridge
   RAM, bit 6 indicates a cartridge and bits 7 and above hold the bank number.
-  On vagrant-moses 0.45, cartridge runs use the machine's decode hook for these
-  mappings. Versions with native cartridge trace support record them directly.
 - `RunState.cart_state` holds the cartridge mapping and `RunState.tape_position`
   counts pulses passed. Each is `None` without the corresponding medium.
 
@@ -172,19 +171,21 @@ reads at the operand of the undocumented `NOP` zp/abs/abs,X forms, as the CPU do
 `entries` names each handler the CPU entered while the trace was open `nmi`, or `irq` for an
 IRQ source or `BRK` (through the IRQ vector). `entry_beams` gives the raster `[line, line
 cycle]` (`machine.beam`) of each distinct position the CPU began entering a handler at, from
-the machine's entry events. The handler of each event is the hardware vector's target under
-the CPU port and vector bytes of that cycle (from recorder watches on `$00-$01` and
-`$FFFA-$FFFF`, taken once a frame, and the host's own writes).
+the machine's entry events. The handler of each event is the first instruction fetched after
+the entry's vector read.
 
 `io_beams` gives, per I/O access site `(pc, addr, kind)` (`kind` `"read"` or `"write"`, `addr`
 as the CPU addressed it, mirrors unfolded), the raster `[line, line cycle]` of each distinct
-position the access was made at while the trace was open. The accesses are those of a
-vagrant-moses watchpoint on `$D000-$DFFF` that reached a chip (VIC-II, SID, colour RAM, CIAs,
-I/O 1-2), so not RAM or CHARGEN under the I/O page; each is placed on its own bus cycle
-(`Stop.cycle`). Dummy accesses are left out, so a read-modify-write of a register is one read
+position the access was made at while the trace was open. The accesses are those to
+`$D000-$DFFF` that reached a chip (VIC-II, SID, colour RAM, CIAs, I/O 1-2), so not RAM or
+CHARGEN under the I/O page; each is placed on its own bus cycle. Dummy accesses are left out, so a read-modify-write of a register is one read
 and one write. As in `entry_beams`, a site's list holds each beam position once, ascending, so
 it is bounded by the positions of a frame. In JSON it is a list of `[pc, addr, kind, beams]`.
 `Facts.union` joins both per key.
+
+These beams, the [facts per mapping](#mappings) and the end state's SID registers are folded once
+a frame from vagrant-moses' native instruction history and CPU access capture (vagrant-moses
+`docs/native.md`), so `observe` takes a machine with neither armed (`ValueError`).
 
 ### Inputs
 
@@ -307,10 +308,14 @@ entry `[dst, src, length, under_io]` is a run of bytes stored at `dst..dst+lengt
 value, unchanged, most recently loaded from the matching byte of `src..src+length-1`.
 The same runs grouped by store instruction are available as `Facts.copy_pcs[pc, mapping]`.
 Each group merges adjacent bytes independently. A byte copied by multiple instructions
-appears in every applicable group. The mapping is the cartridge mapping at the store or
-the effective CPU port bits on a machine without a cartridge. `for_bank(mapping)` selects
+appears in every applicable group. The mapping is that of the storing instruction, as in
+[Mappings](#mappings). `for_bank(mapping)` selects
 the matching groups and rebuilds `copies` from them. Earlier traces without store sites
 retain their aggregate copies and have an empty `copy_pcs`.
+
+A `src` is the address the CPU loaded from, under a cartridge's ROML or ROMH window too, so
+the same `src` names a different byte in each bank. `Facts.cart_copies[pc, bank]` keeps the
+runs loaded from each cartridge bank, whatever bank is mapped when the byte is stored.
 
 The KERNAL tape and serial LOAD stores from the device buffers at `$BD` and `$A4` are
 excluded while the KERNAL is mapped. Program copies from those addresses remain visible. They come
@@ -322,7 +327,7 @@ provenance*), armed on the machine that runs and taken every frame, in `awhbitah
   (`PHA`/`PLA`) carry the origin. Any ALU operation (`EOR`, `ADC`, a shift, ...) clears it, so a
   decrypted or transformed byte is never a copy.
 - Only stores that reached RAM count, under a ROM or the I/O area included, and only loads that
-  reached RAM or a ROM: a store to an I/O chip (colour RAM included) or the port, and a value
+  reached RAM, a ROM or a cartridge window: a store to an I/O chip (colour RAM included) or the port, and a value
   read from one, are not copies. `under_io` is true for a run stored to the RAM under the I/O
   area (`$D000-$DFFF`, I/O banked out).
 - The distinct `(dst, src, under_io)` byte pairs are kept: a byte copied from several sources
@@ -428,13 +433,16 @@ a store of the value already held included. `kind` is one of `smc.WRITERS` (`cpu
 `cpu` and `cpu_port`, else None; `cycle` counts from the run's start (a push: its handler's
 first decode). The host's own writes (the call frame, the CPU port) are not kept.
 
-### Cartridge mappings
+### Mappings
 
-For a cartridge run, `facts.for_bank(mapping)` returns code facts for a
-packed mapping from `facts.banks[pc]`. It includes the starts, opcodes,
+An address can hold different code under each CPU port setting and cartridge bank.
+`facts.for_bank(mapping)` returns code facts for a packed mapping from `facts.banks[pc]`, the
+port bits alone on a machine without a cartridge. It includes the starts, opcodes,
 effective data accesses and outgoing edges of that mapping. A transfer
 that changes the mapping belongs to the source view. The complete
-`bank_edges` rows are `(pc, mapping, next_pc, next_mapping)`.
+`bank_edges` rows are `(pc, mapping, next_pc, next_mapping)`, one per pair of
+consecutive instructions. `edges` also joins the instructions on either side of the
+host's idle loop.
 `bank_fetches[pc, mapping]` and `bank_accesses[pc, store, mapping]`
 preserve distinct observations at a shared PC. The view's `io_beams` and
 `entry_beams` use the mapping at instruction decode. A store that switches

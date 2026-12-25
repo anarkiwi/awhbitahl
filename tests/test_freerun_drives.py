@@ -278,10 +278,3 @@ def test_snapshot_reads_each_models_ram(roms, model):
     assert s.drives[9].ram.size == peripherals.RAM[model] and s.regs() == freerun.snapshot(m).regs()
     with pytest.raises(TypeError):
         freerun.snapshot(m).drives[9] = s.drives[9]
-
-
-def test_last_writes_keeps_each_registers_last_write():
-    hits = [(0, 0xD400, 1, 1, 5), (0, 0xD420, 1, 2, 6), (0, 0xD401, 0, 3, 9), (0, 0xD018, 1, 4, 1)]
-    sid = peripherals.last_writes(hits, 0xD400, 0xD7FF, 0x20)
-    assert sid[0] == 6 and sid[1] == 0 and sid.size == 0x20
-    assert not peripherals.last_writes([], 0xD400, 0xD7FF, 0x20).any()

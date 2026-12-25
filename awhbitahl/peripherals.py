@@ -149,19 +149,6 @@ def drive_states(m, drives):
     return out or NO_DRIVES
 
 
-def last_writes(hits, lo, last, stride):
-    """The last value written to each of the ``stride`` registers at ``[lo, last]``, mirrored
-    every ``stride`` bytes, by the I/O accesses ``hits``, ``(pc, addr, write, cycle, value)`` in
-    order (none: 0), as a ``uint8`` array."""
-    h = np.array(hits, np.int64).reshape(-1, 5)[::-1]
-    h = h[(h[:, 2] != 0) & (h[:, 1] >= lo) & (h[:, 1] <= last)]
-    reg = (h[:, 1] - lo) % stride
-    _, first = np.unique(reg, return_index=True)
-    out = np.zeros(stride, np.uint8)
-    out[reg[first]] = h[first, 4]
-    return out
-
-
 class _Empty(Mapping):
     """An empty mapping that refuses changes, shared as the default :attr:`RunState.drives`."""
 

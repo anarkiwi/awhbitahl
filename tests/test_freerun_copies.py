@@ -148,7 +148,7 @@ def test_runs_split_where_under_io_or_the_step_changes():
 
 
 class _Copy:
-    dst_mapping = 0
+    src_bank = None
     pc = 0
 
     def __init__(self, cycle, dst, src, chip="ram", src_chip="ram"):
@@ -194,7 +194,9 @@ def test_recorder_keeps_memory_copies_at_live_cycles_and_counts_drops():
     assert m.armed == 7
     rec.take()
     m.log = [_Copy(15, 0x400, 0x1000)]
-    assert rec.close() == ([[0x400, 0x1000, 2, False], [0x403, 0xE000, 1, False]], 5)
+    got = rec.close()
+    assert got["copies"] == [[0x400, 0x1000, 2, False], [0x403, 0xE000, 1, False]]
+    assert got["copies_dropped"] == 5 and not got["cart_copies"]
     assert m.armed is None
 
 
@@ -221,10 +223,15 @@ done:
 def test_union_keeps_distinct_sites_and_projects_copies():
     first = [[0x400, 0x1000, 2, False]]
     second = [[0x402, 0x1002, 2, False]]
-    left = Facts(copies=first, copy_pcs={(0x8000, 7): first})
-    right = Facts(copies=second, copy_pcs={(0x8000, 7): second, (0x8000, 4): second})
+    left = Facts(copies=first, copy_pcs={(0x8000, 7): first}, cart_copies={(0x8000, 1): first})
+    right = Facts(
+        copies=second,
+        copy_pcs={(0x8000, 7): second, (0x8000, 4): second},
+        cart_copies={(0x8000, 1): second, (0x8000, 0): second},
+    )
     merged = left.union(right)
     assert merged.copy_pcs[0x8000, 7] == [[0x400, 0x1000, 4, False]]
+    assert merged.cart_copies == {(0x8000, 1): [[0x400, 0x1000, 4, False]], (0x8000, 0): second}
     assert merged.for_bank(4).copies == second
     assert not merged.for_bank(6).copies
     assert merged == Facts.loads(merged.dumps())

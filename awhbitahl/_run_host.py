@@ -37,7 +37,7 @@ class Host:
         self.entry_port = defaultdict(set)
         self.sites, self.idling = set(), idle is not None
         self.phased, self.hosted, self.tick, self.step = [], [], None, 0
-        self.watch, self.drives, self.copies = None, {}, None
+        self.watch = None
 
     def arm(self, sites=()):
         """Trap at ``sites`` and the idle loop."""
@@ -62,8 +62,6 @@ class Host:
         if self.tr is not None:
             self.tr.phase(phase, sp)
             self.phased.append((mc.cycle, phase != smc.Tracer.NONE))
-            if self.watch is not None and phase == smc.Tracer.CALL:
-                self.watch.decode(mc)
 
     def _rearm(self, mc):
         if self.start:
@@ -169,8 +167,6 @@ class Host:
             limit = min(due, end, ticked + self.step) if self.step else min(due, end)
             self.m.run(limit)
             self.m.stop = False
-            if self.watch is not None:
-                self.watch.take(self.m.last_stop)
             if self.due is not None and self.m.cycle >= self.due:
                 self.idling = True
                 self._rearm(self.m)

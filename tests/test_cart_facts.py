@@ -122,6 +122,58 @@ def test_switch_edge():
     assert Facts.loads(facts.dumps()).union(facts) == facts
 
 
+def test_copies_from_each_bank():
+    """One loop copies the same window addresses of two banks and switches the bank back
+    between each load and store: the copy keeps the bank it was loaded from."""
+    image, labels = assemble("""
+.org $8009
+  LDX #$00
+fetch:
+  LDA code,X
+  STA $0400,X
+  INX
+  CPX #$40
+  BNE fetch
+  JMP $0400
+code:
+""")
+    loop, at = assemble("""
+.org $0400
+  LDY #$01
+  JSR $0410
+  LDY #$02
+  JSR $0410
+spin:
+  JMP spin
+.org $0410
+  LDX #$03
+next:
+  STY $DE00
+  LDA $8100,X
+  PHA
+  LDA #$00
+  STA $DE00
+  PLA
+store:
+  STA $0500,X
+  DEX
+  BPL next
+  RTS
+""")
+    first = bytes(image[_ENTRY : labels["code"]]) + bytes(loop[0x400:0x440])
+    chips = tuple(_chip(bank, first if not bank else b"", bank) for bank in range(3))
+    cart = crt.Cartridge(crt.MAGIC_DESK, 0, 1, "COPY", chips)
+    facts = freerun.observe(Machine(roms=_RESET), _RESET, 3000, cartridge=cart)
+    rows = [[0x500, 0x8100, 4, False]]
+    assert facts.cart_copies == {
+        (labels["fetch"] + 3, 0): [[0x400, labels["code"], 0x40, False]],
+        (at["store"], 1): rows,
+        (at["store"], 2): rows,
+    }
+    assert facts.copy_pcs[at["store"], 0x4F] == rows and rows[0] in facts.copies
+    assert Facts.loads(facts.dumps()) == facts
+
+
 def test_shared_io_site():
     image, labels = assemble("""
 .org $8009
