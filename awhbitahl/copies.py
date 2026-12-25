@@ -4,10 +4,12 @@ byte loaded unchanged from memory, from vagrant-moses' copy recorder, kept as th
 
 from __future__ import annotations
 
-from collections import defaultdict
-
 import numpy as np
 from vagrant_moses import memmap as mm
+from vagrant_moses.cartridge import mapping as cartridge_of
+from vagrant_moses.machine import Copy
+
+from awhbitahl._native import Copies  # pylint: disable=no-name-in-module
 
 __all__ = ["LIMIT", "MEMORY", "Recorder", "aggregate", "pairs", "runs", "union"]
 
@@ -15,6 +17,7 @@ __all__ = ["LIMIT", "MEMORY", "Recorder", "aggregate", "pairs", "runs", "union"]
 LIMIT = 1 << 16
 #: What a copy's load may reach: RAM, a ROM or a cartridge window, not an I/O chip or the port.
 MEMORY = frozenset(("ram", "basic", "kernal", "chargen", "roml", "romh"))
+_CART = ("roml", "romh")
 
 
 def _keys(dst, src, under):
@@ -67,24 +70,18 @@ class Recorder:
 
     def __init__(self, m, live=None, limit=LIMIT, *, loaders=(), mapping=None):
         m.copies_arm(limit)
-        self.m, self.live, self.loaders, self.mapping = m, live, loaders, mapping
-        self.sites, self.carts = defaultdict(set), defaultdict(set)
+        self.m, self.live, self.mapping = m, live, mapping
+        self.fold = Copies(Copy._fields, sorted(MEMORY), _CART, sorted(loaders), mm.HIRAM)
 
     def take(self):
         """Keep the distinct pairs of the copies logged since the last take."""
-        rows = [c for c in self.m.copies(take=True) if c.chip == "ram" and c.src_chip in MEMORY]
-        if not rows:
+        cycles = np.frombuffer(self.fold.read(self.m.copies(take=True)), "<i8")
+        if not cycles.size:
             return
-        cycles = np.fromiter((c.cycle for c in rows), np.int64)
-        keep = np.ones(len(rows), bool) if self.live is None else self.live(cycles)
-        banks = np.zeros(len(rows), np.int64) if self.mapping is None else self.mapping(cycles)
-        for c, bank in zip((rows[i] for i in np.flatnonzero(keep)), banks[keep].tolist()):
-            if bank & mm.HIRAM and (c.pc, c.src) in self.loaders:
-                continue
-            key = c.dst << 17 | c.src << 1 | int(c.under_io)
-            self.sites[c.pc, bank].add(key)
-            if c.src_bank is not None:
-                self.carts[c.pc, c.src_bank].add(key)
+        mapping = np.zeros(cycles.size, np.int64) if self.mapping is None else self.mapping(cycles)
+        if self.live is not None:
+            mapping = np.where(self.live(cycles), mapping, -1)
+        self.fold.keep(mapping)
 
     def close(self):
         """The :class:`~awhbitahl.trace.Facts` fields of the copies kept, the recorder then
@@ -92,9 +89,15 @@ class Recorder:
         self.take()
         dropped = int(self.m.copies_dropped())
         self.m.copies_disarm()
+        sites, loads = ([(k, np.frombuffer(v, "<i8")) for k, v in g] for g in self.fold.pairs())
+        carts = {}
+        for (pc, mapping), keys in loads:
+            state = cartridge_of(mapping)
+            if state is not None:
+                carts.setdefault((pc, state.bank), []).append(keys)
         return {
-            "copies": runs(list(set().union(*self.sites.values()))),
-            "copy_pcs": {site: runs(list(keys)) for site, keys in self.sites.items()},
-            "cart_copies": {site: runs(list(keys)) for site, keys in self.carts.items()},
+            "copies": runs(np.concatenate([_keys([], [], []), *(keys for _, keys in sites)])),
+            "copy_pcs": {site: runs(keys) for site, keys in sites},
+            "cart_copies": {site: runs(np.concatenate(keys)) for site, keys in carts.items()},
             "copies_dropped": dropped,
         }

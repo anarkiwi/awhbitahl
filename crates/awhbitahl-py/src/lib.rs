@@ -8,6 +8,7 @@
 mod banked;
 mod pages;
 mod split;
+mod watch;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -1894,6 +1895,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyStored>()?;
     m.add_class::<PyDigraph>()?;
     m.add_class::<PyObservation>()?;
+    m.add_class::<watch::PyWatch>()?;
+    m.add_class::<watch::PyCopies>()?;
     m.add_function(wrap_pyfunction!(periods_of, m)?)?;
     m.add_function(wrap_pyfunction!(least_period, m)?)?;
     m.add_function(wrap_pyfunction!(repeat_of, m)?)?;

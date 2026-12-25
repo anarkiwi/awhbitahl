@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from progs import assemble
 from vagrant_moses import roms as vroms
+from vagrant_moses.machine import Copy
 
 from awhbitahl import copies, freerun
 from awhbitahl.trace import Facts
@@ -147,13 +148,8 @@ def test_runs_split_where_under_io_or_the_step_changes():
     assert copies.runs([]) == [] and copies.pairs([]).size == 0
 
 
-class _Copy:
-    src_bank = None
-    pc = 0
-
-    def __init__(self, cycle, dst, src, chip="ram", src_chip="ram"):
-        self.cycle, self.dst, self.src, self.chip, self.src_chip = cycle, dst, src, chip, src_chip
-        self.under_io = chip == "ram" and 0xD000 <= dst <= 0xDFFF
+def _copy(cycle, dst, src, chip="ram", src_chip="ram"):
+    return Copy(cycle, 0, dst, src, chip, src_chip, chip == "ram" and 0xD000 <= dst <= 0xDFFF)
 
 
 class _Machine:
@@ -181,19 +177,19 @@ class _Machine:
 def test_recorder_keeps_memory_copies_at_live_cycles_and_counts_drops():
     m = _Machine(
         [
-            _Copy(10, 0x400, 0x1000),
-            _Copy(11, 0x401, 0x1001),
-            _Copy(12, 0xD020, 0x1002, chip="vic"),
-            _Copy(13, 0x402, 0xDC01, src_chip="cia1"),
-            _Copy(14, 0x403, 0xE000, src_chip="kernal"),
-            _Copy(99, 0x404, 0x1004),
+            _copy(10, 0x400, 0x1000),
+            _copy(11, 0x401, 0x1001),
+            _copy(12, 0xD020, 0x1002, chip="vic"),
+            _copy(13, 0x402, 0xDC01, src_chip="cia1"),
+            _copy(14, 0x403, 0xE000, src_chip="kernal"),
+            _copy(99, 0x404, 0x1004),
         ],
         dropped=5,
     )
     rec = copies.Recorder(m, live=lambda c: c < 50, limit=7)
     assert m.armed == 7
     rec.take()
-    m.log = [_Copy(15, 0x400, 0x1000)]
+    m.log = [_copy(15, 0x400, 0x1000)]
     got = rec.close()
     assert got["copies"] == [[0x400, 0x1000, 2, False], [0x403, 0xE000, 1, False]]
     assert got["copies_dropped"] == 5 and not got["cart_copies"]

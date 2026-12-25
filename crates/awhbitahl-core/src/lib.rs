@@ -16,6 +16,7 @@ pub mod orbit;
 pub mod period;
 pub mod planned;
 pub mod taint;
+pub mod watch;
 pub mod ways;
 
 pub use census::Census;
