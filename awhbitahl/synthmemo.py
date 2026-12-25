@@ -9,6 +9,7 @@ import copy
 from typing import NamedTuple
 
 import numpy as np
+from cloudchaymber.kept import Kept
 
 #: The domain fields a pass's played bytes change; the rest must match for any reuse.
 PLAYED = ("stored", "held", "song", "init", "fixed", "kept")
@@ -174,12 +175,13 @@ class Runs:
 
 class Memo:
     """Steps, needs, runs, handlers' stores
-    (:func:`awhbitahl.synth._stores_of`), stored bits (``solved``, by their inputs) and the
+    (:func:`awhbitahl.synth._stores_of`), stored bits (``solved``, by their inputs), what their
+    proofs share (``proofs``, a :class:`cloudchaymber.kept.Kept`) and the
     ``covers`` of needs alike (:func:`awhbitahl.synth._need`) of one synth, kept from each pass
     for the next."""
 
     def __init__(self):
-        self.runs, self.handlers, self.solved = Runs(), {}, {}
+        self.runs, self.handlers, self.solved, self.proofs = Runs(), {}, {}, Kept()
         self.steps, self.next, self.needs = {}, {}, {}
         self.dom, self.diff, self.at, self.chained, self.copies = None, None, {}, {}, {}
         self.covers = {}

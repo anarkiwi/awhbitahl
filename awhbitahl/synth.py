@@ -1395,7 +1395,16 @@ def synth(
     while True:
         with clock("frontier"):
             dom = domain(
-                states, facts, volatile, pc, objects, dispatch, tables, played, memo.solved
+                states,
+                facts,
+                volatile,
+                pc,
+                objects,
+                dispatch,
+                tables,
+                played,
+                memo.solved,
+                memo.proofs,
             )
         memo.begin(dom)
         engine.vary(memo.variable.tobytes())

@@ -253,7 +253,16 @@ def _pointers(dispatch, tables):
 
 
 def domain(
-    states, facts, volatile, pc, objects=(), dispatch=(), tables=(), played=(), solved=None
+    states,
+    facts,
+    volatile,
+    pc,
+    objects=(),
+    dispatch=(),
+    tables=(),
+    played=(),
+    solved=None,
+    proofs=None,
 ):  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     """The :class:`Domain` of the song set ``states`` (start states, the first the image)
     whose certified facts of entry ``pc`` are ``facts``; ``objects`` the memory objects
@@ -264,7 +273,8 @@ def domain(
     dispatch tables*), a dispatch's handler tables never song data nor varied; ``played`` bytes
     some run of play stores, certified or not, which are then neither song data nor an object's
     varied bytes: where no certified call stores one, it holds the states' values. ``solved``
-    keeps the stored bits per the stored and fixed bytes, for one song set's domains."""
+    keeps the stored bits per the stored and fixed bytes, for one song set's domains, and
+    ``proofs`` (a :class:`cloudchaymber.kept.Kept`) what their analyses share."""
     mems, played = [memory(s) for s in states], frozenset(played)
     loaded, written, code = footprint(facts, mems[0])
     vol = masks.mask(volatile)
@@ -305,6 +315,7 @@ def domain(
             **proof_args(mems, facts, volatile, stored | kept, fixed),
             writes=accesses_of(facts, True),
             targets=targets,
+            kept=proofs,
         )
         if solved is None:
             solved = {}

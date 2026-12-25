@@ -4,6 +4,7 @@ pass only where every domain answer and taint it read is unchanged."""
 import numpy as np
 import progs as W
 import pytest
+from cloudchaymber.kept import Kept
 
 from awhbitahl import planned, synth, synthdomain
 from awhbitahl import synthmemo as M
@@ -323,6 +324,33 @@ def test_stored_bits_are_solved_once_per_their_inputs(monkeypatch):
     got = memo.solve("k", lambda: {1: 2})
     got[1] = 3
     assert memo.solve("k", lambda: {}) == {1: 2}
+
+
+def test_the_proofs_of_one_synth_share_what_they_solve(monkeypatch):
+    """Every proof of a synth is given one ``Kept``, another synth's its own, and the
+    outcome is that of proofs given none."""
+    img, lab = W.assemble(TWO, 0x1000)
+    facts = planned.certify([bytes(img)], lab["play"], [W.IO])
+    given, share = [], True
+
+    def watched(real):
+        def call(*a, kept, **k):
+            given.append(kept)
+            return real(*a, kept=kept if share else None, **k)
+
+        return call
+
+    for name in ("stored_bits", "unreachable"):
+        monkeypatch.setattr(synthdomain.FR, name, watched(getattr(synthdomain.FR, name)))
+    args = [bytes(img)], lab["play"], [W.IO], facts
+    got = synth.synth(*args, quiet=True)
+    count = len(given)
+    assert count > 2 and isinstance(given[0], Kept) and all(k is given[0] for k in given)
+    share = False
+    alone = synth.synth(*args, quiet=True)
+    assert given[count] is not given[0]
+    assert [s[:4] for s in got.sides] == [s[:4] for s in alone.sides]
+    assert [r.changed for r in got.runs] == [r.changed for r in alone.runs]
 
 
 #: An arm that never returns: the table's entries never set bit 7, which the arm needs.

@@ -385,7 +385,9 @@ handler, dropped with the image or `written`.
 Stored bits (`stored_bits` of the domain and of each round, and the bound of the dispatch
 proof) and the unreachability proof are solved once per their inputs: the executed code, edges
 and fetches, the stored and fixed bytes, the reads, writes, start, stored bits and sides asked
-where given (`Memo.solve`, `domain(solved=)`).
+where given (`Memo.solve`, `domain(solved=)`). Those of one synth share one
+`cloudchaymber.kept.Kept` (`Memo.proofs`, `domain(proofs=)`): a proof whose inputs differ goes
+on with the graphs, range solutions and verdicts of the others it has in common.
 
 ## The facts
 

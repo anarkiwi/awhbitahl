@@ -116,6 +116,7 @@ def held(joined, pc, args, start, targets, memo):
             writes=writes,
             start=start,
             targets=targets,
+            kept=memo.proofs,
         ),
     )
 
@@ -141,6 +142,7 @@ def unreachable(joined, pc, args, bits, asked, targets, memo):
             **args,
             only=only,
             targets=targets,
+            kept=memo.proofs,
         ),
     )
     asks = {
@@ -158,6 +160,7 @@ def unreachable(joined, pc, args, bits, asked, targets, memo):
                 [pc],
                 **{**args, "reads": None},
                 targets=targets,
+                kept=memo.proofs,
             ),
         )
         proof.update(unheld(asks, bound))
