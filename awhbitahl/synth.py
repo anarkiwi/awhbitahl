@@ -70,6 +70,8 @@ ASSUMED = R.ASSUMED + (
 #: Per register location of the taint that a state may change, ``(register, bit of P)``.
 REGISTERS = TAINT_REGS
 TIERS = 6
+#: The tiers whose changes are to what decides the side's way: a situation repeats another's.
+DECIDING = (1, 2, 3)
 #: The most selector bytes in a row the selector tier sets.
 SELECTS = 3
 #: The most candidates refused for their reads a side keeps for the argument tier, and the
@@ -631,6 +633,7 @@ class _Search:
                 "certified",
                 "selectors",
                 "arguments",
+                "repeats",
             ),
             0,
         )
@@ -739,6 +742,16 @@ class _Search:
         if k == 5:
             return self._arguments(mem, regs)
         return self._passed_cubes(mem, regs, taint().get(self.side[0], {}))
+
+    def unlike(self, changes, mem, regs, bits, alike):
+        """The ``changes`` of situation ``mem`` and ``regs`` no situation in ``alike`` has
+        where the entry bits ``bits`` (``{loc: bits}``) the side's branch depends on hold what
+        they hold here, added to it: by data and address, such a call goes the same way there."""
+        held = tuple((loc, int(_value(mem, regs, loc)) & b) for loc, b in sorted(bits.items()))
+        out = [c for c in changes if (held, c) not in alike]
+        alike.update((held, c) for c in out)
+        self.tried["repeats"] += len(changes) - len(out)
+        return out
 
     def _handlers(self, mem):
         """``[(loads, entries)]``: per resolved dispatch, its loads and the entries giving its
@@ -1467,7 +1480,9 @@ def _root_key(pcs, store, addr, root):
 def _search(search, sources, ctx, taints, clock):
     """``(run, facts)``: the first run ``search`` accepts from the situations of the
     ``sources`` it has not tried, else ``(None, None)``. Source by source and tier by tier
-    (:meth:`_Search.tier`), each situation's first change is tried before any's second."""
+    (:meth:`_Search.tier`), each situation's first change is tried before any's second, and
+    a change to what decides the side's way once per value of the bits deciding it
+    (:meth:`_Search.unlike`)."""
     for src in sources[search.sources :]:
         search.misreads = {}
         with clock("situations", search.time):
@@ -1481,7 +1496,7 @@ def _search(search, sources, ctx, taints, clock):
                 sits.append((cls, *src.situation(cls), src.accesses(cls)))
                 search.situated(src, cls, sits[-1][1])
                 search.overwrites(sits[-1][3], chain)
-        seen = set()
+        seen, alike = set(), set()
         for k in range(TIERS):
             tries = []
             if k == 4:
@@ -1489,11 +1504,14 @@ def _search(search, sources, ctx, taints, clock):
                     have = {s[0] for s in sits}
                     sits += [s for s in search.seeded(src) if s[0] not in have]
             for cls, mem, regs, log in sits:
+                taint = _tainted(search, src, cls, mem, regs, ctx, taints)
                 with clock("candidates", search.time):
-                    cands = search.tier(
-                        k, mem, regs, log, _tainted(search, src, cls, mem, regs, ctx, taints)
-                    )
-                tries.append((cls, mem, regs, [c for c in cands if (cls, c) not in seen]))
+                    cands = search.tier(k, mem, regs, log, taint)
+                    fresh = [c for c in cands if (cls, c) not in seen]
+                    if fresh and k in DECIDING:
+                        bits = taint().get(search.side[0], {})
+                        fresh = search.unlike(fresh, mem, regs, bits, alike)
+                tries.append((cls, mem, regs, fresh))
                 search.proposed[k] = search.proposed.get(k, 0) + len(tries[-1][3])
                 seen.update((cls, c) for c in cands)
             got = _attempts(search, tries, clock)

@@ -124,6 +124,13 @@ side the side's chain is a copy of (*Copies*):
    where its call takes the side and every load at the misread instructions reads where the
    song set does; at most `SEARCHES` calls per side. A handler's command is then set with the
    argument it indexes by. At most `ARGUMENTS` refused candidates per side are kept for it.
+
+Of a source's situations holding the same values in the bits the branch's way depends on (the
+taint above), a candidate of 3 to 5 is tried at the first only: elsewhere, by data and
+address, it sends the call the same way at the branch, and what else differs there is taken not
+to decide whether it is accepted. A side can only stay open for it, never close wrongly. `Side.tried["repeats"]` counts
+the candidates left out.
+
 Each set is bounded by the roots, the cubes and the song set's accesses. Nothing is
 enumerated past these sets.
 

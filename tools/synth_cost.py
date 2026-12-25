@@ -28,7 +28,7 @@ CALLS = (
     ("certify_call", "certified"),
 )
 #: The counts of a side's ``tried`` shown, in column order.
-TRIED = ("situations", "keys", "candidates", "certified", "selectors", "arguments")
+TRIED = ("situations", "keys", "candidates", "certified", "selectors", "arguments", "repeats")
 
 
 def counted(counts):
