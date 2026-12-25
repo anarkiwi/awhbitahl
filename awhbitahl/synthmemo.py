@@ -226,13 +226,14 @@ class Memo:
         self.misses.append(collections.Counter())
 
     def need(self, key, compute):
-        """The need of ``key`` (``(side, executed, edges, fetches)``), computed once."""
+        """The need of ``key`` (its side and what of the code it reads), computed once."""
         if key not in self.needs:
             self.needs[key] = compute()
         return self.needs[key]
 
     def solve(self, key, compute):
-        """A copy of ``compute()``'s stored bits (a dict) for ``key``, solved once."""
+        """A copy of ``compute()``'s proof (a dict: stored bits or unreachable sides) for ``key``,
+        solved once."""
         if key not in self.solved:
             self.solved[key] = compute()
         return dict(self.solved[key])

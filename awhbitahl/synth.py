@@ -31,6 +31,7 @@ from awhbitahl import planned as P
 from awhbitahl import runfacts as R
 from awhbitahl import synthconstant as K
 from awhbitahl import synthexplain
+from awhbitahl import synthjoin as J
 from awhbitahl import synthmemo as M
 from awhbitahl.facts import MAX_CYCLES, Facts, Unproven, footprint, kept_scratch, merge
 from awhbitahl.layout import NO_DATA, ROOT_REGS, TAINT_REGS, access_fields, bitsets, flat
@@ -38,7 +39,6 @@ from awhbitahl.native import REG, Learner, Valued, mpu_of
 from awhbitahl.synthcopies import Closing, copy_of, mapped
 from awhbitahl.synthdomain import (
     Domain,
-    accesses_of,
     base_key,
     dispatched,
     domain,
@@ -1893,8 +1893,8 @@ def synth(
             memo,
         )
         rounds += more
-        stores = accesses_of(_facts(pc, runs, synthetic), True).values()
-        song = frozenset(a for addrs in stores for a in addrs if _varied_unstored(dom, a)) - played
+        stores = frozenset().union(*map(_stored, synthetic)) - played
+        song = frozenset(a for a in stores if _varied_unstored(dom, a))
         if not song:
             break
         played |= song
@@ -1928,56 +1928,19 @@ def _rounds(
     variable = memo.variable
     closings = []
     held, held_for = {**dom.held, **(dom.kept or {})}, 0
+    joined = J.Joined(facts, image)
     while True:
         rounds += 1
         with clock("frontier"):
-            joined = _all(facts, _facts(pc, runs, synthetic))
-            executed, edges, fetches = joined.executed, joined.edges, joined.fetches
+            joined.add(synthetic)
+            fetches = joined.fetches
             args = proof_args(mems, joined, volatile, dom.stored | set(dom.kept or ()), dom.fixed)
-            ran = (frozenset(executed), frozenset((a, tuple(v)) for a, v in fetches.items()))
-            proved = (*ran, frozenset(edges), frozenset(args["stored"]), args["fixed"])
             if len(synthetic) != held_for:
-                writes = accesses_of(joined, True)
-                held = memo.solve(
-                    (
-                        "held",
-                        *proved,
-                        frozenset(args["reads"].items()),
-                        frozenset(writes.items()),
-                        frozenset(held.items()),
-                    ),
-                    lambda held=held, writes=writes: FR.stored_bits(
-                        image,
-                        executed,
-                        edges,
-                        [pc],
-                        **args,
-                        writes=writes,
-                        start=held,
-                        targets=dom.targets,
-                    ),
-                )
+                held = J.held(joined, pc, args, held, dom.targets, memo)
                 held_for = len(synthetic)
-            sides = FR.frontier(image, executed, edges, fetches, dom.targets)
+            sides = FR.frontier(image, joined.executed, joined.edges, fetches, dom.targets)
             todo = [f for f in sides if f[:2] not in done or done[f[:2]].outcome in OUTCOMES[2:]]
-            proof = FR.unreachable(
-                image,
-                executed,
-                edges,
-                [pc],
-                held=held,
-                **args,
-                only={f[:2] for f in todo},
-                targets=dom.targets,
-            )
-            if any(f.branch in dom.targets for f in todo):
-                bound = memo.solve(
-                    ("bound", *proved),
-                    lambda: FR.stored_bits(
-                        image, executed, edges, [pc], **{**args, "reads": None}, targets=dom.targets
-                    ),
-                )
-                proof.update(_unheld(image, todo, bound, dom.targets))
+            proof = J.unreachable(joined, pc, args, held, todo, dom.targets, memo)
         added, into = 0, K.preceding(joined.edges)
         varying = variable.copy()
         varying[list(fetches)] = True
@@ -1985,13 +1948,14 @@ def _rounds(
         for f in sides_bar:
             key = (f.branch, f.target)
             sides_bar.set_postfix_str(f"${f.branch:04X}->${f.target:04X}")
-            if key in edges:
+            if key in joined.edges:
                 continue
             search = searches.setdefault(key, _Search(key, None, ctx))
             with clock("need", search.time):
+                ran, edges, fetched = joined.needing(f)
                 search.need = memo.need(
-                    (f, *ran, frozenset(edges)),
-                    lambda f=f: _need(image, executed, edges, f, fetches, memo.covers),
+                    (f[:3], ran, edges, tuple(fetched.items())),
+                    lambda f=f, at=(ran, edges): _need(image, *at, f, fetches, memo.covers),
                 )
             if key in proof:
                 done[key] = Side(*key, "unreachable", proof[key], {}, {})
@@ -2032,8 +1996,8 @@ def _rounds(
             sources.append(_Call(("synthetic", len(runs) - 1), run.state, run.regs, pc))
             for other in sides:
                 okey = (other.branch, other.target)
-                if okey != key and okey in got.edges and okey not in edges:
-                    edges = edges | {okey}
+                if okey != key and okey in got.edges and okey not in joined.edges:
+                    joined.take({okey})
                     done[okey] = Side(
                         *okey, "closed", f"by the run closing ${f.branch:04X}", {}, {}
                     )
@@ -2120,23 +2084,6 @@ def _signature(src):
     if not hasattr(src, "signature"):
         src.signature = M.signature(src)
     return src.signature
-
-
-def _unheld(image, sides, held, targets):
-    """``{(branch, target): why}``: the sides of ``sides`` a patched ``JMP`` or ``JSR`` of
-    ``targets`` would take where an operand byte holds the target's, which the stored bits
-    ``held`` never let it hold: :func:`cloudchaymber.frontier.stored_bits` by the code alone,
-    no certified reads or writes taken, so a dominating guard of the table's index bounds it."""
-    out = {}
-    for f in sides:
-        q = f.branch
-        if f.target not in targets.get(q, ()) or OPCODES[image[q]][1] != "abs":
-            continue
-        for a, v in (((q + 1) & 0xFFFF, f.target & 0xFF), ((q + 2) & 0xFFFF, f.target >> 8)):
-            if a in held and not held[a] >> v & 1:
-                out[(q, f.target)] = f"operand ${a:04X} never holds ${v:02X}"
-                break
-    return out
 
 
 def report(got):
