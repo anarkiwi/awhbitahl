@@ -54,6 +54,7 @@ for a state played `N` calls, `{"calls": None}` for one claimed for every call. 
 | `cells` | each byte some call stores, the stack page, the volatile spans and code bytes not also loaded as data aside: the value the state holds there and every value a call stores |
 | `fetches` | each code byte some call stores: the value the state holds there and every value an instruction fetch meets |
 | `scratch` | the bytes loaded and stored, code and the volatile spans aside, that no call loads before storing |
+| `heights` | per instruction the values of `SP` it runs at, less `SP` at its call's entry (None without `calls`) |
 
 No value set is widened past what the calls store or fetch. A call that loads a volatile byte
 or does not return is refused (`Unproven`). States join as in [one facts type](#one-facts-type).

@@ -10,6 +10,7 @@ from tqdm import tqdm
 from awhbitahl import components as C
 from awhbitahl import compose as K
 from awhbitahl import facts as F
+from awhbitahl import trace
 from awhbitahl._native import Observation  # pylint: disable=no-name-in-module
 from awhbitahl.facts import Unproven
 from awhbitahl.layout import accesses_of, edges_of, flat
@@ -159,8 +160,18 @@ def played(state, pc, volatile, calls):
         cells=cells,
         scratch=dead,
         fetches=fetches,
+        heights=heights(seen.state, pc, calls),
     )
     return facts, frozenset(a for a in spots if a in early)
+
+
+def heights(state, pc, calls):
+    """``{pc: frozenset}`` of the stack heights ``calls`` calls of ``pc`` from ``state`` run each
+    instruction at."""
+    session = trace.Session(state, F.MAX_CYCLES, True, None)
+    for _ in range(calls):
+        session.call(pc)
+    return {q: frozenset(h) for q, h in trace.heights_of(session.fold()[0]).items()}
 
 
 def _bits(raw, n):
