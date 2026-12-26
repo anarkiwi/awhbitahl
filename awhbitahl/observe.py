@@ -10,7 +10,8 @@ from tqdm import tqdm
 from awhbitahl import components as C
 from awhbitahl import compose as K
 from awhbitahl import facts as F
-from awhbitahl._native import Observation  # pylint: disable=no-name-in-module
+from awhbitahl import trace
+from awhbitahl._native import Observation, decided  # pylint: disable=no-name-in-module
 from awhbitahl.facts import Unproven
 from awhbitahl.layout import accesses_of, edges_of, flat
 from awhbitahl.native import REG
@@ -19,6 +20,8 @@ from awhbitahl.native import REG
 LOOK = 64
 #: The calls the observation runs before its first model.
 FIRST = 1 << 12
+#: The values of a byte an input reaches.
+EVERY = tuple(range(0x100))
 
 
 class _Bar(tqdm):
@@ -83,14 +86,15 @@ def _noted(seen):
     return noted
 
 
-def _frame(seen, noted):
+def _frame(seen, noted, inputs=False):
     """``(accesses, edges, facts, masks)`` of what ``noted`` holds: ``masks`` the data bytes
-    asked for, the scratch candidates, the bytes stored and those of code."""
+    asked for, the scratch candidates, the bytes stored and those of code; a load of a volatile
+    byte refused unless ``inputs``."""
     state, pc = seen.state, seen.pc
     acc = accesses_of(noted["accesses"])
     vol = M.mask(seen.volatile)
     for (q, store), at in acc.items():
-        if not store and vol[list(at)].any():
+        if not (store or inputs) and vol[list(at)].any():
             raise Unproven(f"entry ${pc:04X} loads a volatile address at ${q:04X}")
     e = noted["edges"]
     edges = set(edges_of(e))
@@ -114,13 +118,35 @@ def _masks(state, mine, volatile):
     return data, cand, stores, code
 
 
+def carried(state, pc, volatile, calls, regs=None):
+    """The bytes a value depending on a volatile load reaches in ``calls`` calls of ``pc`` from
+    ``state`` and ``regs`` ``(a, x, y, sp, p)`` (default the core's reset values), which run the
+    same instructions on the same addresses whatever each such load answers;
+    :class:`~awhbitahl.facts.Unproven` where an answer decides one (docs/facts.md#inputs)."""
+    if regs is None:
+        m = C.machine(flat(state))
+        regs = (m.a, m.x, m.y, m.sp, m.p)
+    sites, free = decided(flat(state), regs, pc, F.MAX_CYCLES, calls, list(volatile))
+    if sites:
+        at, kind, addr, _ = sites[0]
+        raise Unproven(
+            f"entry ${pc:04X}: volatile ${addr:04X} decides the "
+            f"{('load', 'store', 'transfer')[kind]} at ${at:04X}"
+        )
+    return frozenset(free)
+
+
 def played(state, pc, volatile, calls):
     """``(Facts, live)`` of ``calls`` calls of ``pc`` from ``state``, ``live`` the bytes loaded
     and stored that some call loads before storing; :class:`~awhbitahl.facts.Unproven` where a
-    call loads a volatile byte or does not return."""
+    volatile byte a call loads decides an address or a transfer, or a call does not return."""
     seen = Watched(state, pc, volatile).run(calls)
     noted = _noted(seen)
-    frame = _frame(seen, noted)
+    frame = _frame(seen, noted, inputs=True)
+    vol = M.mask(volatile)
+    loads = (list(at) for (_, store), at in frame[0].items() if not store)
+    some = any(vol[at].any() for at in loads)
+    free = carried(state, pc, volatile, calls) if some else frozenset()
     acc, edges, _, (data, cand, stores, code) = frame
     slots = np.frombuffer(noted["slots"], np.uint64).astype(np.int64)
     twos = np.frombuffer(noted["pairs"], np.uint64).astype(np.int64)
@@ -141,6 +167,8 @@ def played(state, pc, volatile, calls):
         a: tuple(sorted({int(image[a])} | fetched.get(a, set())))
         for a in np.flatnonzero(code & stores).tolist()
     }
+    for given in (cells, fetches):
+        given.update((a, EVERY) for a in free & given.keys())
     early = set(noted["loaded"])
     spots = np.flatnonzero(cand).tolist()
     dead = frozenset(a for a in spots if a not in early)
@@ -159,8 +187,18 @@ def played(state, pc, volatile, calls):
         cells=cells,
         scratch=dead,
         fetches=fetches,
+        heights=heights(seen.state, pc, calls),
     )
     return facts, frozenset(a for a in spots if a in early)
+
+
+def heights(state, pc, calls):
+    """``{pc: frozenset}`` of the stack heights ``calls`` calls of ``pc`` from ``state`` run each
+    instruction at."""
+    session = trace.Session(state, F.MAX_CYCLES, True, None)
+    for _ in range(calls):
+        session.call(pc)
+    return {q: frozenset(h) for q, h in trace.heights_of(session.fold()[0]).items()}
 
 
 def _bits(raw, n):

@@ -129,11 +129,23 @@ def test_length_mode_is_exactly_the_calls_played(name):
     assert facts.proven == {pc: "certificate"} and facts.assumed == R.ASSUMED
 
 
-@pytest.mark.parametrize("name", sorted(REFUSED) + ["late-io"])
-def test_length_mode_refuses_a_volatile_load_or_a_stall(name):
+#: The refused routines whose volatile loads decide no address or transfer (docs/facts.md#inputs).
+INPUTS = {"reads-back", "reads-io"}
+
+
+@pytest.mark.parametrize("name", sorted(REFUSED.keys() - INPUTS) + ["late-io"])
+def test_length_mode_refuses_a_deciding_volatile_load_or_a_stall(name):
     ram, pc = image(*{**REFUSED, "late-io": EITHER["late-io"][:2]}[name])
     with pytest.raises(R.Unproven):
         R.certify([ram], pc, X.VOLATILE, calls=LENGTH)
+
+
+@pytest.mark.parametrize("name", sorted(INPUTS))
+def test_length_mode_takes_a_volatile_load_that_decides_nothing(name):
+    ram, pc = image(*REFUSED[name])
+    facts = R.certify([ram], pc, X.VOLATILE, calls=LENGTH)
+    got = O.played(ram, pc, LENGTH, X.VOLATILE)
+    assert (facts.accesses, facts.edges) == (got.accesses, got.edges)
 
 
 def test_length_mode_takes_a_count_per_state_and_joins_them():

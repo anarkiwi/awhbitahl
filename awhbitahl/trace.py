@@ -378,6 +378,14 @@ class Session:
         return np.flatnonzero(self.keys), self.edges
 
 
+def heights_of(keys):
+    """``{pc: heights}`` ascending of the height keys :meth:`Session.fold` gives."""
+    out = defaultdict(list)
+    for k, v in zip((keys >> 9).tolist(), ((keys & 0x1FF) - 0x100).tolist()):
+        out[k].append(v)
+    return dict(out)
+
+
 def collect(image, driver, max_cycles=10_000_000, progress=False, total=None, ea=False):
     """Facts from running ``driver(session)`` twice on the full memory ``image``.
 
@@ -391,9 +399,7 @@ def collect(image, driver, max_cycles=10_000_000, progress=False, total=None, ea
         pbar.close()
     ph, edges = s.fold()
     starts = np.unique(ph >> 9)
-    heights = defaultdict(list)
-    for k, v in zip((ph >> 9).tolist(), ((ph & 0x1FF) - 0x100).tolist()):
-        heights[k].append(v)
+    heights = heights_of(ph)
     writes = defaultdict(set)
     page1 = {}
 
@@ -441,7 +447,7 @@ def collect(image, driver, max_cycles=10_000_000, progress=False, total=None, ea
         edges=[(int(e >> 16), int(e & 0xFFFF)) for e in edges],
         writes={a: sorted(v) for a, v in sorted(writes.items())},
         page1={p: list(r) for p, r in sorted(page1.items())},
-        heights={a: sorted(v) for a, v in heights.items()},
+        heights=heights,
         entry_sp={a: sorted(v) for a, v in traced.entry_sp.items()},
         ea=s.ea.records() if ea else {},
     )

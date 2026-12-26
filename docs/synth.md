@@ -129,7 +129,8 @@ side the side's chain is a copy of (*Copies*):
    searched, an index a command derives (shifted, masked) among them. A proposal is kept
    where its call takes the side and every load at the misread instructions reads where the
    song set does; at most `SEARCHES` calls per side. A handler's command is then set with the
-   argument it indexes by. At most `ARGUMENTS` refused candidates per side are kept for it.
+   argument it indexes by. At most `ARGUMENTS` refused candidates per side are kept for
+   it, none once those calls are run.
 
 Of a source's situations holding the same values in the bits the branch's way depends on (the
 taint above), a candidate of 3 to 5 is tried at the first only: elsewhere, by data and
@@ -143,9 +144,10 @@ enumerated past these sets.
 Candidates 1 to 5 are the native search's (`native.Search`, [native.md](native.md#search)):
 each situation's first is tried before any's second, and a situation's candidates and taint are
 made when its first is due, so a side that closes at an early situation costs nothing for the
-later ones. It refuses a candidate whose call loads a volatile address or, once `ARGUMENTS` misreads
+later ones. It refuses a candidate whose call loads a volatile address no certified call loads or, once `ARGUMENTS` misreads
 are kept for candidate 7, outside the song set's reads, and gives Python each other one whose
-call takes the side and returns; the rest of *Accepting a run* is decided there. Candidates 6 and 7 are Python's (`synth.LATE`).
+call takes the side and returns; the rest of *Accepting a run* is decided there. Candidates 6 and 7 are Python's (`synth.LATE`),
+their calls' loads held to the same bounds natively (`Search.screened`).
 
 ### Selector bytes
 
@@ -193,7 +195,8 @@ The candidate's call is run once and checked in this order:
 
 1. It takes the side.
 2. It returns within `facts.MAX_CYCLES`.
-3. It loads no volatile address.
+3. It loads only volatile addresses the certified calls load, whose answers decide no address
+   or transfer of it ([inputs](facts.md#inputs)).
 4. It loads only where the song set does, a byte of an object play stores into, a byte it
    stored itself earlier in the call, or, by a load whose operand names it (`zp` or `abs`),
    a constant byte the candidate leaves alone: one play never stores, outside the stack
@@ -341,8 +344,8 @@ The branch proof of an unreachable side is the guard in `why`. A side not closed
   most `GROUPS` groups.
 
 For a model with external inputs, certification of a fixed input image and synthesis with
-volatile addresses are separate assumptions; certification itself refuses reads from
-addresses marked volatile.
+volatile addresses are separate assumptions; certification itself refuses a volatile read
+whose answer decides an address or a transfer ([inputs](facts.md#inputs)).
 
 `tools/synth_side.py` prints each side's explanation.
 

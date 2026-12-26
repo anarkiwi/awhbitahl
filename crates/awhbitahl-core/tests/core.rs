@@ -1,8 +1,8 @@
 use std::cell::RefCell;
 
 use awhbitahl_core::{
-    cells_digest, learn, orbit, periods, trajectory, CellSpans, Census, End, Learn, Orbit, Period,
-    CONST, REG,
+    cells_digest, learn, orbit, periods, taint, trajectory, CellSpans, Census, End, Learn, Orbit,
+    Period, CONST, REG,
 };
 use jennings_core::{
     access_key, Access, AddrSet, Cpu, FlatMemory, Hooks, Remap, Stop, AS_IS, ZERO,
@@ -266,6 +266,34 @@ fn learn_taints_the_counter_and_its_branch() {
     assert!(l.sites.contains(&((0x100Au64 << 2 | 3) << 18 | 0x10)));
     assert_eq!(l.edges.len(), 7);
     assert_eq!((l.exits, l.written), (vec![0x100C], vec![0x10]));
+}
+
+/// What reads of `$C020` decide over three calls of the program at `$1000`, by PC and kind, and
+/// the memory they reach.
+fn inputs_of(prog: &[u8]) -> (Vec<(u16, u8)>, Vec<u16>) {
+    let mut inputs = AddrSet::default();
+    inputs.insert(0xC020);
+    let ram = ram(&[(0x1000, prog)]);
+    let (got, stop) = taint::of_inputs(Cpu::new(), ram, 0x1000, 1000, 3, inputs);
+    assert_eq!(stop, Stop::Sp);
+    let site = |s: &u64| ((s >> 28) as u16, (s >> 26 & 3) as u8);
+    (got.bit_sites.iter().map(site).collect(), got.carried)
+}
+
+#[test]
+fn an_input_decides_what_its_bits_reach_in_any_later_call() {
+    // LDA $C020; STA $20; RTS
+    let kept = [0xAD, 0x20, 0xC0, 0x85, 0x20, 0x60];
+    assert_eq!(inputs_of(&kept), (vec![], vec![0x20]));
+    // LDA $C020; AND #0; TAX; STA $20,X; RTS
+    let none = [0xAD, 0x20, 0xC0, 0x29, 0, 0xAA, 0x95, 0x20, 0x60];
+    assert_eq!(inputs_of(&none), (vec![], vec![]));
+    // LDX $20; STA $30,X; LDA $C020; STA $20; RTS
+    let later = [0xA6, 0x20, 0x95, 0x30, 0xAD, 0x20, 0xC0, 0x85, 0x20, 0x60];
+    assert_eq!(inputs_of(&later), (vec![(0x1002, 1)], vec![0x20]));
+    // LDX $C020; TXS; LDX #$FD; TXS; RTS
+    let stack = [0xAE, 0x20, 0xC0, 0x9A, 0xA2, 0xFD, 0x9A, 0x60];
+    assert_eq!(inputs_of(&stack).0, vec![(0x1003, 2)]);
 }
 
 #[test]

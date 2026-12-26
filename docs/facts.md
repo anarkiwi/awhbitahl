@@ -54,11 +54,36 @@ for a state played `N` calls, `{"calls": None}` for one claimed for every call. 
 | `cells` | each byte some call stores, the stack page, the volatile spans and code bytes not also loaded as data aside: the value the state holds there and every value a call stores |
 | `fetches` | each code byte some call stores: the value the state holds there and every value an instruction fetch meets |
 | `scratch` | the bytes loaded and stored, code and the volatile spans aside, that no call loads before storing |
+| `heights` | per instruction the values of `SP` it runs at, less `SP` at its call's entry (None without `calls`) |
 
-No value set is widened past what the calls store or fetch. A call that loads a volatile byte
-or does not return is refused (`Unproven`). States join as in [one facts type](#one-facts-type).
+No value set is widened past what the calls store or fetch, but for a byte an input reaches
+([inputs](#inputs)). A call that does not return is refused (`Unproven`). States join as in [one facts type](#one-facts-type).
 Each record has `form` and `kind` `"played"`, `calls` and `scope` `{"calls": N}`, and `exact`
 `{"claim": "exact", "by": "play", "checked": {"calls": N}}`; `proven` is unchanged.
+
+### Inputs
+
+A volatile byte a call loads is an *input*: any byte at each load. The facts hold for every
+answer or the entry is refused (`Unproven`, naming the input and the instruction it decides):
+
+- The calls are run once more with each bit an input answers labelled, and the labels carried
+  through registers, flags, the stack and memory, from one call into the next, by the bit
+  rules forever mode's taint uses (`awhbitahl_core::taint::of_inputs`). A bit an instruction
+  does not take from its operand gets no label: `AND #$01` keeps the label of bit 0 alone.
+- The entry is refused where a labelled bit reaches the address of a load or store, the way a
+  branch, `JMP`, `RTS` or `RTI` takes, the opcode or operand address of an instruction, or `SP`.
+- A byte a labelled value is stored to may hold every value: its `cells` or `fetches` entry is
+  all 256. A labelled value may be stored to a volatile byte: the facts give no value there.
+
+Why the facts then hold for every answer: take two runs of the calls that differ in answers
+only, and the first instruction at which they differ in address, access or successor. Up to it
+both ran the same instructions on the same addresses, so by the bit rules every bit without a
+label is equal in both. What decides that instruction's addresses and successor has no label,
+so they do not differ there. The branches the calls run take labels too, so no value differs
+unlabelled because of the way taken. The answers a load of an input gives, the device state it
+changes and the order of the accesses are the consumer's to keep: `accesses` has every such load.
+
+Forever mode refuses any load of a volatile byte.
 
 ## Forever mode
 

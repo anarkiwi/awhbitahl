@@ -122,6 +122,9 @@ fn repeats(now: &Cpu, then: &Cpu) -> bool {
 /// Runs calls, its buffers kept from call to call.
 pub struct Caller {
     marks: Marks,
+    /// The instructions `(from, to]`, from 1, of the last call that it repeats a whole time or
+    /// more within its budget, where it never returns.
+    pub period: Option<(u64, u64)>,
 }
 
 impl Default for Caller {
@@ -133,6 +136,7 @@ impl Default for Caller {
                 touched: Vec::new(),
                 differ: 0,
             },
+            period: None,
         }
     }
 }
@@ -157,6 +161,7 @@ impl Caller {
     ) -> Stop {
         let start_sp = cpu.sp as i32;
         self.marks.reset();
+        self.period = None;
         let mut bus = Journal {
             inner: bus,
             marks: &mut self.marks,
@@ -170,7 +175,7 @@ impl Caller {
         cpu.pc = pc;
         let end = cpu.cycles.saturating_add(max_cycles).saturating_add(1);
         let mut mark = (!cpu.lines.live).then(|| cpu.clone());
-        let (mut since, mut span) = (0u64, 1u64);
+        let (mut ran, mut since, mut span) = (0u64, 0u64, 1u64);
         let stop = loop {
             if cpu.sp as i32 > start_sp - 1 {
                 break returned(cpu, start_sp);
@@ -186,10 +191,11 @@ impl Caller {
             let Some(then) = mark.as_mut() else {
                 continue;
             };
-            since += 1;
+            (ran, since) = (ran + 1, since + 1);
             if bus.marks.differ == 0 && repeats(cpu, then) {
                 let period = cpu.cycles - then.cycles;
                 let whole = (end - 1).saturating_sub(cpu.cycles) / period.max(1);
+                self.period = (whole > 0).then_some((ran - since, ran));
                 cpu.cycles += whole * period;
                 cpu.steps += whole * (cpu.steps - then.steps);
                 cpu.jams += whole * (cpu.jams - then.jams);

@@ -6,6 +6,7 @@
 //! and layout back (``load_state``) after every drive.
 
 mod banked;
+mod inputs;
 mod pages;
 mod search;
 mod split;
@@ -1899,6 +1900,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     search::register(m)?;
     m.add_class::<watch::PyWatch>()?;
     m.add_class::<watch::PyCopies>()?;
+    m.add_function(wrap_pyfunction!(inputs::decided, m)?)?;
     m.add_function(wrap_pyfunction!(periods_of, m)?)?;
     m.add_function(wrap_pyfunction!(least_period, m)?)?;
     m.add_function(wrap_pyfunction!(repeat_of, m)?)?;

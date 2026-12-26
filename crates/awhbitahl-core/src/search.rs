@@ -646,8 +646,9 @@ impl Search {
     /// The next candidate, with its situation, whose call takes the side and returns: tier by
     /// tier each situation's first candidate before any's second, a situation's candidates of
     /// a tier made when its first is due. One whose call loads outside the bounds is refused
-    /// here, unless `misread` asks for those too or the bounds leave alone each byte so loaded
-    /// and it holds its image value. None once the tiers are through.
+    /// here, unless `misread` asks for those too or the bounds leave alone each byte so loaded,
+    /// it holds its image value and it is read through a base of its instruction's. None once
+    /// the tiers are through.
     pub fn next<C: Cover>(
         &mut self,
         engine: &mut Engine,
@@ -706,6 +707,19 @@ impl Search {
         Ok(None)
     }
 
+    /// [`Search::screen`] for situation `k` of the source searched.
+    pub fn screened(
+        &mut self,
+        k: u32,
+        changes: &[Change],
+        engine: &mut Engine,
+        misread: bool,
+    ) -> bool {
+        let source = &self.hunt.as_ref().expect("a source searched").source;
+        engine.enter(source, k as usize);
+        self.screen(changes, engine, misread)
+    }
+
     /// Whether the call of `changes`, which takes the side and returns, may be accepted by its
     /// loads, else refused.
     fn screen(&mut self, changes: &[Change], engine: &mut Engine, misread: bool) -> bool {
@@ -725,7 +739,7 @@ impl Search {
             let changed = changes.iter().any(|c| c.0 == a as u32);
             left && !changed && engine.value(a as u32) == bounds.image[a as usize]
         };
-        if misread || bad.iter().all(|&a| left(a)) {
+        if misread || bad.iter().all(|&a| left(a)) && engine.based(changes, &bad, &bounds) {
             return true;
         }
         self.counts.reads += 1;

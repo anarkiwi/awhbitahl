@@ -37,7 +37,8 @@ class Facts:
     ``accesses`` ``{(pc, store): frozenset}``; ``proven`` ``{pc: how}``; ``certificates``
     each state's JSON-ready record; ``states`` each state's own ``accesses``; ``slots`` and
     ``bases`` ``{(pc, store, i): frozenset}``; ``cells`` and ``fetches`` ``{addr: values}``;
-    ``entry`` the entry registers and ``driver`` the host's accesses between calls.
+    ``entry`` the entry registers and ``driver`` the host's accesses between calls;
+    ``heights`` ``{pc: frozenset}`` SP at an instruction less SP at its call's entry.
     """
 
     accesses: dict = field(default_factory=dict)
@@ -63,6 +64,7 @@ class Facts:
     bank_values: dict = None
     bank_bases: dict = None
     bank_jumps: dict = None
+    heights: dict = None
 
     def __or__(self, other):
         return union(self, other)
@@ -328,6 +330,7 @@ def joined(parts, images=None, apart=False):
                 "bank_values",
                 "bank_bases",
                 "bank_jumps",
+                "heights",
             )
         },
     )
