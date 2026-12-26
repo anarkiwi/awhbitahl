@@ -29,6 +29,7 @@ from tqdm import tqdm
 from awhbitahl import banked
 from awhbitahl import components as C
 from awhbitahl import facts as F
+from awhbitahl import observe
 from awhbitahl import planned as P
 from awhbitahl import runfacts as R
 from awhbitahl import synthconstant as K
@@ -236,9 +237,9 @@ def certify_call(state, pc, volatile, regs=(0, 0, 0)):  # pylint: disable=too-ma
         raise Unproven(f"entry ${pc:04X}: the call run again differs")
     at, store, ea = log >> 17, log >> 16 & 1, log & 0xFFFF
     vol = masks.mask(volatile)
-    loads = ea[(store == 0) & vol[ea]]
-    if loads.size:
-        raise Unproven(f"entry ${pc:04X} loads a volatile address ${int(loads[0]):04X}")
+    free = frozenset()
+    if vol[ea[store == 0]].any():
+        free = observe.carried(image, pc, volatile, 1, (0, *regs[:2], C.machine(image).sp, regs[2]))
     acc = {}
     for q, w, a in set(zip(at.tolist(), store.astype(bool).tolist(), ea.tolist())):
         acc.setdefault((q, w), set()).add(a)
@@ -248,6 +249,8 @@ def certify_call(state, pc, volatile, regs=(0, 0, 0)):  # pylint: disable=too-ma
     keep = ~vol
     keep[C.STACK.start : C.STACK.stop] = False
     fetched, cells, pairs = _valued(image, regs, pc, code & wrote, wrote & ~code & keep)
+    for given in (fetched, cells):
+        given.update((a, observe.EVERY) for a in free & given.keys())
     k, more = _slot_keys(image, regs, pc)
     bad = {int(q) for q in np.unique(k >> 36) if code[q] and wrote[q]}
     slots = F._decoded([k], bad, F._address)  # pylint: disable=protected-access
@@ -847,7 +850,7 @@ class _Search:
         at, store, ea = access_fields(log)
         stack = (ea >= C.STACK.start) & (ea < C.STACK.stop)
         loads = (store == 0) & ~stack
-        if dom.volatile[ea[loads]].any():
+        if dom.unmet()[ea[loads]].any():
             self.refuse(_VOLATILE)
             return False
         free = dom.storable | dom.constant

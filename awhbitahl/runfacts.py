@@ -21,8 +21,8 @@ __all__ = [
 #: What a certified fact rests on, beside the check itself.
 ASSUMED = (
     "the native 6502 core is the machine and its flow tables name every input of each output",
-    "an entry but init has no input: it loads no volatile address, and no excluded location "
-    "carries state",
+    "an entry but init loads no volatile address, but for calls played (docs/facts.md#inputs), "
+    "and no excluded location carries state",
     "the host calls each entry but init with A = 0 only",
     "each start state is the one init leaves on the machine for its A",
 )

@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::census::{Census, Classes};
+use crate::compose::Ram;
 use crate::flow::{Kind, FLOW};
 use crate::orbit::Keys;
 use cloudchaymber_sem::{BitRule, NO_GATE, OR_GATE};
@@ -27,6 +28,7 @@ pub const CONST: u32 = 0x20000;
 const LOCS: usize = REG as usize + 16;
 const SITE_BITS: u32 = 18;
 const SP: u32 = 1 << 3;
+const SP_LOC: u32 = REG + 3;
 const FLAGS: u32 = 0x6F00;
 /// Registers that carry state from one call into the next (X, Y and the flags but B).
 pub const STATE_REGS: u32 = 0b110 | FLAGS;
@@ -424,6 +426,8 @@ pub struct Learn {
     alike: Vec<u32>,
     coarse: Classes,
     scratch: Vec<u32>,
+    inputs: Option<AddrSet>,
+    carried: AddrSet,
 }
 
 /// What [`Learn`] found, each list ascending.
@@ -467,6 +471,8 @@ pub struct Learned {
     /// Per `bit_deps` key, an 8x8 bit matrix: row `i` the bits of `src` bit `i` of `loc` may
     /// depend on.
     pub bit_rows: Vec<u64>,
+    /// [`Learn::of_inputs`] only: the memory a value depending on an input was stored to.
+    pub carried: Vec<u16>,
 }
 
 impl Learn {
@@ -546,6 +552,38 @@ impl Learn {
             alike: Vec::new(),
             coarse: Classes::default(),
             scratch: Vec::new(),
+            inputs: None,
+            carried: AddrSet::default(),
+        }
+    }
+
+    /// A learner with bits of the memory `inputs` alone, any byte at each read of it: every
+    /// other value is taken as held, and a value an input reaches keeps its label from one
+    /// call into the next, so [`Learned::bit_sites`] names every address and transfer of the
+    /// calls run that some answer of an input could change (a transfer also where a stack
+    /// pointer could). No site: the calls run the same instructions on the same addresses
+    /// whatever the inputs answer.
+    fn of_inputs(inputs: AddrSet) -> Self {
+        let mut l = Learn::new(&[], AddrSet::default(), false).with_bits();
+        l.inputs = Some(inputs);
+        l.hold_registers();
+        l
+    }
+
+    /// Whether every read of `loc` is an input's.
+    #[inline(always)]
+    fn is_input(&self, loc: u32) -> bool {
+        loc < REG && self.inputs.as_ref().is_some_and(|i| i.contains(loc as u16))
+    }
+
+    /// Go on to the next call with every label held, but those of what the caller sets: `A`
+    /// and the two bytes it pushes from `sp` down.
+    fn carry(&mut self, sp: u8) {
+        self.finish();
+        self.prev = None;
+        for l in [REG, 0x100 | sp as u32, 0x100 | sp.wrapping_sub(1) as u32] {
+            self.taint[l as usize] = 0;
+            self.bits.as_mut().unwrap().taint[l as usize] = 0;
         }
     }
 
@@ -570,6 +608,9 @@ impl Learn {
     /// The taint `loc` holds now: its own at entry unless constant or written this call.
     #[inline(always)]
     fn get(&mut self, loc: u32) -> u32 {
+        if self.is_input(loc) {
+            return self.sets.single(loc);
+        }
         if self.stamp[loc as usize] == self.call {
             return self.taint[loc as usize];
         }
@@ -654,6 +695,9 @@ impl Learn {
     /// The bit label `loc` holds now: its own at entry unless constant or written this call.
     #[inline(always)]
     fn bget(&mut self, loc: u32) -> u32 {
+        if self.is_input(loc) {
+            return self.bits.as_mut().unwrap().sets.single(loc);
+        }
         let fresh = self.stamp[loc as usize] == self.call;
         let state = loc < REG && self.written.contains(loc as u16)
             || loc >= REG && STATE_REGS >> (loc - REG) & 1 != 0;
@@ -1016,6 +1060,13 @@ impl Learn {
             if bits {
                 self.bits.as_mut().unwrap().taint[l] = b;
             }
+            if b != 0 && self.inputs.is_some() {
+                match loc {
+                    0..REG => self.carried.insert(loc as u16),
+                    SP_LOC => self.bsite(2, b),
+                    _ => {}
+                }
+            }
             if lo < hi
                 && (!self.explicit
                     || (0..ns).any(|k| stores[k] == loc as i32 && data_stores >> k & 1 != 0))
@@ -1122,7 +1173,10 @@ impl Learn {
     ) -> Stop {
         for _ in 0..calls {
             let stop = observed_call(cpu, bus, self, pc, acc, max_cycles, remap, &mut stopped);
-            self.end_call();
+            match self.inputs {
+                Some(_) => self.carry(cpu.sp),
+                None => self.end_call(),
+            }
             if let Some(s) = ended(cpu, stop) {
                 return s;
             }
@@ -1281,6 +1335,9 @@ impl Learn {
             bit_sites,
             bit_deps,
             bit_rows,
+            carried: (0..=0xFFFFu16)
+                .filter(|&a| self.carried.contains(a))
+                .collect(),
             persistent,
             deps,
             edges: self.edges.clone().sorted(),
@@ -1535,6 +1592,30 @@ pub fn learn<B: Bus>(
 ) -> (Learned, Stop) {
     let mut l = Learn::new(control, written, explicit);
     let stop = l.run(cpu, bus, pc, acc, max_cycles, calls, remap, || false);
+    (l.learned(), stop)
+}
+
+/// The [`Learned`] of `calls` calls of `pc` with `A = 0` from `cpu` and `ram` over the inputs
+/// `inputs` ([`Learn::of_inputs`]), and the last call's stop.
+pub fn of_inputs(
+    mut cpu: Cpu,
+    ram: Box<[u8; 0x10000]>,
+    pc: u16,
+    max_cycles: u64,
+    calls: usize,
+    inputs: AddrSet,
+) -> (Learned, Stop) {
+    let mut l = Learn::of_inputs(inputs);
+    let stop = l.run(
+        &mut cpu,
+        &mut Ram(ram),
+        pc,
+        0,
+        max_cycles,
+        calls,
+        None,
+        || false,
+    );
     (l.learned(), stop)
 }
 

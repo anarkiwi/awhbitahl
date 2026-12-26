@@ -59,6 +59,10 @@ class Domain(NamedTuple):
     kept: dict = None
     owned: np.ndarray = None
 
+    def unmet(self):
+        """The volatile bytes no certified call loads: a run loads none of them."""
+        return self.volatile & ~self.loaded
+
     def variable(self):
         """The addresses a synthetic state may change, as ascending ranges."""
         mask = self.song.copy()
@@ -106,7 +110,7 @@ class Domain(NamedTuple):
         named = np.array([m in ("zp", "abs") for m in modes])[code]
         marks = np.zeros(0x10000, np.uint8)
         for mark, mask in (
-            (Bounds.VOLATILE, self.volatile),
+            (Bounds.VOLATILE, self.unmet()),
             (Bounds.STORABLE, self.storable),
             (Bounds.CONSTANT, self.constant),
             (Bounds.MET, met),

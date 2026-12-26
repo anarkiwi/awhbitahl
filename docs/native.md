@@ -82,6 +82,12 @@ data load of a constant at `pc` as `CONST + pc`, `CONST = 0x20000`, control only
 | `exits` | uint16 | a PC that ended a call |
 | `written` | uint16 | an address some call wrote |
 
+`decided(ram, regs, pc, max_cycles, calls, inputs)` runs the calls once with the loads of the
+half-open spans `inputs` as inputs, any byte at each: `(decided, carried)`, the `(pc, kind,
+address, bits)` of each address or transfer (kinds as `sites`) those bits of an answer reach
+and the memory a value depending on one is stored to ([inputs](facts.md#inputs)). Labels are
+kept from one call into the next, but for `A` and the return address the caller sets.
+
 Locations are addresses, `REG + index` for registers and `CONST + pc` for constants. Both
 stop early at a call that does not return (`stop` other than `"sp"`).
 
