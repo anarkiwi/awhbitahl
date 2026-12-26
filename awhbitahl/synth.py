@@ -173,10 +173,11 @@ def _machine(mem, regs):
     return m
 
 
-def _run(mem, regs, pc):
-    """``(pcs, log, returned)`` of one call of ``pc`` from ``mem`` and ``regs``."""
+def _run(mem, regs, pc, cycles=MAX_CYCLES):
+    """``(pcs, log, returned)`` of one call of ``pc`` from ``mem`` and ``regs``, of at most
+    ``cycles``."""
     m = _machine(mem, regs)
-    trace, log = m.run_to_rts_accesses(pc, 0, MAX_CYCLES)
+    trace, log = m.run_to_rts_accesses(pc, 0, cycles)
     return np.asarray(trace.pc, np.int64), np.asarray(log, np.int64), m.pc == 2
 
 
@@ -666,15 +667,28 @@ class _Search:
                     break
                 changes += ((a, 0xFF, s),)
                 out.append(changes)
-            _, log, _ = self.ran(src, cls, changes)
+            a = self._read_after(src, cls, changes, site, a)
+            if a is None:
+                break
+        return out
+
+    def _read_after(self, src, cls, changes, site, a):
+        """The address load ``site`` reads next after ``a`` in the call of ``changes`` on
+        situation ``cls`` of ``src``, or None. The call is run no further than twice as far as
+        shows it: one that never returns would otherwise run to :data:`MAX_CYCLES`."""
+        mem, regs = _apply(*src.situation(cls), changes)
+        cycles = 2 * max(1, len(src.call(cls)[0]))
+        while True:
+            _, log, returned = _run(mem, regs, self.ctx.pc, min(cycles, MAX_CYCLES))
             ea = log & 0xFFFF
             reads = _data_reads(self.ctx.image, log, site)
             mine = reads[ea[reads] == a]
             later = reads[reads > mine[0]] if mine.size else reads[:0]
-            if not later.size:
-                break
-            a = int(ea[later[0]])
-        return out
+            if later.size:
+                return int(ea[later[0]])
+            if returned or cycles >= MAX_CYCLES:
+                return None
+            cycles *= 2
 
     def _admits(self, a, v):
         """Whether selector byte ``a`` may be set to ``v``: where the domain allows it, or ``a``
