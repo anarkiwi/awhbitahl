@@ -677,21 +677,9 @@ class _Search:
 
     def _read_after(self, src, cls, changes, site, a):
         """The address load ``site`` reads next after ``a`` in the call of ``changes`` on
-        situation ``cls`` of ``src``, or None. The call is run no further than twice as far as
-        shows it: one that never returns would otherwise run to :data:`MAX_CYCLES`."""
-        mem, regs = _apply(*src.situation(cls), changes)
-        cycles = 2 * max(1, len(src.call(cls)[0]))
-        while True:
-            _, log, returned = _run(mem, regs, self.ctx.pc, min(cycles, MAX_CYCLES))
-            ea = log & 0xFFFF
-            reads = _data_reads(self.ctx.image, log, site)
-            mine = reads[ea[reads] == a]
-            later = reads[reads > mine[0]] if mine.size else reads[:0]
-            if later.size:
-                return int(ea[later[0]])
-            if returned or cycles >= MAX_CYCLES:
-                return None
-            cycles *= 2
+        situation ``cls`` of ``src``, or None."""
+        indirect = OPCODES[self.ctx.image[site]][1] in ("indx", "indy")
+        return self.ctx.engine.after(src.situations, cls, changes, site, a, indirect)
 
     def _admits(self, a, v):
         """Whether selector byte ``a`` may be set to ``v``: where the domain allows it, or ``a``
@@ -717,12 +705,18 @@ class _Search:
             out.append((loc, mask, v))
         return tuple(out) or None
 
-    def attempt(self, src, cls, changes, clock):
+    def attempt(
+        self, src, cls, changes, clock, *, screened=False
+    ):  # pylint: disable=too-many-arguments
         """:meth:`accept` of ``changes`` on situation ``cls`` of ``src`` where their call takes
-        the side and returns; else None, the refusal noted."""
+        the side and returns, and with ``screened`` (``src`` the source searched) passes the
+        native search's screen of its loads; else None, the refusal noted."""
         self.tried["candidates"] += 1
         with clock("runs", self.time):
             why = self.refusal(src, cls, changes)
+            if screened and why is None:
+                if not self.native.screened(self.ctx.engine, cls, changes, self.keeps()):
+                    return None
         if why is None:
             return self.accept(src, cls, changes, clock)
         self.refuse(why)
@@ -754,8 +748,9 @@ class _Search:
         return mem, regs, facts
 
     def keeps(self):
-        """Whether a candidate refused for its reads is still kept for :meth:`arguments`."""
-        return sum(map(len, self.misreads.values())) < ARGUMENTS
+        """Whether a candidate refused for its reads is still kept for :meth:`arguments`, which
+        gives none once the side's :data:`SEARCHES` calls are run."""
+        return self.searches < SEARCHES and sum(map(len, self.misreads.values())) < ARGUMENTS
 
     def _keep_misread(self, cls, changes, mem, regs):
         """Keep a candidate refused for its reads, with its call's accesses and their bases
@@ -773,7 +768,8 @@ class _Search:
         (:meth:`_searched`); each kept where its call then reads there (:meth:`_lands`)."""
         out = {}
         image, dom = self.ctx.image, self.ctx.dom
-        for changes, changed, (_, store, ea, bases), misread in self.misreads.get(cls, ()):
+        kept = self.misreads.get(cls, ()) if self.searches < SEARCHES else ()
+        for changes, changed, (_, store, ea, bases), misread in kept:
             done = {loc: (m, v) for loc, m, v in changes}
             pcs = {q for (q, _), _ in misread}
             loads = _Loads(store, ea, changed)
@@ -785,7 +781,7 @@ class _Search:
                     continue
                 if (q, base) not in wanted:
                     reach = dom.reach.get(base_key(image, q), ())
-                    wanted[q, base] = {(r - base) & 0xFFFF for r in reach} & INDEX
+                    wanted[q, base] = {w for w in INDEX if (base + w) & 0xFFFF in reach}
                 want = nsmallest(INDEXES, wanted[q, base], lambda w, i=index: (abs(w - i), w))
                 byte = loads.held(index, k)
                 srcs = [] if byte is None or byte in C.STACK else [(byte, 0)]
@@ -957,14 +953,6 @@ def _stores_of(kept, image, written, pc):
     if pc not in kept:
         kept[pc] = frozenset(_handler_stores(image, written, pc))
     return kept[pc]
-
-
-def _data_reads(image, log, site):
-    """The positions in ``log`` of the data loads of the instruction at ``site``: of an
-    indirect one, not its pointer's."""
-    at, store, _ = access_fields(log)
-    mine = np.flatnonzero((at == site) & (store == 0))
-    return mine[2::3] if OPCODES[image[site]][1] in ("indx", "indy") else mine
 
 
 def _instruction_bytes(image, pcs):
@@ -1157,7 +1145,7 @@ def _late(search, src, clock):
             search.proposed[tier] = search.proposed.get(tier, 0) + len(fresh)
         for rank in range(max(map(len, tries), default=0)):
             for cls, changes in (t[rank] for t in tries if rank < len(t)):
-                accepted = search.attempt(src, cls, changes, clock)
+                accepted = search.attempt(src, cls, changes, clock, screened=True)
                 if accepted is not None:
                     return cls, changes, accepted
     return None
@@ -1468,7 +1456,7 @@ def synth(
                 dom,
                 {},
                 dom.native(),
-                dom.bounds(image),
+                dom.bounds(image, bases),
                 engine,
                 bases,
                 tuple(dispatch),

@@ -2,7 +2,7 @@
 //! from any of them with some bytes changed, undoing only what the call wrote.
 
 use crate::slice::Slicer;
-use crate::taint::REG;
+use crate::taint::{FxMap, REG};
 use crate::ways::Caller;
 use crate::Census;
 use jennings_core::access::Accesses;
@@ -315,6 +315,8 @@ pub struct Bounds {
     pub of: Vec<u32>,
     pub reach: Vec<AddrSet>,
     pub image: Ram,
+    /// The bases the song set reads through, per instruction.
+    pub bases: FxMap<u16, Vec<u16>>,
 }
 
 impl Bounds {
@@ -483,6 +485,23 @@ impl Engine {
         }
     }
 
+    /// Whether each load the call of the situation held with `changes` made takes of a byte of
+    /// `bad` (ascending) goes through a base `bounds` has its instruction read through.
+    pub fn based(&mut self, changes: &[Change], bad: &[u16], bounds: &Bounds) -> bool {
+        let mut cpu = self.change(changes);
+        let mut log = Accesses::with_bases(&mut self.mem, None);
+        let (pc, most) = (self.pc, self.max_cycles);
+        run_to_rts(&mut cpu, &mut log, pc, 0, None, most, None, || false);
+        let (log, bases) = (log.log, log.bases);
+        self.mem.back();
+        let through = |(k, base): (&u64, &u16)| {
+            let of = bounds.bases.get(&((k >> 17) as u16));
+            let load = k >> 16 & 1 == 0 && bad.binary_search(&(*k as u16)).is_ok();
+            !load || of.is_some_and(|b| b.contains(base))
+        };
+        log.iter().zip(&bases).all(through)
+    }
+
     /// Whether the call of the situation held with `changes` made takes `side`, returns, and
     /// each of its loads at `pcs` reads where `bounds` has the instruction reach; the call is
     /// run no further than the first that does not.
@@ -516,6 +535,49 @@ impl Engine {
             .call(&mut cpu, &mut bus, pc, 0, most, visit, || astray.get());
         self.mem.back();
         taken && cpu.pc == 2 && !astray.get()
+    }
+
+    /// The address the instruction at `site` next loads its data from after first loading `a`,
+    /// in the call of the situation held with `changes` made; `indirect`: its first two loads
+    /// are its pointer's. The call is run no further than shows it.
+    pub fn after(&mut self, changes: &[Change], site: u16, a: u16, indirect: bool) -> Option<u16> {
+        self.ways += 1;
+        let mut cpu = self.change(changes);
+        // The instructions run, the loads of the one running, and per data load of `site` from
+        // the first of `a` on the instruction it is of.
+        let (ran, loads) = (Cell::new(0u64), Cell::new(0));
+        let (at, seen) = (Cell::new(0), Cell::new(false));
+        let (next, mut reads) = (Cell::new(None), Vec::new());
+        let visit = |pc: u16| {
+            ran.set(ran.get() + 1);
+            at.set(pc);
+            loads.set(0);
+        };
+        let mut bus = Watched {
+            inner: &mut self.mem,
+            load: |b| {
+                loads.set(loads.get() + 1);
+                if at.get() != site || indirect && loads.get() != 3 {
+                    return;
+                }
+                reads.push((ran.get(), b));
+                if seen.get() {
+                    next.set(next.get().or(Some(b)));
+                }
+                seen.set(seen.get() || b == a);
+            },
+        };
+        let (pc, most) = (self.pc, self.max_cycles);
+        self.caller
+            .call(&mut cpu, &mut bus, pc, 0, most, visit, || {
+                next.get().is_some()
+            });
+        self.mem.back();
+        let again = |(from, to): (u64, u64)| {
+            let mut round = reads.iter().filter(|r| from < r.0 && r.0 <= to);
+            round.next().filter(|_| seen.get()).map(|r| r.1)
+        };
+        next.get().or_else(|| self.caller.period.and_then(again))
     }
 
     /// Whether the call of the situation held with `changes` made goes from `side.0` to
@@ -640,6 +702,7 @@ mod tests {
                 of: vec![0; 0x10000],
                 reach: vec![reach.iter().copied().collect()],
                 image: entry(0),
+                bases: FxMap::default(),
             };
             marks.iter().for_each(|&(a, m)| b.marks[a] |= m);
             b.of[0x1002] = 1;
@@ -664,5 +727,24 @@ mod tests {
         let b = bounds(&named, &[0x30, 0x31]);
         assert_eq!(e.loads(&[], &b), Loads::Within);
         assert_eq!(e.loads(&index, &b), Loads::Outside(vec![0x20]));
+    }
+
+    #[test]
+    fn a_load_is_through_the_base_its_instruction_reads_through() {
+        let (s, mut e) = (source(), Engine::new(0x1000, 1000));
+        e.enter(&s, 0);
+        let mut b = Bounds {
+            marks: vec![0; 0x10000],
+            of: vec![0; 0x10000],
+            reach: Vec::new(),
+            image: entry(0),
+            bases: [(0x1002, vec![0x20, 0x30])].into_iter().collect(),
+        };
+        let index = [(0x20, 0xFF, 1)];
+        assert!(e.based(&index, &[0x31], &b) && e.based(&[], &[0x31], &b));
+        assert!(!e.based(&index, &[0x20], &b));
+        b.bases = [(0x1002, vec![0x2F])].into_iter().collect();
+        assert!(!e.based(&index, &[0x31], &b) && e.based(&index, &[], &b));
+        assert!(e.mem.ram[..] == entry(0)[..]);
     }
 }

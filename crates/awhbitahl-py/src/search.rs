@@ -164,9 +164,10 @@ impl PyValues {
     }
 }
 
-/// ``Bounds(marks, of, reach, image)``: where calls may load. ``marks`` a byte of the class's
+/// ``Bounds(marks, of, reach, image, bases)``: where calls may load. ``marks`` a byte of the class's
 /// flags per address, ``of`` per instruction the one-based row of ``reach`` its loads keep to
-/// as uint32 (0 for none), ``reach`` lists of addresses, ``image`` the song set's image.
+/// as uint32 (0 for none), ``reach`` lists of addresses, ``image`` the song set's image,
+/// ``bases`` ``{instruction: bases}`` the song set reads through.
 #[pyclass(module = "awhbitahl._native", name = "Bounds", frozen)]
 pub struct PyBounds(Arc<Bounds>);
 
@@ -186,13 +187,20 @@ impl PyBounds {
     const NAMED: u8 = Bounds::NAMED;
 
     #[new]
-    fn new(marks: &[u8], of: &[u8], reach: Vec<Vec<u16>>, image: &[u8]) -> PyResult<Self> {
+    fn new(
+        marks: &[u8],
+        of: &[u8],
+        reach: Vec<Vec<u16>>,
+        image: &[u8],
+        bases: std::collections::HashMap<u16, Vec<u16>>,
+    ) -> PyResult<Self> {
         let of = rows_of(of, reach.len())?;
         Ok(PyBounds(Arc::new(Bounds {
             marks: whole(marks)?.to_vec(),
             of,
             reach: reach.into_iter().map(|r| r.into_iter().collect()).collect(),
             image: Box::new(*whole(image)?),
+            bases: bases.into_iter().collect(),
         })))
     }
 }
@@ -240,6 +248,23 @@ impl PyEngine {
     ) -> PyResult<(bool, bool)> {
         self.0.enter(&source.0, source.at(k)?);
         Ok(self.0.way(&changes, side))
+    }
+
+    /// The address the instruction at ``site`` next loads its data from after first loading
+    /// ``a`` in the call of situation ``k`` of ``source`` with ``changes`` made, or None;
+    /// ``indirect``: its first two loads are its pointer's.
+    #[allow(clippy::too_many_arguments)]
+    fn after(
+        &mut self,
+        source: &PySituations,
+        k: usize,
+        changes: Vec<Change>,
+        site: u16,
+        a: u16,
+        indirect: bool,
+    ) -> PyResult<Option<u16>> {
+        self.0.enter(&source.0, source.at(k)?);
+        Ok(self.0.after(&changes, site, a, indirect))
     }
 
     /// Whether the call of situation ``k`` of ``source`` with ``changes`` made takes ``side``,
@@ -484,6 +509,19 @@ impl PySearch {
     /// Whether ``changes`` were a candidate of situation ``k`` of the source searched.
     fn tried(&mut self, k: u32, changes: Vec<Change>) -> bool {
         self.search.tried(k, &changes)
+    }
+
+    /// Whether the call of situation ``k`` of the source searched with ``changes`` made, which
+    /// takes the side and returns, may be accepted by its loads (or, with ``misread``, loads no
+    /// volatile byte); else it is counted refused.
+    fn screened(
+        &mut self,
+        engine: &mut PyEngine,
+        k: u32,
+        changes: Vec<Change>,
+        misread: bool,
+    ) -> bool {
+        self.search.screened(k, &changes, &mut engine.0, misread)
     }
 
     /// Count ``changes``, refused for ``why``, in their group.

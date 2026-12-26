@@ -63,7 +63,7 @@ def passes(src, *played, alike=()):
             dom,
             {},
             dom.native(),
-            dom.bounds(states[0]),
+            dom.bounds(states[0], {}),
             engine,
             {},
             (),
@@ -119,7 +119,7 @@ def test_a_step_is_stale_where_its_side_s_taint_or_values_changed():
         mask = memo.variable.copy()
         mask[list(still)] = False
         engine.vary(mask.tobytes())
-        return step.noted.stale(engine, dom.native(), dom.bounds(image), side[0])
+        return step.noted.stale(engine, dom.native(), dom.bounds(image, {}), side[0])
 
     pad = range(lab["pad"], lab["pad"] + 8)
     assert not stale() and memo.variable[pad].all() and not stale(pad)
@@ -268,7 +268,7 @@ def context(src):
         dom,
         {},
         dom.native(),
-        dom.bounds(states[0]),
+        dom.bounds(states[0], {}),
         engine,
         {},
         (),

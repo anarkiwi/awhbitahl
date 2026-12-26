@@ -15,6 +15,7 @@ import pytest
 
 from awhbitahl import facts as F
 from awhbitahl import planned, synth, synthcopies, synthdomain, synthexplain, synthmemo
+from awhbitahl.native import Engine, Situations
 from awhbitahl.provenance import State
 
 #: A song-data arm: the table's entries never set bit 7, which the store's arm needs.
@@ -1468,14 +1469,55 @@ def test_selected_inverts_split_and_branch_offset_tables():
     assert got[1] == (((0x2100, 0x3000),), {0x2004: [0], 0x2000: [1]})
 
 
-def test_an_indirect_selector_s_data_reads_are_not_its_pointer_s():
-    """The loads of :data:`SELECTOR`'s ``LDA ($FB),Y`` that read the stream, not its pointer,
-    one per byte the call reads."""
-    img, lab = W.assemble(SELECTOR.replace("CELL", "op+1"), 0x1000)
-    img[lab["stream"] : lab["stream"] + 2] = bytes((0x81, 0x81))
-    _, log, _ = synth._run(bytes(img), (0, 0, 0), lab["play"])
-    at = synth._data_reads(img, log, lab["next"])
-    assert (log[at] & 0xFFFF).tolist() == [lab["stream"] + k for k in range(3)]
+def _next_read(mem, pc, site, a, cycles=60000):
+    """The address ``site`` reads data at next after ``a`` in the call run whole, or None."""
+    _, log, _ = synth._run(bytes(mem), (0, 0, 0), pc, cycles)
+    at = (log >> 17 == site) & (log >> 16 & 1 == 0)
+    reads = (log[at] & 0xFFFF).tolist()
+    reads = reads[2::3] if mem[site] == 0xB1 else reads
+    later = reads[reads.index(a) + 1 :] if a in reads else []
+    return later[0] if later else None
+
+
+@pytest.mark.parametrize("load", ["LDA ($FB),Y", "LDA stream,X"])
+@pytest.mark.parametrize("end", ["RTS", "JMP play", "JMP *", "JMP round"])
+def test_the_next_read_of_a_load_is_the_whole_call_s(load, end):
+    """The byte a load reads next after another, a pointer's own bytes none of them, is what
+    the call run whole shows: of one that returns, that repeats itself reading or silent, and
+    with the byte that ends its loop changed; None where it reads no other."""
+    img, lab = W.assemble(
+        f"""
+play:   LDA #lo(stream)
+        STA $FB
+        LDA #hi(stream)
+        STA $FC
+        LDY #0
+        LDX #0
+next:   {load}
+        BEQ out
+        INY
+        INX
+        BNE next
+out:    {end}
+round:  LDY #1
+        LDX #1
+        JMP next
+stream: .byte 5, 6, 7, 0, 0
+""".replace("JMP *", "JMP out"),
+        0x1000,
+    )
+    stream, site, cycles = lab["stream"], lab["next"], 60000
+    held = Situations.of_entries([(bytes(img), (0, 0, 0))], lab["play"], cycles)
+    engine, found = Engine(lab["play"], cycles), set()
+    for changed in ((), ((stream + 1, 0xFF, 0),), ((stream + 3, 0xFF, 9),)):
+        mem = bytearray(img)
+        for loc, _, v in changed:
+            mem[loc] = v
+        for a in range(stream, stream + 6):
+            got = engine.after(held, 0, changed, site, a, "($FB)" in load)
+            assert got == _next_read(mem, lab["play"], site, a)
+            found.add(got)
+    assert None in found and {stream + 1, stream + 2, stream + 3} <= found
 
 
 def test_a_selector_may_set_a_byte_only_init_varies_to_any_command(monkeypatch):
@@ -1736,6 +1778,19 @@ def test_a_handler_s_argument_is_set_with_its_command():
     (run,) = [r for r in got.runs if r.side == (lab["go"], lab["hd2"])]
     assert s.outcome == "closed" and s.tried["arguments"] > 0
     assert run.changed[-1] == (lab["arg"] + 1, 0xFF, 5)
+
+
+@pytest.mark.parametrize("searches", (0, 1, 3))
+def test_misreads_kept_past_the_last_search_change_nothing(monkeypatch, searches):
+    """A side whose argument searches are spent ends as it does with its misreads still kept."""
+
+    def told():
+        return [s[:5] for s in argument()[0].sides]
+
+    monkeypatch.setattr(synth, "SEARCHES", searches)
+    got = told()
+    monkeypatch.setattr(synth._Search, "keeps", lambda self: True)
+    assert got == told()
 
 
 #: A note indexing a table transposed; the song's notes are rests, its one read of the table

@@ -157,9 +157,12 @@ The search of [synth.md](synth.md#candidates) runs over these:
   bits of each location depend on any entry bit (which settles the gates) and read backwards
   from the branch (`awhbitahl_core::slice`). `lands` tells whether a call takes a side,
   returns and reads within `Bounds` at given loads, the call ended at the first that does not.
+  `after` gives the address a load reads next after another, the call ended there or where its
+  registers and memory repeat.
 - `Values`: per byte, the values an entry may hold there.
 - `Bounds`: where a call may load, per address and instruction: a candidate whose call takes
-  the side and returns but certainly loads outside is refused natively.
+  the side and returns but certainly loads outside is refused natively, as is one that reads
+  past the song set's reads through a base (`bases`) its instruction reads through in none.
 - `Need`: a side's roots, cubes, relation and bases as the search reads them.
 - `Search(side)`: `begin` a step, `start` a source, then `next` until None: the next
   candidate whose call takes the side and returns. `noted()` is what the step rests on, and

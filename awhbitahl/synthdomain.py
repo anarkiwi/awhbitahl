@@ -92,11 +92,12 @@ class Domain(NamedTuple):
             of[a] = rows.setdefault(sum(1 << v for v in set(values)), len(rows) + 1)
         return Values(of.tobytes(), b"".join(row.to_bytes(32, "little") for row in rows))
 
-    def bounds(self, image):
+    def bounds(self, image, bases):
         """Where a synthetic run of ``image`` may load, as :class:`~awhbitahl.native.Bounds`:
         a load by its instruction's song reach (:func:`base_key`), and the bytes left alone:
         fixed, no code, volatile, stack, table or object byte, none a song loads or play
-        stores."""
+        stores; and the ``bases`` (``{instruction: {(base, index)}}``) the song set reads
+        through."""
         modes = [OPCODES[o][1] if o in OPCODES else "" for o in range(256)]
         code = np.frombuffer(image, np.uint8, 0x10000)
         base = np.roll(code, -1) | np.roll(code, -2).astype(np.int64) << 8
@@ -126,7 +127,8 @@ class Domain(NamedTuple):
             ops = np.array([m == mode for m in modes])[code]
             of[ops & ((base if mode in ("absx", "absy") else base & 0xFF) == at)] = k
         reach = [sorted(r) for r in self.reach.values()]
-        return Bounds(marks.tobytes(), of.tobytes(), reach, image)
+        through = {q: sorted({b for b, _ in pairs}) for q, pairs in bases.items()}
+        return Bounds(marks.tobytes(), of.tobytes(), reach, image, through)
 
     def holds(self, a, v):
         """Whether byte ``a`` may take value ``v`` (:meth:`values` with every bit free, and

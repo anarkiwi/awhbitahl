@@ -129,7 +129,8 @@ side the side's chain is a copy of (*Copies*):
    searched, an index a command derives (shifted, masked) among them. A proposal is kept
    where its call takes the side and every load at the misread instructions reads where the
    song set does; at most `SEARCHES` calls per side. A handler's command is then set with the
-   argument it indexes by. At most `ARGUMENTS` refused candidates per side are kept for it.
+   argument it indexes by. At most `ARGUMENTS` refused candidates per side are kept for
+   it, none once those calls are run.
 
 Of a source's situations holding the same values in the bits the branch's way depends on (the
 taint above), a candidate of 3 to 5 is tried at the first only: elsewhere, by data and
@@ -145,7 +146,8 @@ each situation's first is tried before any's second, and a situation's candidate
 made when its first is due, so a side that closes at an early situation costs nothing for the
 later ones. It refuses a candidate whose call loads a volatile address no certified call loads or, once `ARGUMENTS` misreads
 are kept for candidate 7, outside the song set's reads, and gives Python each other one whose
-call takes the side and returns; the rest of *Accepting a run* is decided there. Candidates 6 and 7 are Python's (`synth.LATE`).
+call takes the side and returns; the rest of *Accepting a run* is decided there. Candidates 6 and 7 are Python's (`synth.LATE`),
+their calls' loads held to the same bounds natively (`Search.screened`).
 
 ### Selector bytes
 
